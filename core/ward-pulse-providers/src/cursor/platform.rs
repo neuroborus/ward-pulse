@@ -16,7 +16,7 @@ use ward_pulse_core::model::{
 };
 use ward_pulse_core::time::DateTimeUtc;
 
-use crate::{BucketCapabilities, ProviderCapabilities};
+use crate::{BucketCapabilities, BudgetSpendCoverage, ProviderCapabilities};
 
 pub(crate) const CAPABILITIES: ProviderCapabilities = ProviderCapabilities {
     supports_cost: true,
@@ -29,6 +29,8 @@ pub(crate) const CAPABILITIES: ProviderCapabilities = ProviderCapabilities {
     supports_cost_model_breakdown: false,
     supports_workspace_breakdown: false,
     supports_active_agents: false,
+    budget_periods: crate::ALL_BUDGET_PERIODS,
+    budget_spend_coverage: BudgetSpendCoverage::CurrentDay,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -139,6 +141,7 @@ pub fn cursor_platform_snapshot_from_report_json(
             model_breakdown: Vec::new(),
             last_successful_sync_at: Some(report.generated_at),
             last_error: None,
+            budget_coverage_end_exclusive: None,
         },
     })
 }

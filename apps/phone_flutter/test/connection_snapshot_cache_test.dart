@@ -1976,8 +1976,21 @@ void main() {
       ];
       final normalized = <String>[];
       final expectedAccounts = <Map<String, dynamic>>[];
+      final expectedCoverageEnds = <DateTime?>[];
       for (final (id, tag, accountId, normalize, report) in cases) {
-        final snapshot = DashboardSnapshot.fromJsonString(normalize(report));
+        final raw = normalize(report);
+        // Only the completed-days source carries the exclusive midnight cutoff.
+        final coverageEnd =
+            id == ProviderConnections.anthropicPlatform
+                ? DateTime.utc(2026, 7, 19)
+                : null;
+        final rawAccount =
+            ((jsonDecode(raw) as Map)['accounts'] as List).single as Map;
+        expect(
+          rawAccount['budgetCoverageEndExclusive'],
+          coverageEnd == null ? isNull : '2026-07-19T00:00:00Z',
+        );
+        final snapshot = DashboardSnapshot.fromJsonString(raw);
         final roundTrip = DashboardSnapshot.fromJsonString(
           snapshot.toJsonString(),
         );
@@ -2005,9 +2018,16 @@ void main() {
           retained.accounts.single.allowances.map((value) => value.toJson()),
           account.allowances.map((value) => value.toJson()),
         );
+        for (final readBack in [retained, retained.withStaleStatus()]) {
+          expect(
+            readBack.accounts.single.budgetCoverageEndExclusive,
+            coverageEnd,
+          );
+        }
         expect(await snapshots.validSnapshot(retained), isTrue);
         normalized.add(retained.toJsonString());
         expectedAccounts.add(retained.accounts.single.toJson());
+        expectedCoverageEnds.add(coverageEnd);
 
         for (final field in ['provider', 'connection']) {
           final wrong = roundTrip.toJson();
@@ -2040,6 +2060,10 @@ void main() {
       expect(
         merged.accounts.map((account) => account.toJson()),
         expectedAccounts,
+      );
+      expect(
+        merged.accounts.map((account) => account.budgetCoverageEndExclusive),
+        expectedCoverageEnds,
       );
       expect(
         DashboardSnapshot.fromJsonString(merged.toJsonString()).toJson(),

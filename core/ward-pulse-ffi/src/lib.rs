@@ -3,7 +3,9 @@ use std::ffi::{c_char, CStr, CString};
 use std::fmt;
 use std::ptr;
 
-use ward_pulse_core::model::{DashboardSnapshot, ProviderSnapshot};
+use ward_pulse_core::model::{
+    connection, DashboardSnapshot, ProviderConnectionId, ProviderSnapshot,
+};
 use ward_pulse_core::time::DateTimeUtc;
 use ward_pulse_core::{
     apply_alert_settings, build_dashboard_snapshot, exhausted_windows, plan_recoveries,
@@ -26,6 +28,7 @@ use ward_pulse_providers::openai::plan::{
     codex_provider_snapshot_from_report_json, CodexReportError,
 };
 use ward_pulse_providers::openai::{openai_provider_snapshot_from_report_json, OpenAiReportError};
+use ward_pulse_providers::{connection_capabilities, mock_capabilities, ProviderCapabilities};
 
 const MOCK_USAGE_TODAY_FIXTURE: &str =
     include_str!("../../../fixtures/providers/mock/usage_today.json");
@@ -273,6 +276,30 @@ fn reconcile_plan_recoveries_json(
         .map_err(DashboardSnapshotJsonError::Serialize)
 }
 
+/// Budget periods and spend coverage each source declares, keyed by connection storage key.
+fn budget_declarations_json() -> Result<String, DashboardSnapshotJsonError> {
+    let declaration = |capabilities: ProviderCapabilities| {
+        serde_json::json!({
+            "periods": capabilities.budget_periods,
+            "spendCoverage": capabilities.budget_spend_coverage,
+        })
+    };
+    let mut declarations: serde_json::Map<String, serde_json::Value> = ProviderConnectionId::ALL
+        .into_iter()
+        .map(|id| {
+            (
+                id.storage_key().to_string(),
+                declaration(connection_capabilities(id)),
+            )
+        })
+        .collect();
+    declarations.insert(
+        connection::MOCK_PLAN.to_string(),
+        declaration(mock_capabilities()),
+    );
+    serde_json::to_string(&declarations).map_err(DashboardSnapshotJsonError::Serialize)
+}
+
 fn snapshot_result_json(result: Result<String, DashboardSnapshotJsonError>) -> Option<String> {
     result_json("dashboardJson", result)
 }
@@ -293,6 +320,13 @@ fn result_json(
         }),
     };
     serde_json::to_string(&envelope).ok()
+}
+
+/// Returns each source's declared budget periods and spend coverage as
+/// `budgetDeclarationsJson` in the result envelope.
+#[no_mangle]
+pub extern "C" fn ward_pulse_budget_declarations_result_json() -> *mut c_char {
+    payload_json_into_raw("budgetDeclarationsJson", budget_declarations_json)
 }
 
 /// Builds the bundled mock dashboard and returns a JSON result envelope.
@@ -357,8 +391,16 @@ pub unsafe extern "C" fn ward_pulse_demo_dashboard_snapshot_at_result_json(
 fn result_json_into_raw(
     build: impl FnOnce() -> Result<String, DashboardSnapshotJsonError> + std::panic::UnwindSafe,
 ) -> *mut c_char {
+    payload_json_into_raw("dashboardJson", build)
+}
+
+/// [`result_json_into_raw`] for a payload named other than `dashboardJson`.
+fn payload_json_into_raw(
+    payload_key: &str,
+    build: impl FnOnce() -> Result<String, DashboardSnapshotJsonError> + std::panic::UnwindSafe,
+) -> *mut c_char {
     match std::panic::catch_unwind(|| {
-        snapshot_result_json(build()).and_then(|result| CString::new(result).ok())
+        result_json(payload_key, build()).and_then(|result| CString::new(result).ok())
     }) {
         Ok(Some(result)) => result.into_raw(),
         Ok(None) | Err(_) => ptr::null_mut(),
@@ -684,6 +726,14 @@ mod tests {
                 .map(|allowance| allowance["id"].as_str().unwrap())
                 .collect::<Vec<_>>();
             assert_eq!(allowances, expected_allowances, "{}", id.storage_key());
+            // Only a completed-days source carries its exclusive coverage end.
+            assert_eq!(
+                account.get("budgetCoverageEndExclusive"),
+                (id == ProviderConnectionId::ANTHROPIC_PLATFORM)
+                    .then_some(&json!("2026-07-19T00:00:00Z")),
+                "{}",
+                id.storage_key()
+            );
             // Shell-bound ownership must survive normalization's serialized boundary,
             // core reparsing and merge without granting sibling access.
             account["historyOwner"] = json!({"connection": id.storage_key(), "identity": format!("owner-{}", id.storage_key())});
@@ -757,6 +807,7 @@ mod tests {
             model_breakdown: Vec::new(),
             last_successful_sync_at: Some(generated_at.clone()),
             last_error: None,
+            budget_coverage_end_exclusive: None,
         };
         let produced = dashboard_json(generated_at, vec![account]).expect("serialize snapshot");
 
@@ -1090,6 +1141,38 @@ mod tests {
         assert_eq!(snapshot["accounts"][0]["accountId"], "mock-local");
 
         unsafe { ward_pulse_string_free(value) };
+    }
+
+    #[test]
+    fn c_api_returns_owned_budget_declarations_envelope() {
+        use serde_json::{json, Value};
+
+        let pointer = ward_pulse_budget_declarations_result_json();
+        assert!(!pointer.is_null());
+        let envelope: Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(pointer) }.to_str().unwrap()).unwrap();
+        unsafe { ward_pulse_string_free(pointer) };
+        let declarations: Value =
+            serde_json::from_str(envelope["budgetDeclarationsJson"].as_str().unwrap()).unwrap();
+        let current_day =
+            json!({"periods": ["today", "week", "month"], "spendCoverage": "currentDay"});
+        let none = json!({"periods": [], "spendCoverage": "currentDay"});
+        assert_eq!(
+            envelope,
+            json!({"status": "success", "budgetDeclarationsJson": envelope["budgetDeclarationsJson"]})
+        );
+        assert_eq!(
+            declarations,
+            json!({
+                "openai.plan": none,
+                "openai.platform": current_day,
+                "anthropic.plan": none,
+                "anthropic.platform": {"periods": ["week", "month"], "spendCoverage": "completedDays"},
+                "cursor.plan": none,
+                "cursor.platform": current_day,
+                "mock.plan": current_day,
+            })
+        );
     }
 
     #[test]

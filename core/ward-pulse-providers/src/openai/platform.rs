@@ -14,7 +14,7 @@ use ward_pulse_core::model::{
 };
 use ward_pulse_core::time::DateTimeUtc;
 
-use crate::{BucketCapabilities, ProviderCapabilities};
+use crate::{BucketCapabilities, BudgetSpendCoverage, ProviderCapabilities};
 
 pub const PROVIDER_NAME: &str = "OpenAI";
 
@@ -29,6 +29,8 @@ pub(crate) const CAPABILITIES: ProviderCapabilities = ProviderCapabilities {
     supports_cost_model_breakdown: false,
     supports_workspace_breakdown: false,
     supports_active_agents: false,
+    budget_periods: crate::ALL_BUDGET_PERIODS,
+    budget_spend_coverage: BudgetSpendCoverage::CurrentDay,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -175,6 +177,7 @@ pub fn openai_provider_snapshot_from_report_json(
         model_breakdown,
         last_successful_sync_at: Some(report.generated_at.clone()),
         last_error: None,
+        budget_coverage_end_exclusive: None,
     };
 
     Ok(OpenAiReportSnapshot {

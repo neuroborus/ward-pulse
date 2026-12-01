@@ -258,6 +258,11 @@
         "today": { "$ref": "budget_state.schema.json" },
         "week": { "$ref": "budget_state.schema.json" },
         "month": { "$ref": "budget_state.schema.json" },
+        "budgetCoverageEndExclusive": {
+          "description": "Exclusive UTC end of reported spend for a source that counts only completed days; omitted when spend includes the current day.",
+          "type": "string",
+          "format": "date-time"
+        },
         "credits": {
           "type": "array",
           "items": { "$ref": "#/$defs/creditState" }

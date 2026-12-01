@@ -311,6 +311,10 @@ pub struct ProviderSnapshot {
     pub today: BudgetState,
     pub week: BudgetState,
     pub month: BudgetState,
+    /// Exclusive UTC end of reported spend for a source that counts only completed
+    /// days; absent when spend includes the current day.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_coverage_end_exclusive: Option<DateTimeUtc>,
     pub credits: Vec<CreditState>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowances: Vec<AllowanceState>,

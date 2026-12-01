@@ -184,13 +184,24 @@ per-provider capability tables below are the source of truth for what each conne
   Saved alert rules or local limits leave this deliberately idle dashboard and its watch summary
   healthy. They supply neither reporting data nor evidence of successful sync; genuinely Unknown,
   stale or error input keeps its status when settings are applied.
+- Each adapter's `ProviderCapabilities` in `core/ward-pulse-providers/src/lib.rs` declares its
+  budget periods and spend coverage. OpenAI Platform, Cursor Team and the single-provider mock
+  declare Today, Week and Month including the current day; Anthropic Organization declares
+  Week and Month through the last completed UTC day; Plan sources declare none. A
+  completed-day snapshot carries its exclusive coverage end as `budgetCoverageEndExclusive`;
+  current-day snapshots omit it. `ward_pulse_budget_declarations_result_json` exports the
+  declarations by connection storage key, including `mock.plan`, and the Dart bindings read
+  them with `loadBudgetDeclarationsJson`. Undeclared periods are unavailable, never zero.
 - Debug **Mock data** loads a seeded multi-provider demo (OpenAI, Codex, Claude plan + platform,
   Cursor plan + platform) so the full dashboard stays reviewable without live credentials.
   Toggling Mock data or refreshing manually reshuffles utilization. Automatic sync keeps the
   current sample. The single-provider `provider: mock` golden is a shared regression fixture.
   Platform accounts come from the real adapters, which report spend without limits. The demo
   derives a stand-in ceiling from the fixture's own spend and keeps it short of exhaustion.
-  An invented limit must never stage an `Error`.
+  An invented limit must never stage an `Error`. Synthetic Anthropic cost coverage ends at the
+  sample's UTC day start, like the live report. A completed-day account's status comes from
+  its known periods only, keeping the adapter's status when none is known, so Monday and
+  first-of-month samples stay healthy.
 - Product **Settings → Demo mode**, in every build and off by default, loads the public sample
   from the same generator: rebased to the phone's current whole-second UTC time, with Cursor
   Team and without the paused canonical Claude plan source. Refresh draws a new sample and
@@ -457,6 +468,39 @@ Official references:
 
 ## Anthropic organization reporting
 
+**Completed-day spend, 2026-12-01.** The cost report never returns the in-progress UTC day,
+so Anthropic Organization spend counts only completed UTC days. Checked 2026-12-01 between
+21:43 and 21:44 UTC with an organization reporting key against `GET /v1/organizations/cost_report`
+(`anthropic-version: 2023-06-01`, `bucket_width=1d`). Only bucket bounds, result counts and
+amount sums were observed; no key or response body was retained.
+
+| Request | `starting_at` | `ending_at` | Outcome |
+| --- | --- | --- | --- |
+| V1, as the app sends | Nov 30 00:00 | Dec 2 00:00:01 | HTTP 200; one empty Nov 30 bucket; no Dec 1 bucket |
+| V2 | Nov 30 00:00 | omitted | Same as V1 |
+| V3 | Nov 30 00:00 | Dec 2 00:00 | Same as V1 |
+| V4 | Nov 30 00:00 | the request instant, Dec 1 21:43:43 | Same as V1 |
+| V5 | Nov 24 00:00 | Dec 2 00:00:01 | HTTP 200; seven empty buckets Nov 24–30; no Dec 1 bucket |
+| V6 | Dec 1 00:00 | Dec 2 00:00:01 | HTTP 400: the range is empty once both bounds are rounded to UTC buckets |
+| V7 | Dec 1 00:00 | the request instant, `bucket_width=1h` | HTTP 400: only `1d` is accepted |
+| V8 | Nov 1 00:00 | Dec 1 00:00 | HTTP 200; only the Nov 3 bucket has a result (USD 0.0036); every other day is an explicit empty bucket |
+
+All bounds are UTC. The end of a cost range is clamped to the last completed UTC day, and
+the endpoint has no sub-day cost buckets. This is a property of the endpoint, not a
+publication delay or the request fence. The usage report differs: on 2026-12-01 it returned
+completed hours of the current day, so current-day tokens remain visible without a
+current-day cost; the collection itself reads that day in minute buckets, as described
+below. How soon after 00:00 UTC the previous day's costs appear was not measured.
+
+The adapter therefore declares Week and Month with completed-day coverage and no Today
+budget (`CAPABILITIES` in `core/ward-pulse-providers/src/anthropic/platform.rs`). Week and
+Month count spend through the last completed UTC day with the complete-day rules below. A
+period that starts at the capture's UTC midnight, such as Week on a Monday or Month on the
+first, has no completed day and stays unavailable. Each snapshot carries that midnight as
+`budgetCoverageEndExclusive`, even when a period is unavailable. Token prices are not used to
+estimate the missing day. This corrects the earlier description of a missing current day as
+an occasional publication delay.
+
 **Integration correction, 2026-11-03.** Organization reporting is restored in the active
 catalogue and `buildLiveProviderStack`, shared by foreground/headless `PhoneLiveBindings`.
 Retain `AnthropicReportingClient`, `normalizeAnthropicReportJson`, provider `claude`,
@@ -537,23 +581,26 @@ Scope:
   `buildLiveProviderStack` in `apps/phone_flutter/lib/dashboard/live_provider_stack.dart`
   carries the captured `generatedAt` and private integer `capturedEndMicros` together.
   `anthropic_provider_snapshot_from_report_json` in
-  `core/ward-pulse-providers/src/anthropic/platform.rs` continues to use the private precise
-  captured-end bound when selecting cost days and deciding empty periods, independently
-  of shared timestamp canonicalization.
+  `core/ward-pulse-providers/src/anthropic/platform.rs` requires every day before the UTC
+  midnight of the captured `generatedAt`, independent of shared timestamp canonicalization.
+  Cost days remain fenced by the private captured end, so a capture before that midnight
+  leaves the affected spend unavailable.
   Amounts are decimal strings in lowest currency units (cents); WardPulse accumulates them
   exactly and rounds each daily and period output independently to integer USD cents, half
   away from zero, without estimating prices from tokens. Period totals use exact amounts
   rather than rounded daily costs.
 - Rust coalesces minute usage into one UTC-day history bucket ending at the latest reported
-  usage or cost bucket end, preserving model/cache totals and daily cost alignment. A
-  current-day cost bucket retains its nominal next-midnight end, not an inferred publication
-  cutoff. Cost days outside the requested interval, including days starting at the precise
-  captured end, do not contribute.
-- Today, Monday-start Week and calendar Month are UTC periods for the authorized organization.
-  Each total requires cost coverage for every intersecting UTC day, even a day absent from
-  usage. An empty period is unavailable. A returned empty cost bucket or explicit zero is
-  known zero; an absent day or missing result amount leaves the affected total unavailable.
-  API token history can appear before reported costs; no reporting deadline is promised.
+  usage or cost bucket end, preserving model/cache totals and daily cost alignment. The
+  current day therefore ends at its latest usage minute and has no cost. Cost days outside
+  the requested interval, including any day starting at or after the capture's UTC
+  midnight, do not contribute.
+- Monday-start Week and calendar Month are UTC periods for the authorized organization,
+  counted through the last completed UTC day; Today is not declared and stays unavailable.
+  Each total requires cost coverage for every completed UTC day in the period, even a day
+  absent from usage. A period with no completed day is unavailable. A returned empty cost
+  bucket or explicit zero is known zero; an absent day or missing result amount leaves the
+  affected total unavailable. API token history can appear before reported costs; no
+  reporting deadline is promised.
 - Budget percentages compare reported-to-date spend with locally saved advisory ceilings;
   they do not promise that every incurred charge has been published or enforce provider-side
   limits. Supported Anthropic period IDs remain disabled in the selection catalogue when

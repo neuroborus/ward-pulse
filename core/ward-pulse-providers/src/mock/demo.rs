@@ -27,6 +27,7 @@ use crate::cursor::{
 };
 use crate::openai::openai_provider_snapshot_from_report_json;
 use crate::openai::plan::codex_provider_snapshot_from_report_json;
+use crate::{connection_capabilities, BudgetSpendCoverage};
 
 const CODEX_FIXTURE: &str = include_str!("../../../../fixtures/providers/codex/report.json");
 const CLAUDE_OAUTH_FIXTURE: &str =
@@ -397,12 +398,25 @@ fn budget_target(budget: &BudgetState, drawn: f64) -> Option<(Money, f64)> {
     }
 }
 
+/// A completed-days source has no spend for a newly started period by design, so
+/// only its known periods decide health; with none known it keeps the adapter status.
 fn worst_budget_status(account: &ProviderSnapshot) -> ProviderStatus {
-    ProviderStatus::worst([
-        account.today.status,
-        account.week.status,
-        account.month.status,
-    ])
+    let completed_days = match account.source.origin() {
+        SourceOrigin::Connection(id) => {
+            connection_capabilities(id).budget_spend_coverage == BudgetSpendCoverage::CompletedDays
+        }
+        SourceOrigin::Mock | SourceOrigin::UnresolvedLegacy => false,
+    };
+    let statuses: Vec<_> = [&account.today, &account.week, &account.month]
+        .into_iter()
+        .filter(|budget| !completed_days || budget.spent.is_some())
+        .map(|budget| budget.status)
+        .collect();
+    if statuses.is_empty() {
+        account.status
+    } else {
+        ProviderStatus::worst(statuses)
+    }
 }
 
 fn interesting_percent(rng: &mut SeedRng) -> f64 {
@@ -483,7 +497,8 @@ fn anthropic_platform_account(
         .ok_or(DebugDemoDashboardError::InvalidAnchor)?;
     let start = captured.week_start()?.0.min(captured.month_start(false)?.0);
     // These explicit empty buckets are synthetic coverage, never evidence of live costs.
-    for seconds in (start..captured.0).step_by(DAY_SECONDS as usize) {
+    // Like the live cost report, they end at the last completed UTC day.
+    for seconds in (start..captured.day_start().0).step_by(DAY_SECONDS as usize) {
         let day = DemoTime(seconds).stamp();
         if !days
             .iter()
@@ -806,7 +821,7 @@ impl SeedRng {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ward_pulse_core::model::ProviderKind;
+    use ward_pulse_core::model::{BudgetPeriod, ProviderKind};
 
     /// Providers never report a budget, so without a stand-in limit every budget
     /// ring stays unavailable and the demo cannot exercise them at all.
@@ -892,9 +907,18 @@ mod tests {
             .iter()
             .find(|account| account.source.explicit_connection() == Some("anthropic.platform"))
             .unwrap();
-        for budget in [&anthropic.today, &anthropic.week, &anthropic.month] {
+        // Anthropic declares no Today and counts Week and Month through yesterday.
+        assert_eq!(anthropic.today.spent, None);
+        for budget in [&anthropic.week, &anthropic.month] {
             assert!(budget.spent.is_some());
         }
+        assert_eq!(
+            anthropic
+                .budget_coverage_end_exclusive
+                .as_ref()
+                .map(DateTimeUtc::as_str),
+            Some("2026-07-19T00:00:00Z")
+        );
         let cursor = snapshot
             .accounts
             .iter()
@@ -1059,15 +1083,21 @@ mod tests {
             ]
         );
         assert_eq!(snapshot.overall_status, ProviderStatus::Ok);
+        assert_eq!(snapshot.watch_summary.status, ProviderStatus::Ok);
         for account in &snapshot.accounts {
             assert_eq!(account.status, ProviderStatus::Ok, "{}", account.account_id);
             for allowance in &account.allowances {
                 assert_eq!(allowance.status, ProviderStatus::Ok, "{}", allowance.id);
             }
+            // On a Monday, completed-day Anthropic spend has only Month: Today is not
+            // declared and the new Week has no completed day yet.
+            let completed_days = account.source.explicit_connection() == Some("anthropic.platform");
             for budget in [&account.today, &account.week, &account.month] {
                 assert!(budget.projected_total.is_none());
+                let known = account.allowances.is_empty()
+                    && (!completed_days || budget.period == BudgetPeriod::Month);
                 for amount in [&budget.spent, &budget.limit, &budget.remaining] {
-                    if account.allowances.is_empty() {
+                    if known {
                         let money = amount.as_ref().expect("known reporting Money");
                         assert_eq!(money.currency.as_str(), "USD");
                         assert!(money.minor_units >= 0);
@@ -1155,6 +1185,32 @@ mod tests {
             ),
             (None, &None, &None)
         );
+
+        // On the first of the month, the new Month has no completed day either.
+        let snapshot =
+            debug_multi_provider_dashboard_at(280, Some("2026-12-01T12:00:00Z")).unwrap();
+        let anthropic = snapshot
+            .accounts
+            .iter()
+            .find(|account| account.source.explicit_connection() == Some("anthropic.platform"))
+            .unwrap();
+        assert_eq!(
+            (
+                anthropic.status,
+                snapshot.overall_status,
+                snapshot.watch_summary.status
+            ),
+            (ProviderStatus::Ok, ProviderStatus::Ok, ProviderStatus::Ok)
+        );
+        for budget in [&anthropic.today, &anthropic.week, &anthropic.month] {
+            let empty = budget.period != BudgetPeriod::Week;
+            assert_eq!(
+                [&budget.spent, &budget.limit, &budget.remaining].map(Option::is_none),
+                [empty; 3],
+                "{:?}",
+                budget.period
+            );
+        }
     }
 
     #[test]
@@ -1245,10 +1301,7 @@ mod tests {
                         .iter()
                         .filter(|bucket| bucket.cost.is_some())
                         .count();
-                    assert_eq!(
-                        covered as i64,
-                        (time.0 - start + DAY_SECONDS - 1) / DAY_SECONDS
-                    );
+                    assert_eq!(covered as i64, (time.day_start().0 - start) / DAY_SECONDS);
                 }
                 for meter in &account.allowances {
                     if meter.id == "claude-five-hour" {
@@ -1293,8 +1346,11 @@ mod tests {
                         .filter_map(|bucket| bucket.cost.as_ref())
                         .map(|cost| cost.minor_units)
                         .sum();
+                    // Completed-day spend has no Today and nothing for a period
+                    // that starts at the cutoff.
                     let empty = account.source.explicit_connection() == Some("anthropic.platform")
-                        && DemoTime::parse(&start).unwrap().0 >= time.0;
+                        && (state.period == BudgetPeriod::Today
+                            || DemoTime::parse(&start).unwrap().0 >= time.day_start().0);
                     assert_eq!(
                         state.spent.as_ref().map(|spent| spent.minor_units),
                         (!empty).then_some(cents)

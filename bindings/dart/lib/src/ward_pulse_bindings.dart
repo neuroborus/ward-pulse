@@ -89,6 +89,10 @@ final class _WardPulseBindings {
           .lookupFunction<_NativeJsonTransform, _DartJsonTransform>(
             'ward_pulse_reconcile_plan_recoveries_result_json',
           ),
+      _budgetDeclarationsResultJson = library
+          .lookupFunction<_NativeSnapshotResultJson, _DartSnapshotResultJson>(
+            'ward_pulse_budget_declarations_result_json',
+          ),
       _stringFree = library.lookupFunction<_NativeStringFree, _DartStringFree>(
         'ward_pulse_string_free',
       );
@@ -112,6 +116,7 @@ final class _WardPulseBindings {
   final _DartJsonTransform _exhaustedWindowsResultJson;
   final _DartJsonTransform _planRecoveriesResultJson;
   final _DartJsonTransform _reconcilePlanRecoveriesResultJson;
+  final _DartSnapshotResultJson _budgetDeclarationsResultJson;
   final _DartStringFree _stringFree;
 
   String loadDashboardSnapshotJson() {
@@ -236,6 +241,14 @@ final class _WardPulseBindings {
     );
   }
 
+  /// Budget periods and spend coverage each source declares, by connection.
+  String loadBudgetDeclarationsJson() {
+    return _decodeResultJson(
+      _budgetDeclarationsResultJson(),
+      payloadKey: 'budgetDeclarationsJson',
+    );
+  }
+
   String _normalizeReportJson(
     String reportJson,
     Pointer<Utf8> Function(Pointer<Utf8>) normalize, {
@@ -342,4 +355,10 @@ String planRecoveriesJson(String snapshotJson, String exhaustedJson) {
 
 String reconcilePlanRecoveriesJson(String snapshotJson, String pendingJson) {
   return _bindings.reconcilePlanRecoveriesJson(snapshotJson, pendingJson);
+}
+
+/// Each source's declared budget periods and spend coverage, keyed by
+/// connection storage key.
+String loadBudgetDeclarationsJson() {
+  return _bindings.loadBudgetDeclarationsJson();
 }
