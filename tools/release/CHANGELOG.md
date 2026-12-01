@@ -1,5 +1,17 @@
 # @wardpulse/app
 
+## 0.1.1
+
+### Patch Changes
+
+- Apply a saved local budget cap without Refresh or a scheduled sync when another sync has
+  updated the cached report, including one still running when you saved. Once that sync
+  finishes, WardPulse reloads the cached report without polling providers, so the Dashboard,
+  Watchface and Widget tabs, the watch and the home-screen widget show the new cap with the
+  latest cached usage instead of the previous or an unavailable cap. If that cached report
+  cannot be read or confirmed current, the Dashboard shows its unavailable state, as after a
+  failed Refresh, until a later Refresh or sync succeeds, instead of the previous cap.
+
 ## 0.1.0
 
 ### Minor Changes
