@@ -20,10 +20,12 @@ import 'package:ward_pulse_phone/sync/recovery_watchlist.dart';
 import 'package:ward_pulse_phone/sync/automatic_poll.dart';
 import 'package:ward_pulse_phone/providers/connection_lifecycle.dart';
 
+import 'budget_declarations_test_support.dart';
 import 'connection_cache_test_support.dart'
     show FakeSecureStorage, HeldModeAdmission;
 
 void main() {
+  setUp(injectBudgetDeclarations);
   // Fixtures read the notification platform singleton before replacing it.
   setUp(AndroidFlutterLocalNotificationsPlugin.registerWith);
 

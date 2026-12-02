@@ -45,9 +45,11 @@ import 'package:ward_pulse_phone/sync/recovery_notifications.dart';
 import 'package:ward_pulse_phone/sync/recovery_watchlist.dart';
 import 'package:ward_pulse_phone/sync/recovery_wake.dart';
 
+import 'budget_declarations_test_support.dart';
 import 'connection_cache_test_support.dart';
 
 void main() {
+  setUp(injectBudgetDeclarations);
   late NativeCacheTestBridge bridge;
   late FakeSecureStorage secure;
   final firstAt = DateTime.utc(2026, 10, 13, 8);
@@ -2657,9 +2659,11 @@ void main() {
       redraws.add(Map.of(visible));
       return true;
     });
+    // Anthropic declares Week but no Today; the saved Today publishes no row.
     const preferences = PhoneWidgetPreferences(
       selectedIds: [
         'budget.openai.platform.today',
+        'budget.anthropic.platform.week',
         'budget.anthropic.platform.today',
       ],
     );
@@ -2724,10 +2728,15 @@ void main() {
         a.storageKey,
       ]);
       expect(acceptedVisible['row_count'], 2);
-      expect([
-        acceptedVisible['row_0_spent_minor'],
-        acceptedVisible['row_1_spent_minor'],
-      ], unorderedEquals(['700', '900']));
+      // By identity: Anthropic reports the same spend for Today and Week.
+      expect(
+        {
+          for (var i = 0; i < 2; i++)
+            acceptedVisible['row_${i}_label']:
+                acceptedVisible['row_${i}_spent_minor'],
+        },
+        {'OpenAI platform · Today': '700', 'Anthropic platform · Week': '900'},
+      );
       expect(acceptedVisible['stale'], '0');
       expect(
         visible,

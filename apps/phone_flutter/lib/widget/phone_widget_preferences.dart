@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../dashboard/dashboard_models.dart';
+import '../dashboard/phone_live_bindings.dart';
+import '../providers/budget_declarations.dart';
 import '../settings/watch_ring_preferences.dart';
 
 /// Prefs / payload cap for the phone home-widget (launcher may show fewer rows).
@@ -19,12 +21,32 @@ final class PhoneWidgetPreferences {
 
   bool get usesDefaults => selectedIds == null;
 
-  List<String> get clampedIds => (selectedIds ?? const <String>[])
-      .take(phoneWidgetSlotCount)
-      .toList(growable: false);
+  /// Every saved id in order, legacy-normalized and uncapped: reads, saves and
+  /// edits keep choices that use no slot, such as an undeclared budget period.
+  List<String> get storedIds =>
+      _normalizePhoneWidgetIds(selectedIds ?? const <String>[]);
+
+  List<String> get clampedIds =>
+      _clampedIds(PhoneLiveBindings.budgetDeclarations);
 
   /// Clamped selection; Claude windows stay expanded (no Watchface collapse).
-  List<String> get migratedIds => migratePhoneWidgetSelectedIds(clampedIds);
+  List<String> get migratedIds => slotIds();
+
+  /// Saved ids that use a slot: undeclared budget periods are skipped before
+  /// the selection is clamped to [phoneWidgetSlotCount].
+  List<String> slotIds({BudgetDeclarations? budgetDeclarations}) {
+    final declarations =
+        budgetDeclarations ?? PhoneLiveBindings.budgetDeclarations;
+    return migratePhoneWidgetSelectedIds(_clampedIds(declarations));
+  }
+
+  List<String> _clampedIds(BudgetDeclarations declarations) {
+    final slotted = [
+      for (final id in selectedIds ?? const <String>[])
+        if (!isUndeclaredBudgetRing(id, budgetDeclarations: declarations)) id,
+    ];
+    return slotted.take(phoneWidgetSlotCount).toList(growable: false);
+  }
 }
 
 /// Storage → prefs, reading an all-retired selection as unset.
@@ -32,7 +54,7 @@ final class PhoneWidgetPreferences {
 /// Mirrors [watchRingPreferencesFromStoredIds]: an empty stored list is the
 /// user's "no metrics", while an emptied one only means the ids are gone.
 PhoneWidgetPreferences phoneWidgetPreferencesFromStoredIds(List<String> ids) {
-  final migrated = migratePhoneWidgetSelectedIds(ids);
+  final migrated = _normalizePhoneWidgetIds(ids);
   if (ids.isNotEmpty && migrated.isEmpty) {
     return const PhoneWidgetPreferences();
   }
@@ -45,6 +67,11 @@ PhoneWidgetPreferences phoneWidgetPreferencesFromStoredIds(List<String> ids) {
 /// ids so an older Claude selection is not dropped on upgrade, and drops the
 /// [retiredBudgetRingIds] the summed budgets used to occupy.
 List<String> migratePhoneWidgetSelectedIds(List<String> ids) {
+  final normalized = _normalizePhoneWidgetIds(ids);
+  return normalized.take(phoneWidgetSlotCount).toList(growable: false);
+}
+
+List<String> _normalizePhoneWidgetIds(List<String> ids) {
   final out = <String>[];
   for (final id in ids) {
     if (retiredBudgetRingIds.contains(id)) {
@@ -62,7 +89,7 @@ List<String> migratePhoneWidgetSelectedIds(List<String> ids) {
       out.add(id);
     }
   }
-  return out.take(phoneWidgetSlotCount).toList(growable: false);
+  return out.toList(growable: false);
 }
 
 /// Phone home-widget catalog: budgets, every Claude plan window, purchased meters.
@@ -70,6 +97,7 @@ List<WatchRingMetric> phoneWidgetCatalog(
   DashboardSnapshot? snapshot, {
   Iterable<ConnectionReportingOutcome> reportingOutcomes = const [],
   bool localCapsAvailable = true,
+  BudgetDeclarations? budgetDeclarations,
 }) {
   return watchRingCatalog(
     snapshot,
@@ -78,6 +106,7 @@ List<WatchRingMetric> phoneWidgetCatalog(
     collapseClaudePlan: false,
     collapseCodexPlan: false,
     localCapsAvailable: localCapsAvailable,
+    budgetDeclarations: budgetDeclarations,
     // The widget has rows, not bands: nothing to split, so both Cursor pools
     // stay selectable on their own.
   );
@@ -89,15 +118,14 @@ bool phoneWidgetMetricIsAvailable(WatchRingMetric metric) =>
         ? metric.spent != null
         : metric.isAvailable;
 
-bool _savedUnknownBudget(WatchRingMetric metric) =>
+/// A saved budget its source declares stays a row while its spend is unknown.
+bool _savedUnknownBudget(
+  WatchRingMetric metric,
+  BudgetDeclarations declarations,
+) =>
     metric.spent == null &&
-    ['budget.anthropic.platform.', 'budget.cursor.platform.'].any(
-      (prefix) => [
-        'today',
-        'week',
-        'month',
-      ].any((period) => metric.id == '$prefix$period'),
-    );
+    connectionFromBudgetRingId(metric.id) != null &&
+    !isUndeclaredBudgetRing(metric.id, budgetDeclarations: declarations);
 
 /// A percentage requires both a usable cap and the reported percentage.
 int? phoneWidgetRemainingPercent(WatchRingMetric metric) {
@@ -149,48 +177,63 @@ String phoneWidgetMetricSubtitle(
   if (connectionFromBudgetRingId(metric.id) != null) {
     if (!localCapsAvailable) {
       final spent = metric.spent;
-      return spent == null
-          ? 'Spend and local cap unavailable'
-          : '${phoneWidgetMoneyText(spent)} spent · Cap unavailable';
+      final subtitle =
+          spent == null
+              ? 'Spend and local cap unavailable'
+              : '${phoneWidgetMoneyText(spent)} spent · Cap unavailable';
+      return metric.withCoverage(subtitle);
     }
-    return '${phoneWidgetMetricValue(metric)} · ${metric.status.label}';
+    return metric.withCoverage(
+      '${phoneWidgetMetricValue(metric)} · ${metric.status.label}',
+    );
   }
   return phoneWidgetMetricIsAvailable(metric)
       ? metric.catalogSubtitle
       : metric.unavailableReason ?? 'Unavailable · ${metric.status.label}';
 }
 
-/// Resolves widget metrics in prefs order, retaining supported saved unknown budgets.
+/// Resolves widget metrics in prefs order, retaining declared saved unknown budgets.
 ///
 /// Exhausted meters (`usedPercent >= 100`) stay selectable / visible as 0% left
 /// so sibling pools (e.g. Cursor Models + Other Models) remain together.
 List<WatchRingMetric> resolvePhoneWidgetMetrics(
   DashboardSnapshot snapshot,
-  PhoneWidgetPreferences preferences,
-) {
+  PhoneWidgetPreferences preferences, {
+  BudgetDeclarations? budgetDeclarations,
+}) {
+  final declarations =
+      budgetDeclarations ?? PhoneLiveBindings.budgetDeclarations;
   if (preferences.usesDefaults) {
-    return _defaultPhoneWidgetMetrics(snapshot);
+    return _defaultPhoneWidgetMetrics(snapshot, declarations);
   }
 
   final catalog = {
-    for (final metric in phoneWidgetCatalog(snapshot)) metric.id: metric,
+    for (final metric in phoneWidgetCatalog(
+      snapshot,
+      budgetDeclarations: declarations,
+    ))
+      metric.id: metric,
   };
   return [
-    for (final id in preferences.migratedIds)
+    for (final id in preferences.slotIds(budgetDeclarations: declarations))
       if (catalog[id] case final metric?
           when phoneWidgetMetricIsAvailable(metric) ||
-              _savedUnknownBudget(metric))
+              _savedUnknownBudget(metric, declarations))
         metric,
   ];
 }
 
 /// Defaults: plan windows first, then purchased, then budgets.
-List<WatchRingMetric> _defaultPhoneWidgetMetrics(DashboardSnapshot snapshot) {
+List<WatchRingMetric> _defaultPhoneWidgetMetrics(
+  DashboardSnapshot snapshot,
+  BudgetDeclarations declarations,
+) {
   final purchasedIds = _purchasedAllowanceRingIds(snapshot);
   final plans = <WatchRingMetric>[];
   final purchased = <WatchRingMetric>[];
   final budgets = <WatchRingMetric>[];
-  for (final metric in phoneWidgetCatalog(snapshot)) {
+  final rows = phoneWidgetCatalog(snapshot, budgetDeclarations: declarations);
+  for (final metric in rows) {
     if (!phoneWidgetMetricIsAvailable(metric)) {
       continue;
     }
@@ -237,21 +280,26 @@ List<WatchRingMetric> orderPhoneWidgetMetrics(
 /// Short subtitle for Widget tab preview.
 String phoneWidgetPayloadSubtitle(
   DashboardSnapshot snapshot,
-  PhoneWidgetPreferences preferences,
-) {
+  PhoneWidgetPreferences preferences, {
+  BudgetDeclarations? budgetDeclarations,
+}) {
+  final declarations =
+      budgetDeclarations ?? PhoneLiveBindings.budgetDeclarations;
   final metrics = orderPhoneWidgetMetrics(
-    resolvePhoneWidgetMetrics(snapshot, preferences),
+    resolvePhoneWidgetMetrics(
+      snapshot,
+      preferences,
+      budgetDeclarations: declarations,
+    ),
   );
+  final slotIds = preferences.slotIds(budgetDeclarations: declarations);
   if (metrics.isEmpty) {
     if (preferences.usesDefaults) return 'No default metrics available';
-    return preferences.migratedIds.isEmpty
+    return slotIds.isEmpty
         ? 'No metrics selected'
-        : '${preferences.migratedIds.length} selected · No current metrics available';
+        : '${slotIds.length} selected · No current metrics available';
   }
-  final configured =
-      preferences.usesDefaults
-          ? metrics.length
-          : preferences.migratedIds.length;
+  final configured = preferences.usesDefaults ? metrics.length : slotIds.length;
   if (metrics.length == 1 && configured == 1) {
     final metric = metrics.single;
     return '${metric.catalogTitle} · ${phoneWidgetMetricValue(metric)}';
@@ -306,7 +354,7 @@ final class SecurePhoneWidgetPreferenceStore
     if (value.selectedIds == null) {
       return _storage.delete(key: _key);
     }
-    return _storage.write(key: _key, value: jsonEncode(value.migratedIds));
+    return _storage.write(key: _key, value: jsonEncode(value.storedIds));
   }
 }
 

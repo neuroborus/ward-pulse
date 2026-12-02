@@ -19,9 +19,11 @@ import 'package:ward_pulse_phone/settings/watch_ring_preferences.dart';
 import 'package:ward_pulse_phone/sync/provider_sync_logger.dart';
 import 'package:ward_pulse_phone/sync/watch_sync_service.dart';
 
+import 'budget_declarations_test_support.dart';
 import 'connection_cache_test_support.dart';
 
 void main() {
+  setUp(injectBudgetDeclarations);
   final snapshot = DashboardSnapshot.fromJsonString(
     File('../../fixtures/snapshots/dashboard_today.json').readAsStringSync(),
   );
@@ -455,9 +457,17 @@ void main() {
       expect(failed.watchSummary.status, ProviderStatus.stale);
       expect(failed.syncIssue, DashboardSyncIssue.rateLimited);
       expect(failed.syncDetails, 'Provider request failed');
-      final catalog = watchRingCatalog(failed);
+      final declarations = shippedBudgetDeclarations;
+      final catalog = watchRingCatalog(
+        failed,
+        budgetDeclarations: declarations,
+      );
       const defaultPreferences = WatchRingPreferences();
-      final defaultIds = watchRingSelectionIds(failed, defaultPreferences);
+      final defaultIds = watchRingSelectionIds(
+        failed,
+        defaultPreferences,
+        budgetDeclarations: declarations,
+      );
       expect(defaultIds, [
         'budget.openai.platform.today',
         'budget.openai.platform.week',
@@ -470,13 +480,18 @@ void main() {
         expect(budget.spent?.toJson(), {'minorUnits': 150, 'currency': 'USD'});
       }
       expect(
-        resolveWatchRings(failed, defaultPreferences).map((ring) => ring.id),
+        resolveWatchRings(
+          failed,
+          defaultPreferences,
+          budgetDeclarations: declarations,
+        ).map((ring) => ring.id),
         defaultIds,
       );
       final payload = jsonDecode(
         WatchDashboardSummaryPayload.fromSnapshot(
           failed,
           defaultPreferences,
+          budgetDeclarations: declarations,
         ).encode(),
       );
       expect(payload['isStale'], isFalse);
@@ -492,24 +507,38 @@ void main() {
           'todaySpent': {'minorUnits': 200, 'currency': 'USD'},
         },
       ]);
+      // The retained source keeps its declared Week, never an undeclared Today.
+      expect(
+        catalog.map((ring) => ring.id),
+        isNot(contains('budget.anthropic.platform.today')),
+      );
       final retainedBudget = catalog.singleWhere(
         (ring) =>
             ring.account?.accountId == 'claude-account' &&
-            ring.id.endsWith('.today'),
+            ring.id.endsWith('.week'),
       );
-      expect(retainedBudget.id, 'budget.anthropic.platform.today');
+      expect(retainedBudget.id, 'budget.anthropic.platform.week');
       expect(retainedBudget.account?.accountId, 'claude-account');
       expect(retainedBudget.account?.connection, 'anthropic.platform');
       final retainedPreferences = WatchRingPreferences(
         selectedIds: [retainedBudget.id],
       );
       const retainedSpend = {'minorUnits': 200, 'currency': 'USD'};
-      final retainedLimit = failed.accounts.last.today.limit!.toJson();
-      expect(watchRingSelectionIds(failed, retainedPreferences), [
-        retainedBudget.id,
-      ]);
+      final retainedLimit = failed.accounts.last.week.limit!.toJson();
+      expect(
+        watchRingSelectionIds(
+          failed,
+          retainedPreferences,
+          budgetDeclarations: declarations,
+        ),
+        [retainedBudget.id],
+      );
       final retainedRing =
-          resolveWatchRings(failed, retainedPreferences).single;
+          resolveWatchRings(
+            failed,
+            retainedPreferences,
+            budgetDeclarations: declarations,
+          ).single;
       expect(retainedRing.id, retainedBudget.id);
       expect(retainedRing.spent?.toJson(), retainedSpend);
       expect(retainedRing.limit?.toJson(), retainedLimit);
@@ -517,6 +546,7 @@ void main() {
         WatchDashboardSummaryPayload.fromSnapshot(
           failed,
           retainedPreferences,
+          budgetDeclarations: declarations,
         ).encode(),
       );
       final retainedPayloadRing = (retainedPayload['rings'] as List).single;
@@ -536,12 +566,21 @@ void main() {
       expect(recovered.todayTotal.spent?.minorUnits, 400);
       expect(recovered.overallStatus, ProviderStatus.ok);
       expect(recovered.syncIssue, isNull);
-      expect(watchRingSelectionIds(recovered, retainedPreferences), [
-        retainedBudget.id,
-      ]);
+      expect(
+        watchRingSelectionIds(
+          recovered,
+          retainedPreferences,
+          budgetDeclarations: declarations,
+        ),
+        [retainedBudget.id],
+      );
       const recoveredSpend = {'minorUnits': 250, 'currency': 'USD'};
       final recoveredRing =
-          resolveWatchRings(recovered, retainedPreferences).single;
+          resolveWatchRings(
+            recovered,
+            retainedPreferences,
+            budgetDeclarations: declarations,
+          ).single;
       expect(recoveredRing.id, retainedBudget.id);
       expect(recoveredRing.spent?.toJson(), recoveredSpend);
       expect(recoveredRing.limit?.toJson(), retainedLimit);
@@ -549,6 +588,7 @@ void main() {
         WatchDashboardSummaryPayload.fromSnapshot(
           recovered,
           retainedPreferences,
+          budgetDeclarations: declarations,
         ).encode(),
       );
       final recoveredPayloadRing = (recoveredPayload['rings'] as List).single;

@@ -9,7 +9,10 @@ import 'package:ward_pulse_phone/settings/watch_ring_preferences.dart';
 import 'package:ward_pulse_phone/sync/credit_request_runway.dart';
 import 'package:ward_pulse_phone/widget/phone_widget_preferences.dart';
 
+import 'budget_declarations_test_support.dart';
+
 void main() {
+  setUp(injectBudgetDeclarations);
   final snapshot = DashboardSnapshot.fromJsonString(
     File('../../fixtures/snapshots/dashboard_today.json').readAsStringSync(),
   );
@@ -61,23 +64,32 @@ void main() {
     expect(watchRingCatalog(null), isEmpty);
   });
 
-  test('keeps supported Anthropic budget periods visible when unavailable', () {
-    final catalog = watchRingCatalog(_planAndBudgetSnapshot());
+  test('offers exactly the declared Anthropic budget periods', () {
+    final json = _planAndBudgetSnapshot().toJson();
+    final platform = (json['accounts'] as List).last as Map<String, dynamic>;
+    platform['budgetCoverageEndExclusive'] = '2026-07-19T00:00:00Z';
+    final catalog = watchRingCatalog(
+      DashboardSnapshot.fromJson(json),
+      budgetDeclarations: shippedBudgetDeclarations,
+    );
 
+    // No Today row despite the reported Today spend: Anthropic declares none.
     expect(catalog.map((ring) => ring.id), [
       'allowance.codex.codex-weekly',
-      'budget.anthropic.platform.today',
       'budget.anthropic.platform.week',
       'budget.anthropic.platform.month',
     ]);
-    final today = catalog[1];
-    expect(today.isAvailable, isFalse);
-    // The reason names the budget entry, not the alert dialog.
-    expect(today.unavailableReason, contains('Providers · Budget limits'));
-    expect(today.catalogTitle, 'Anthropic platform · Today');
-    expect(catalog[2].isAvailable, isFalse);
-    expect(catalog[2].unavailableReason, contains('Reported spend'));
+    final week = catalog[1];
+    expect(week.isAvailable, isFalse);
+    expect(week.unavailableReason, contains('Reported spend'));
+    expect(week.catalogTitle, 'Anthropic platform · Week');
     expect(catalog.last.isAvailable, isTrue);
+    // Completed-day spend names the last UTC day it counts.
+    expect(
+      catalog.last.catalogSubtitle,
+      '60% left · ${ProviderStatus.ok.label} · Through 2026-07-18 UTC',
+    );
+    expect(catalog.first.catalogSubtitle, isNot(contains('Through')));
   });
 
   test(
@@ -193,7 +205,8 @@ void main() {
         const Money(minorUnits: 4000, currency: 'USD'),
         null,
         40,
-        'Set this period’s limit',
+        // The reason names the budget entry, not the alert dialog.
+        'Set this period’s limit under Providers · Budget limits',
       ),
       (
         const Money(minorUnits: 4000, currency: 'USD'),
@@ -216,16 +229,24 @@ void main() {
     ];
     for (final (spent, limit, usedPercent, reason) in cases) {
       final json = _planAndBudgetSnapshot().toJson();
-      final account = (json['accounts'] as List)[1] as Map<String, dynamic>;
+      // OpenAI Platform declares Today, so the row stays even without spend.
+      final account =
+          (json['accounts'] as List)[1] as Map<String, dynamic>
+            ..['accountId'] = 'openai-platform'
+            ..['provider'] = 'openai'
+            ..['connection'] = 'openai.platform';
       account['today'] = {
         ..._spentBudget('today', usedPercent: usedPercent),
         'spent': spent?.toJson(),
         'limit': limit?.toJson(),
         'remaining': null,
       };
-      final catalog = watchRingCatalog(DashboardSnapshot.fromJson(json));
+      final catalog = watchRingCatalog(
+        DashboardSnapshot.fromJson(json),
+        budgetDeclarations: shippedBudgetDeclarations,
+      );
       final today = catalog.singleWhere(
-        (metric) => metric.id == 'budget.anthropic.platform.today',
+        (metric) => metric.id == 'budget.openai.platform.today',
       );
       expect(today.isAvailable, reason == null);
       expect(today.usedPercent, reason == null ? usedPercent : null);
@@ -240,21 +261,31 @@ void main() {
   test(
     'cold reporting failures retain removable budget IDs without plan rows',
     () {
+      final declarations = shippedBudgetDeclarations;
       final failed = DashboardSnapshot.empty().withReportingOutcomes([
-        const ConnectionReportingOutcome(
-          connection: ProviderConnections.anthropicPlatform,
-          category: ReportingOutcomeCategory.accessDenied,
-          source: ReportingOutcomeSource.live,
-        ),
+        for (final connection in [
+          ProviderConnections.anthropicPlatform,
+          ProviderConnections.openAiPlatform,
+        ])
+          ConnectionReportingOutcome(
+            connection: connection,
+            category: ReportingOutcomeCategory.accessDenied,
+            source: ReportingOutcomeSource.live,
+          ),
       ]);
-      final catalog = watchRingCatalog(failed);
+      final catalog = watchRingCatalog(
+        failed,
+        budgetDeclarations: declarations,
+      );
       final withoutSnapshot = watchRingCatalog(
         null,
         reportingOutcomes: failed.reportingOutcomes,
+        budgetDeclarations: declarations,
       );
       final widgetCatalog = phoneWidgetCatalog(
         null,
         reportingOutcomes: failed.reportingOutcomes,
+        budgetDeclarations: declarations,
       );
       expect(
         withoutSnapshot.map((metric) => metric.id),
@@ -264,28 +295,87 @@ void main() {
         widgetCatalog.map((metric) => metric.id),
         catalog.map((metric) => metric.id),
       );
+      // Every declared period, and only those: Anthropic has no Today.
       expect(catalog.map((metric) => metric.id), [
-        'budget.anthropic.platform.today',
+        'budget.openai.platform.today',
+        'budget.openai.platform.week',
+        'budget.openai.platform.month',
         'budget.anthropic.platform.week',
         'budget.anthropic.platform.month',
       ]);
       expect(catalog.every((metric) => !metric.isAvailable), isTrue);
+      expect(catalog.map((metric) => metric.unavailableReason).toSet(), {
+        'Reported spend is unavailable for this period.',
+      });
       const selected = WatchRingPreferences(
         selectedIds: ['budget.anthropic.platform.week'],
       );
-      expect(watchRingSelectionIds(failed, selected), selected.selectedIds);
-      expect(resolveWatchRings(failed, selected), isEmpty);
       expect(
-        watchRingSelectionIds(failed, const WatchRingPreferences()),
+        watchRingSelectionIds(
+          failed,
+          selected,
+          budgetDeclarations: declarations,
+        ),
+        selected.selectedIds,
+      );
+      expect(
+        resolveWatchRings(failed, selected, budgetDeclarations: declarations),
+        isEmpty,
+      );
+      expect(
+        watchRingSelectionIds(
+          failed,
+          const WatchRingPreferences(),
+          budgetDeclarations: declarations,
+        ),
         isEmpty,
       );
       expect(
         watchRingSelectionIds(
           failed,
           const WatchRingPreferences(selectedIds: []),
+          budgetDeclarations: declarations,
         ),
         isEmpty,
       );
+
+      // A legacy OpenAI account without a connection key answers for the
+      // failed source: its known spend replaces the placeholder row.
+      final legacy =
+          snapshot.primaryAccount!.toJson()
+            ..remove('connection')
+            ..['accountId'] = 'openai-legacy'
+            ..['provider'] = 'openai'
+            ..['allowances'] = <Object>[]
+            ..['buckets'] = <Object>[]
+            ..['modelBreakdown'] = <Object>[]
+            ..['today'] = _spentBudget('today')
+            ..['week'] = _reportsNothingBudget('week')
+            ..['month'] = _reportsNothingBudget('month');
+      final legacySnapshot = DashboardSnapshot.fromJson(
+        failed.toJson()..['accounts'] = [legacy],
+      );
+      final withLegacy = legacySnapshot.withReportingOutcomes(
+        failed.reportingOutcomes,
+      );
+      for (final rows in [
+        watchRingCatalog(withLegacy, budgetDeclarations: declarations),
+        phoneWidgetCatalog(withLegacy, budgetDeclarations: declarations),
+      ]) {
+        final openAi = [
+          for (final metric in rows)
+            if (metric.id.startsWith('budget.openai.')) metric,
+        ];
+        expect(openAi.map((metric) => metric.id), [
+          'budget.openai.platform.today',
+          'budget.openai.platform.week',
+          'budget.openai.platform.month',
+        ]);
+        expect(openAi.first.spent?.minorUnits, 4000);
+        expect(openAi.first.account?.accountId, 'openai-legacy');
+        expect(openAi.first.unavailableReason, contains('Budget limits'));
+        expect(openAi[1].unavailableReason, contains('Reported spend'));
+      }
     },
   );
 
@@ -366,6 +456,23 @@ void main() {
     expect(packed.last.$2?.id, cursorOtherPoolId);
   });
 
+  test('a saved budget of a source no connection names uses no slot', () {
+    // Earlier builds could save this key for a legacy OpenAI account.
+    const legacy = 'budget.openai.legacy.today';
+    const ids = [legacy, 'budget.openai.platform.today'];
+    final declarations = shippedBudgetDeclarations;
+
+    expect(
+      isUndeclaredBudgetRing(legacy, budgetDeclarations: declarations),
+      isTrue,
+    );
+    expect(watchRingSlotCost(ids, budgetDeclarations: declarations), 1);
+    expect(const WatchRingPreferences(selectedIds: ids).migratedIds, ids);
+    const widget = PhoneWidgetPreferences(selectedIds: ids);
+    expect(widget.storedIds, ids);
+    expect(widget.slotIds(budgetDeclarations: declarations), [ids.last]);
+  });
+
   test(
     'migration preserves an over-capacity selection including both halves',
     () {
@@ -379,15 +486,45 @@ void main() {
         ],
       );
 
-      expect(crowded.clampedIds, [
+      final saved = crowded.migratedIds;
+      expect(saved, [
         'allowance.claude.plan',
         'budget.anthropic.platform.week',
         cursorOwnPoolId,
         'budget.anthropic.platform.today',
         cursorOtherPoolId,
       ]);
-      expect(watchRingSlotCost(crowded.migratedIds), 4);
-      expect(watchRingCapacityReason(crowded.migratedIds), contains('3 bands'));
+      // Undeclared Anthropic Today stays saved but uses no band.
+      expect(
+        watchRingSlotCost(saved, budgetDeclarations: shippedBudgetDeclarations),
+        3,
+      );
+      expect(
+        watchRingCapacityReason(
+          saved,
+          budgetDeclarations: shippedBudgetDeclarations,
+        ),
+        isNull,
+      );
+      final withMonth =
+          WatchRingPreferences(
+            selectedIds: [...saved, 'budget.anthropic.platform.month'],
+          ).migratedIds;
+      expect(withMonth, containsAll([cursorOwnPoolId, cursorOtherPoolId]));
+      expect(
+        watchRingSlotCost(
+          withMonth,
+          budgetDeclarations: shippedBudgetDeclarations,
+        ),
+        4,
+      );
+      expect(
+        watchRingCapacityReason(
+          withMonth,
+          budgetDeclarations: shippedBudgetDeclarations,
+        ),
+        contains('3 bands'),
+      );
     },
   );
 
@@ -1403,7 +1540,8 @@ void main() {
 }
 
 /// A plan window plus a spend-reporting platform connection: Anthropic
-/// platform reports Today (no limit yet) and Month (limit set); Week is unavailable.
+/// platform carries Today spend it does not declare and Month spend with a
+/// limit; Week is unavailable.
 DashboardSnapshot _planAndBudgetSnapshot() {
   final source = DashboardSnapshot.fromJsonString(
     File('../../fixtures/snapshots/dashboard_today.json').readAsStringSync(),

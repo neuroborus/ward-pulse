@@ -18,9 +18,11 @@ import 'package:ward_pulse_phone/widget/phone_widget_payload.dart';
 import 'package:ward_pulse_phone/widget/phone_widget_preferences.dart';
 import 'package:ward_pulse_phone/widget/phone_widget_sync.dart';
 
+import 'budget_declarations_test_support.dart';
 import 'selected_data_freshness_test_support.dart';
 
 void main() {
+  setUp(injectBudgetDeclarations);
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test('only a current initial-generation Wear intent can poll', () async {
@@ -280,6 +282,7 @@ void main() {
           ],
         ),
         freshnessAccount('claude', 'anthropic.platform'),
+        freshnessAccount('openai', 'openai.platform'),
       ], overall: ProviderStatus.stale);
       const planAlert = AlertCondition.crossed(
         key: AlertConditionKey(
@@ -298,7 +301,7 @@ void main() {
           provider: 'claude',
           accountId: 'anthropic.platform-account',
           connection: 'anthropic.platform',
-          target: BudgetAlertTarget(period: AlertBudgetPeriod.today),
+          target: BudgetAlertTarget(period: AlertBudgetPeriod.week),
         ),
         alert: AlertSummary(severity: 'warning', message: 'Console threshold'),
       );
@@ -306,7 +309,7 @@ void main() {
         ...mixedSource.toJson(),
         'todayTotal': {
           ...mixedSource.todayTotal.toJson(),
-          'spent': {'minorUnits': 5000, 'currency': 'USD'},
+          'spent': {'minorUnits': 7500, 'currency': 'USD'},
         },
         'alerts': [
           planAlert.alert!.toJson(),
@@ -314,13 +317,16 @@ void main() {
         ],
         'alertConditions': [planAlert.toJson(), organizationAlert.toJson()],
       });
+      // Known OpenAI Today is the third ring; undeclared Anthropic Today
+      // stays saved but neither uses a band nor publishes.
+      const undeclared = 'budget.anthropic.platform.today';
       const budgets = [
-        'budget.anthropic.platform.today',
+        'budget.openai.platform.today',
         'budget.anthropic.platform.week',
         'budget.anthropic.platform.month',
       ];
       const mixed = WatchRingPreferences(
-        selectedIds: [claudePlanRingId, ...budgets],
+        selectedIds: [claudePlanRingId, undeclared, ...budgets],
       );
       const planOnly = WatchRingPreferences(selectedIds: [claudePlanRingId]);
       const debug = MethodChannelWatchSyncService(claudePlanPaused: false);
@@ -354,22 +360,26 @@ void main() {
       for (final payload in [mixedPayload, planOnlyPayload]) {
         expect(payload['allowances'], isEmpty);
         expect(payload['creditsGlance'], isNull);
-        expect(payload['providers'], [
-          {
-            'provider': 'claude',
-            'status': 'ok',
-            'todaySpent': {'minorUnits': 2500, 'currency': 'USD'},
-          },
-        ]);
+        expect(
+          payload['providers'],
+          unorderedEquals([
+            for (final provider in ['claude', 'openai'])
+              {
+                'provider': provider,
+                'status': 'ok',
+                'todaySpent': {'minorUnits': 2500, 'currency': 'USD'},
+              },
+          ]),
+        );
         expect((payload['today'] as Map)['spent'], {
-          'minorUnits': 2500,
+          'minorUnits': 5000,
           'currency': 'USD',
         });
         expect(payload['alerts'], [organizationAlert.alert!.toJson()]);
         expect(payload['overallStatus'], 'ok');
         expect(payload['isStale'], isFalse);
       }
-      expect(mixed.selectedIds, [claudePlanRingId, ...budgets]);
+      expect(mixed.selectedIds, [claudePlanRingId, undeclared, ...budgets]);
       expect(planOnly.selectedIds, [claudePlanRingId]);
     },
   );
@@ -378,15 +388,17 @@ void main() {
     final published = _captureWatchPublications();
     final sample = freshnessSnapshot([
       freshnessAccount('claude', 'anthropic.platform'),
+      freshnessAccount('openai', 'openai.platform'),
     ]);
+    const undeclared = 'budget.anthropic.platform.today';
     const budgets = [
-      'budget.anthropic.platform.today',
+      'budget.openai.platform.today',
       'budget.anthropic.platform.week',
       'budget.anthropic.platform.month',
     ];
     // A Debug selection that kept its Claude plan ring from Live.
     const saved = WatchRingPreferences(
-      selectedIds: [claudePlanRingId, ...budgets],
+      selectedIds: [claudePlanRingId, undeclared, ...budgets],
     );
     const debug = MethodChannelWatchSyncService(claudePlanPaused: false);
     final authority = MemoryDataModeAuthority();
@@ -407,7 +419,7 @@ void main() {
       (summary['rings'] as List).map((ring) => (ring as Map)['id']),
       unorderedEquals(budgets),
     );
-    expect(saved.selectedIds, [claudePlanRingId, ...budgets]);
+    expect(saved.selectedIds, [claudePlanRingId, undeclared, ...budgets]);
   });
 
   for (final (label, settings) in [
@@ -992,15 +1004,16 @@ void main() {
               WatchDashboardSummaryPayload.fromSnapshot(
                 DashboardSnapshot.fromJson(_anthropicPlatformJson()),
                 const WatchRingPreferences(),
+                budgetDeclarations: shippedBudgetDeclarations,
               ).encode(),
             )
             as Map<String, dynamic>;
 
     final rings = payload['rings'] as List;
+    // The fixture's Today spend offers no ring: Anthropic declares no Today.
     expect(rings.map((ring) => ring['id']), [
       'budget.anthropic.platform.week',
       'budget.anthropic.platform.month',
-      'budget.anthropic.platform.today',
     ]);
     // Wear prefixes a family onto a bare pool name; a budget ring arrives named,
     // so Glance shows the connection (`glance-legend-budget.svg`).

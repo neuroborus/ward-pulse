@@ -1,5 +1,9 @@
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:ward_pulse_bindings/ward_pulse_bindings.dart'
+    show loadBudgetDeclarationsJson;
 
+import '../providers/budget_declarations.dart';
 import '../providers/connection_lifecycle.dart';
 import '../providers/provider_connection.dart';
 import '../providers/connection_rejection_notice.dart';
@@ -31,6 +35,18 @@ final class PhoneLiveBindings {
     this.cachePlatform = const MethodChannelConnectionCachePlatform(),
     Future<void> Function()? retireClaudePlan,
   }) : _retireClaudePlan = retireClaudePlan;
+
+  /// Each source's declared budget periods, loaded once per isolate on first
+  /// use; foreground and headless surfaces share this default.
+  static BudgetDeclarations get budgetDeclarations =>
+      debugBudgetDeclarationsOverride ?? _budgetDeclarations;
+  static final _budgetDeclarations = BudgetDeclarations.fromJson(
+    loadBudgetDeclarationsJson(),
+  );
+
+  /// Replaces [budgetDeclarations] so tests never load them over FFI.
+  @visibleForTesting
+  static BudgetDeclarations? debugBudgetDeclarationsOverride;
 
   final ProviderCredentialStore credentialStore;
   final CodexAccountService codexAccountService;

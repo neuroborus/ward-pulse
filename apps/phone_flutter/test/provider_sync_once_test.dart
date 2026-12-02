@@ -39,9 +39,11 @@ import 'package:ward_pulse_phone/sync/recovery_watchlist.dart';
 import 'package:ward_pulse_phone/widget/phone_widget_preferences.dart';
 import 'package:ward_pulse_phone/widget/phone_widget_sync.dart';
 
+import 'budget_declarations_test_support.dart';
 import 'connection_cache_test_support.dart';
 
 void main() {
+  setUp(injectBudgetDeclarations);
   TestWidgetsFlutterBinding.ensureInitialized();
   setUp(() => FlutterSecureStorage.setMockInitialValues({}));
   test(

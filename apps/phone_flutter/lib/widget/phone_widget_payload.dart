@@ -1,5 +1,6 @@
 import '../dashboard/dashboard_models.dart';
 import '../dashboard/provider_status_color.dart';
+import '../providers/budget_declarations.dart';
 import '../providers/provider_connection.dart';
 import '../settings/watch_ring_preferences.dart';
 import '../sync/credit_request_runway.dart';
@@ -80,9 +81,14 @@ PhoneWidgetPayload buildPhoneWidgetPayload(
   DashboardSnapshot snapshot,
   PhoneWidgetPreferences preferences, {
   int maxSlots = phoneWidgetSlotCount,
+  BudgetDeclarations? budgetDeclarations,
 }) {
   final metrics = orderPhoneWidgetMetrics(
-    resolvePhoneWidgetMetrics(snapshot, preferences),
+    resolvePhoneWidgetMetrics(
+      snapshot,
+      preferences,
+      budgetDeclarations: budgetDeclarations,
+    ),
     maxSlots: maxSlots,
   );
   final credits = [

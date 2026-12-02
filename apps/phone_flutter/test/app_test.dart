@@ -60,9 +60,11 @@ import 'package:ward_pulse_phone/sync/recovery_watchlist.dart';
 import 'package:ward_pulse_phone/sync/watch_sync_service.dart';
 import 'package:ward_pulse_phone/watchface/watchface_screen.dart';
 
+import 'budget_declarations_test_support.dart';
 import 'connection_cache_test_support.dart';
 
 void main() {
+  setUp(injectBudgetDeclarations);
   // Cases that keep the default Wear service still need its startup reply.
   setUp(answerNoPendingWatchRefresh);
 
@@ -2555,18 +2557,37 @@ void main() {
   testWidgets('Settings Widget summary follows current widget preferences', (
     tester,
   ) async {
-    final snapshot =
-        _asConnection(
-          DashboardSnapshot.fromJsonString(
-            File(
-              '../../fixtures/snapshots/dashboard_today.json',
-            ).readAsStringSync(),
-          ),
-        ).withStaleStatus();
+    final fixture = _asConnection(
+      DashboardSnapshot.fromJsonString(
+        File(
+          '../../fixtures/snapshots/dashboard_today.json',
+        ).readAsStringSync(),
+      ),
+    );
+    // Both sources carry a cutoff; only the completed-day source names it.
+    final anthropic =
+        fixture.primaryAccount!.toJson()
+          ..['budgetCoverageEndExclusive'] = '2026-07-19T00:00:00Z';
+    final source = DashboardSnapshot.fromJson({
+      ...fixture.toJson(),
+      'accounts': [
+        anthropic,
+        {
+          ...anthropic,
+          'accountId': 'cursor-platform',
+          'provider': 'cursor',
+          'connection': ProviderConnections.cursorPlatform.storageKey,
+        },
+      ],
+    });
+    final snapshot = source.withStaleStatus();
     final preferences =
         _MemoryPhoneWidgetStore()
           ..value = const PhoneWidgetPreferences(
-            selectedIds: ['budget.anthropic.platform.today'],
+            selectedIds: [
+              'budget.anthropic.platform.week',
+              'budget.anthropic.platform.today',
+            ],
           );
     await tester.pumpWidget(
       WardPulseApp(
@@ -2614,11 +2635,20 @@ void main() {
 
     await tester.tap(find.text('Widget'));
     await tester.pumpAndSettle();
-    final today = find.widgetWithText(CheckboxListTile, 'Today');
-    await tester.ensureVisible(today);
-    await tester.tap(today);
+    // Cursor alone offers Today; Anthropic Week and Month name their cutoff.
+    expect(find.widgetWithText(CheckboxListTile, 'Today'), findsOneWidget);
+    final covered = find.textContaining('Through 2026-07-18 UTC');
+    expect(covered, findsNWidgets(2));
+    final week = find.ancestor(
+      of: covered.first,
+      matching: find.byType(CheckboxListTile),
+    );
+    expect(tester.widget<CheckboxListTile>(week).value, isTrue);
+    await tester.ensureVisible(week);
+    await tester.tap(week);
     await tester.pumpAndSettle();
-    expect(preferences.value.selectedIds, isEmpty);
+    // The undeclared Today stays saved without using a slot.
+    expect(preferences.value.selectedIds, ['budget.anthropic.platform.today']);
     await tester.tap(find.text('Settings'));
     await tester.pumpAndSettle();
     await tester.scrollUntilVisible(
@@ -4665,14 +4695,15 @@ void main() {
   testWidgets('Watchface rejects stale picker edits for legacy budgets', (
     tester,
   ) async {
-    const connection = 'openai.legacy';
+    // A legacy OpenAI account without a connection key speaks for its source.
+    const connection = 'openai.platform';
     final rings =
         _MemoryWatchRingStore()
           ..value = const WatchRingPreferences(selectedIds: []);
     await tester.pumpWidget(
       WardPulseApp(
         repository: ValueDashboardRepository(
-          _surfaceSelectionSnapshot(connection: connection),
+          _surfaceSelectionSnapshot(connection: null),
         ),
         watchRingPreferenceStore: rings,
         watchSyncService: _FakeWatchSyncService(),
@@ -5463,7 +5494,9 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('No metrics yet'), findsOneWidget);
-      expect(find.textContaining('3 of 3 slots used'), findsOneWidget);
+      // Undeclared Anthropic Today stays saved without a row or a slot.
+      expect(find.textContaining('platform.today'), findsNothing);
+      expect(find.textContaining('2 of 3 slots used'), findsOneWidget);
       final saved = find.widgetWithText(CheckboxListTile, 'Codex plan');
       expect(tester.widget<CheckboxListTile>(saved).value, isTrue);
       expect(tester.widget<CheckboxListTile>(saved).onChanged, isNotNull);
@@ -5474,11 +5507,11 @@ void main() {
         'budget.anthropic.platform.today',
         'budget.anthropic.platform.week',
       ]);
-      expect(find.textContaining('2 of 3 slots used'), findsOneWidget);
+      expect(find.textContaining('1 of 3 slots used'), findsOneWidget);
     },
   );
 
-  for (final (ids, reason) in [
+  for (final (ids, reason, anthropicPlatform) in [
     (
       [
         codexPlanRingId,
@@ -5488,10 +5521,18 @@ void main() {
         claudePlanRingId,
       ],
       'two paired bands',
+      false,
     ),
     (
-      [codexPlanRingId, cursorOwnPoolId, 'budget.anthropic.plan.today'],
+      [
+        codexPlanRingId,
+        cursorOwnPoolId,
+        'budget.anthropic.platform.week',
+        // Saved but undeclared: it uses no band.
+        'budget.anthropic.platform.today',
+      ],
       '3 bands',
+      true,
     ),
   ]) {
     testWidgets('Watchface rejects an addition over $reason without saving', (
@@ -5500,11 +5541,15 @@ void main() {
       final writes = <WatchRingPreferences>[];
       await tester.pumpWidget(
         _watchPicker(
-          snapshot: _threePairDashboard(),
+          snapshot: _threePairDashboard(anthropicPlatform: anthropicPlatform),
           initial: WatchRingPreferences(selectedIds: ids),
           onChanged: writes.add,
         ),
       );
+      if (anthropicPlatform) {
+        expect(find.textContaining('3 of 3 slots used'), findsOneWidget);
+        expect(find.text('Correct ring choices'), findsNothing);
+      }
       final fable = find.widgetWithText(CheckboxListTile, 'Fable');
       expect(tester.widget<CheckboxListTile>(fable).value, isFalse);
       expect(tester.widget<CheckboxListTile>(fable).onChanged, isNull);
@@ -5607,17 +5652,19 @@ void main() {
       200,
       scrollable: find.byType(Scrollable).first,
     );
-    // Defaults select available metrics; toggling Today off persists an explicit list.
-    final todayTile =
-        find.widgetWithText(CheckboxListTile, 'Today').hitTestable().first;
+    // Defaults select the declared available budgets; Anthropic has no
+    // Today. Toggling Week off persists an explicit list.
+    expect(find.widgetWithText(CheckboxListTile, 'Today'), findsNothing);
+    final weekTile =
+        find.widgetWithText(CheckboxListTile, 'Week').hitTestable().first;
     // A full stack greys every unpicked row; the count is what tells that
     // apart from a fault, so it has to follow the selection.
-    expect(find.textContaining('3 of 3 slots used'), findsOneWidget);
-    await tester.tap(todayTile);
+    expect(find.textContaining('2 of 3 slots used'), findsOneWidget);
+    await tester.tap(weekTile);
     await tester.pumpAndSettle();
 
     expect(store.value.selectedIds, isNotNull);
-    expect(find.textContaining('2 of 3 slots used'), findsOneWidget);
+    expect(find.textContaining('1 of 3 slots used'), findsOneWidget);
   });
 
   testWidgets('a metric with nothing to show stays listed and refuses a tap', (
@@ -5715,9 +5762,10 @@ void main() {
 
     // The connection is a heading here now, so its rows carry only the period.
     expect(find.text('Anthropic'), findsWidgets);
-    final todayTile =
-        find.widgetWithText(CheckboxListTile, 'Today').hitTestable().first;
-    await tester.tap(todayTile);
+    expect(find.widgetWithText(CheckboxListTile, 'Today'), findsNothing);
+    final weekTile =
+        find.widgetWithText(CheckboxListTile, 'Week').hitTestable().first;
+    await tester.tap(weekTile);
     await tester.pumpAndSettle();
 
     expect(store.value.selectedIds, isNotNull);
@@ -10043,8 +10091,10 @@ void main() {
         200,
         scrollable: find.byType(Scrollable).first,
       );
+      // Anthropic Platform declares no Today, whatever spend it carries.
+      expect(find.widgetWithText(CheckboxListTile, 'Today'), findsNothing);
       await tester.tap(
-        find.widgetWithText(CheckboxListTile, 'Today').hitTestable().first,
+        find.widgetWithText(CheckboxListTile, 'Week').hitTestable().first,
       );
       await tester.pumpAndSettle();
       expect(store.value.selectedIds, isNotNull);
@@ -10094,8 +10144,10 @@ void main() {
         200,
         scrollable: find.byType(Scrollable).first,
       );
+      // Anthropic Platform declares no Today, whatever spend it carries.
+      expect(find.widgetWithText(CheckboxListTile, 'Today'), findsNothing);
       await tester.tap(
-        find.widgetWithText(CheckboxListTile, 'Today').hitTestable().first,
+        find.widgetWithText(CheckboxListTile, 'Week').hitTestable().first,
       );
       await tester.pumpAndSettle();
 
@@ -10149,9 +10201,11 @@ void main() {
 
       await tester.tap(find.text('Widget'));
       await tester.pumpAndSettle();
-      final today = find.widgetWithText(CheckboxListTile, 'Today').first;
-      await tester.ensureVisible(today);
-      await tester.tap(today);
+      // Anthropic Platform declares no Today, whatever spend it carries.
+      expect(find.widgetWithText(CheckboxListTile, 'Today'), findsNothing);
+      final week = find.widgetWithText(CheckboxListTile, 'Week').first;
+      await tester.ensureVisible(week);
+      await tester.tap(week);
       await tester.pumpAndSettle();
 
       // Only the launcher publishes under the settled revision, without a
@@ -10214,9 +10268,11 @@ void main() {
 
       await tester.tap(find.text('Widget'));
       await tester.pumpAndSettle();
-      final today = find.widgetWithText(CheckboxListTile, 'Today').first;
-      await tester.ensureVisible(today);
-      await tester.tap(today);
+      // Plan sources declare no budget periods, whatever spend they carry.
+      expect(find.widgetWithText(CheckboxListTile, 'Today'), findsNothing);
+      final models = find.widgetWithText(CheckboxListTile, 'Cursor Models');
+      await tester.ensureVisible(models);
+      await tester.tap(models);
       await tester.pumpAndSettle();
 
       // The save leaves the durable watch item alone, so native still answers
@@ -10327,8 +10383,10 @@ void main() {
         200,
         scrollable: find.byType(Scrollable).first,
       );
+      // Anthropic Platform declares no Today, whatever spend it carries.
+      expect(find.widgetWithText(CheckboxListTile, 'Today'), findsNothing);
       await tester.tap(
-        find.widgetWithText(CheckboxListTile, 'Today').hitTestable().first,
+        find.widgetWithText(CheckboxListTile, 'Week').hitTestable().first,
       );
       await tester.pumpAndSettle();
 
@@ -10410,8 +10468,10 @@ void main() {
         200,
         scrollable: find.byType(Scrollable).first,
       );
+      // Anthropic Platform declares no Today, whatever spend it carries.
+      expect(find.widgetWithText(CheckboxListTile, 'Today'), findsNothing);
       await tester.tap(
-        find.widgetWithText(CheckboxListTile, 'Today').hitTestable().first,
+        find.widgetWithText(CheckboxListTile, 'Week').hitTestable().first,
       );
       await tester.pumpAndSettle();
       expect(launcher.watchSaves.sublist(saves), [false, true]);
@@ -10583,8 +10643,10 @@ void main() {
         200,
         scrollable: find.byType(Scrollable).first,
       );
+      // Anthropic Platform declares no Today, whatever spend it carries.
+      expect(find.widgetWithText(CheckboxListTile, 'Today'), findsNothing);
       await tester.tap(
-        find.widgetWithText(CheckboxListTile, 'Today').hitTestable().first,
+        find.widgetWithText(CheckboxListTile, 'Week').hitTestable().first,
       );
       await tester.pumpAndSettle();
       ringWrite.completeError(StateError('Storage unavailable'));
@@ -10952,8 +11014,10 @@ void main() {
         200,
         scrollable: find.byType(Scrollable).first,
       );
+      // Anthropic Platform declares no Today, whatever spend it carries.
+      expect(find.widgetWithText(CheckboxListTile, 'Today'), findsNothing);
       await tester.tap(
-        find.widgetWithText(CheckboxListTile, 'Today').hitTestable().first,
+        find.widgetWithText(CheckboxListTile, 'Week').hitTestable().first,
       );
       await tester.pumpAndSettle();
       expect(launcher.settingsRevision, 1);
@@ -11037,8 +11101,10 @@ void main() {
         200,
         scrollable: find.byType(Scrollable).first,
       );
+      // Anthropic Platform declares no Today, whatever spend it carries.
+      expect(find.widgetWithText(CheckboxListTile, 'Today'), findsNothing);
       await tester.tap(
-        find.widgetWithText(CheckboxListTile, 'Today').hitTestable().first,
+        find.widgetWithText(CheckboxListTile, 'Week').hitTestable().first,
       );
       await tester.pumpAndSettle();
       expect(refusals, 0);
@@ -11212,8 +11278,10 @@ void main() {
             200,
             scrollable: find.byType(Scrollable).first,
           );
+          // Anthropic Platform declares no Today, whatever spend it carries.
+          expect(find.widgetWithText(CheckboxListTile, 'Today'), findsNothing);
           await tester.tap(
-            find.widgetWithText(CheckboxListTile, 'Today').hitTestable().first,
+            find.widgetWithText(CheckboxListTile, 'Week').hitTestable().first,
           );
         } else {
           await tester.tap(find.text('Providers'));
@@ -11538,8 +11606,10 @@ void main() {
         200,
         scrollable: find.byType(Scrollable).first,
       );
+      // Anthropic Platform declares no Today, whatever spend it carries.
+      expect(find.widgetWithText(CheckboxListTile, 'Today'), findsNothing);
       await tester.tap(
-        find.widgetWithText(CheckboxListTile, 'Today').hitTestable().first,
+        find.widgetWithText(CheckboxListTile, 'Week').hitTestable().first,
       );
       await tester.pumpAndSettle();
       expect(settingsRevision, 1);
@@ -13056,7 +13126,7 @@ DashboardSnapshot _applyExpenseRules(
 DashboardSnapshot _surfaceSelectionSnapshot({
   int spent = 100,
   bool purchased = false,
-  String connection = 'openai.platform',
+  String? connection = 'openai.platform',
 }) {
   final empty = DashboardSnapshot.empty(generatedAt: DateTime.utc(2026, 11, 6));
   return DashboardSnapshot.fromJson({
@@ -13065,7 +13135,7 @@ DashboardSnapshot _surfaceSelectionSnapshot({
       {
         'accountId': 'openai-report',
         'provider': 'openai',
-        'connection': connection,
+        if (connection != null) 'connection': connection,
         'status': 'ok',
         'credits': <Object>[],
         'allowances': [
@@ -13697,7 +13767,7 @@ final class _CountingDashboardRepository extends DashboardRepository {
 
 /// The `_alertTestSnapshot` plan window, and a saved slot no source reports.
 const _sampleWindowSlot = 'allowance.codex.window-a';
-const _savedPlatformSlot = 'budget.anthropic.platform.today';
+const _savedPlatformSlot = 'budget.anthropic.platform.week';
 const _savedSampleSlots = PhoneWidgetPreferences(
   selectedIds: [_sampleWindowSlot, _savedPlatformSlot],
 );
@@ -13769,7 +13839,13 @@ Widget _watchPicker({
 }
 
 /// Synthetic catalogue with all three supported pairs and an optional unknown half.
-DashboardSnapshot _threePairDashboard({double? fableUsed = 90}) {
+///
+/// [anthropicPlatform] adds a reporting source with known Week spend under a
+/// usable cap, so a budget can take a band beside the pairs.
+DashboardSnapshot _threePairDashboard({
+  double? fableUsed = 90,
+  bool anthropicPlatform = false,
+}) {
   final source = DashboardSnapshot.fromJsonString(
     File('../../fixtures/snapshots/dashboard_today.json').readAsStringSync(),
   );
@@ -13817,6 +13893,7 @@ DashboardSnapshot _threePairDashboard({double? fableUsed = 90}) {
                 },
             ],
           },
+        if (anthropicPlatform) _asConnection(source).primaryAccount!.toJson(),
       ],
   );
 }

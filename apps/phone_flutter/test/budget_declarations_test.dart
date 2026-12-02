@@ -1,0 +1,42 @@
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ward_pulse_bindings/ward_pulse_bindings.dart'
+    show loadBudgetDeclarationsJson;
+import 'package:ward_pulse_phone/providers/budget_declarations.dart';
+import 'package:ward_pulse_phone/providers/provider_connection.dart';
+
+import 'budget_declarations_test_support.dart';
+
+void main() {
+  test('the native library declares what tests inject', () {
+    final json = loadBudgetDeclarationsJson();
+    final loaded = BudgetDeclarations.fromJson(json);
+    final sourceKeys = [
+      for (final connection in providerConnectionCatalog())
+        connection.id.storageKey,
+      mockBudgetSourceKey,
+    ];
+
+    // The accessors read a missing source as an empty declaration.
+    expect(
+      (jsonDecode(json) as Map<String, dynamic>).keys,
+      unorderedEquals(sourceKeys),
+    );
+    for (final key in sourceKeys) {
+      expect(
+        loaded.periodsOf(key),
+        shippedBudgetDeclarations.periodsOf(key),
+        reason: key,
+      );
+      expect(
+        loaded.countsCompletedDays(key),
+        shippedBudgetDeclarations.countsCompletedDays(key),
+        reason: key,
+      );
+    }
+    final anthropic = ProviderConnections.anthropicPlatform.storageKey;
+    expect(loaded.periodsOf(anthropic), ['week', 'month']);
+    expect(loaded.countsCompletedDays(anthropic), isTrue);
+  });
+}

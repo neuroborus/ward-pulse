@@ -1206,7 +1206,7 @@ class _DashboardHostState extends State<DashboardHost>
         if (mounted &&
             revision == _widgetPreferenceRevision &&
             (previous?.usesDefaults != value.usesDefaults ||
-                !listEquals(previous?.migratedIds, value.migratedIds))) {
+                !listEquals(previous?.storedIds, value.storedIds))) {
           setState(() {
             _widgetPreferences = value;
             if (previous != null) _widgetPublicationPending = true;

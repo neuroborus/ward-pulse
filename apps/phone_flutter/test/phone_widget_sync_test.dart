@@ -9,7 +9,10 @@ import 'package:ward_pulse_phone/widget/phone_widget_payload.dart';
 import 'package:ward_pulse_phone/widget/phone_widget_preferences.dart';
 import 'package:ward_pulse_phone/widget/phone_widget_sync.dart';
 
+import 'budget_declarations_test_support.dart';
+
 void main() {
+  setUp(injectBudgetDeclarations);
   TestWidgetsFlutterBinding.ensureInitialized();
   // Mock accounts hold no metric slots, so default prefs would write nothing.
   final snapshot = _asConnection(

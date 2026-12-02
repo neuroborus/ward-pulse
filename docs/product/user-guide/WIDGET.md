@@ -34,9 +34,17 @@ Widget updates continue while saved watch choices need correction. Selected exha
 are temporarily unavailable in the public app. Android can keep showing old rows until the
 launcher redraws the widget.
 
-Console and Cursor Team expenses can be selected with known spend even without a local
-cap. Known zero is valid; missing spend is unavailable. Saved unavailable choices can still
-be removed. With a usable same-currency cap and reported percentage, the row shows percent
+Reporting connections list only the expense periods they report. OpenAI Platform reporting
+and Cursor Team offer **Today**, **Week** and **Month**. Anthropic Organization reporting
+offers **Week** and **Month**, counted through the last completed UTC day, and no **Today**;
+when a coverage date is available, its rows in the Widget tab add
+**Through YYYY-MM-DD UTC**, the last completed UTC day included.
+
+A listed expense can be selected with known spend even without a local cap. Known zero is
+valid; missing spend is unavailable and stays listed without being selectable. Saved
+unavailable choices can still be removed. A saved choice for a period its connection does not
+offer stays saved, but it uses no slot and does not appear on the widget. It returns in its
+saved place if that period is offered again. With a usable same-currency cap and reported percentage, the row shows percent
 left and actual spent/cap details. Without a cap it shows the amount and **No cap**. A present
 unusable cap shows **Cap unavailable**; a usable cap without a percentage shows
 **Percentage unavailable**. Missing spend shows a dash and **Unavailable**, rather than an

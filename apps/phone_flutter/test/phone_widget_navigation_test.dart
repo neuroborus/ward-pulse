@@ -16,7 +16,10 @@ import 'package:ward_pulse_phone/settings/watch_ring_preferences.dart';
 import 'package:ward_pulse_phone/sync/watch_sync_service.dart';
 import 'package:ward_pulse_phone/widget/phone_widget_navigation.dart';
 
+import 'budget_declarations_test_support.dart';
+
 void main() {
+  setUp(injectBudgetDeclarations);
   TestWidgetsFlutterBinding.ensureInitialized();
   const channel = MethodChannelPhoneWidgetNavigationService.channel;
   const service = MethodChannelPhoneWidgetNavigationService();
