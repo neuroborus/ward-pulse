@@ -212,7 +212,7 @@ final class CursorPlatformClient {
     if (period.requestStartMs >= end) {
       return (
         dailyUsage: [daily.body],
-        billingItemPages: const [],
+        billingItemPages: const <String>[],
         billingStop: null,
       );
     }
