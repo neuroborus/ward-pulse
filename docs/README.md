@@ -22,6 +22,8 @@ becoming public Vocs pages.
 - [Report an issue](product/user-guide/REPORT_AN_ISSUE.md)
 - [Roadmap](product/user-guide/ROADMAP.md)
 - [UI screenshot index](assets/README.md)
+  - [Capture history](assets/CAPTURE_HISTORY.md) and
+    [earlier capture history](assets/CAPTURE_HISTORY_THROUGH_2026-10-18.md)
   - [Phone store gallery](assets/store-phone/README.md)
   - [Foldable store gallery](assets/store-foldable/README.md)
   - [Wear OS and watch face store gallery](assets/store-wear/README.md)

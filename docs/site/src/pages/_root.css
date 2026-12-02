@@ -95,10 +95,18 @@ footer[data-v-footer]:has(> [data-wardpulse-roadmap-audio]) {
   display: none;
 }
 
-[data-v-last-updated] {
+/* Imported Markdown drops the raw <sub> around the Google Play legal line. */
+[data-v-last-updated],
+:where([data-v-content]) p:has(> a > img[src$='/google-play-button.png']) + p {
   color: var(--vocs-text-color-secondary);
   font-size: 0.8125rem;
   line-height: 1.4;
+}
+
+:where([data-v-content]) img[src$='/google-play-button.png'] {
+  width: 780px;
+  max-width: 100%;
+  height: auto;
 }
 
 .wardpulse-gallery {

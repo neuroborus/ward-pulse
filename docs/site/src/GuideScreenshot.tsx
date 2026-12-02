@@ -24,7 +24,8 @@ export function GuideScreenshot({
 }: GuideScreenshotProps) {
   const { src } = props
 
-  if (!src || !approvedScreenshot.test(src)) return <img {...props} />
+  if (!src || !approvedScreenshot.test(src))
+    return <img {...props} src={src && docsPath(src)} />
 
   const resolvedSrc = docsPath(src)
   const theme = src.endsWith('-light.png')

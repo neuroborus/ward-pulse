@@ -1,5 +1,8 @@
 # WardPulse
 
+<a href="https://play.google.com/store/apps/details?id=app.wardpulse"><img src="docs/assets/google-play-button.png" width="780" alt="Get WardPulse on Google Play"></a><br>
+<sub>Google Play and the Google Play logo are trademarks of Google LLC.</sub>
+
 See your AI plan capacity, purchased balances and API spend on Android. WardPulse brings
 reporting from OpenAI, Anthropic and Cursor into one phone dashboard, with an optional
 Wear OS summary, watch face and home-screen widget.

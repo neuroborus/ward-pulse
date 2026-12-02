@@ -439,7 +439,7 @@ retention. See the [acceptance record](../../docs/product/RELEASE_CHECKLIST.md#w
 for exact evidence, observed system/scroll limitations and remaining production signing,
 Play, API35 and hardware gates. The
 [dated baseline](../../docs/product/WEAR_GLANCE_DESIGN.md#revision-2026-10-16--watch-face-utility-entry)
-and [indexed manual-selection capture](../../docs/assets/README.md#watch-face-utility-provenance-and-wear-freshness-2026-10-16)
+and [indexed manual-selection capture](../../docs/assets/CAPTURE_HISTORY_THROUGH_2026-10-18.md#watch-face-utility-provenance-and-wear-freshness-2026-10-16)
 are integrated. The setup-route change preserves Glance geometry; screenshots have their
 own dated capture records.
 

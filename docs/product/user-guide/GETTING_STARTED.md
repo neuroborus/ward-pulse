@@ -1,5 +1,9 @@
 # Getting started
 
+[![Get WardPulse on Google Play](/google-play-button.png)](https://play.google.com/store/apps/details?id=app.wardpulse)
+
+<sub>Google Play and the Google Play logo are trademarks of Google LLC.</sub>
+
 WardPulse shows AI plan capacity, purchased balances and API reporting on your Android phone.
 The phone also sends a compact summary to a paired Wear OS watch and updates a home-screen widget.
 You can use the phone without either optional surface.

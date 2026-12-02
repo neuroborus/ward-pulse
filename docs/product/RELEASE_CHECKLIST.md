@@ -240,7 +240,7 @@ records canonical measurements and their scroll positions. At the extreme utilit
 the departing Make heading intersects the fixed clock near `y24`; it is fully readable in
 the middle position. All instructions/actions are reachable across scrolling, not
 simultaneously visible at every offset. The approved 500×500 fixed-dark
-[manual-selection PNG and provenance](../assets/README.md#watch-face-utility-provenance-and-wear-freshness-2026-10-16)
+[manual-selection PNG and provenance](../assets/CAPTURE_HISTORY_THROUGH_2026-10-18.md#watch-face-utility-provenance-and-wear-freshness-2026-10-16)
 are integrated with the [Watch guide](user-guide/WATCH.md#select-and-customize-the-face).
 The PNG retains its original UI08/explicit-decline identity, bound to the unchanged final
 UI owner; existing screenshot bytes and Glance geometry are preserved.

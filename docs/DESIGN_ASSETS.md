@@ -138,7 +138,7 @@ below the central cell, at image-box centre (225,173). Equal 132×26 wells at x1
 120-unit labels and 20/18/16 branches with unchanged shorter-stack bottom anchoring.
 The calculated bottom-corner aperture margin is 2.0730.
 The 2026-10-27 revision records bounded Round calibration/corpus and twelve-case Round/Square
-fit for those bytes. The [dated shared-state cohort](assets/README.md#shared-state-capture-refresh-2026-10-27)
+fit for those bytes. The [dated shared-state cohort](assets/CAPTURE_HISTORY.md#shared-state-capture-refresh-2026-10-27)
 and its scoped publication review remain accepted for their captured layout.
 Generation/drift or host-font fit is not native proof.
 The 2026-10-27 Source54f6 calibration measured clean active 86/y175 bottom 213 instead of 214
@@ -156,7 +156,7 @@ and stable-Group-name repair runs completed and were separately retired. Their l
 WFF2 and strict Push validation/builds passed. That layout lifted clock/mark and used a
 120×26 legend at 18/16/14. Round 384 active/AOD frames passed independent review;
 physical 466 active Face/Glance were verified while securely unlocked and actually charging. The fresh seven-frame public
-cohort has its own [capture record](assets/README.md#shared-state-capture-refresh-2026-10-25).
+cohort has its own [capture record](assets/CAPTURE_HISTORY.md#shared-state-capture-refresh-2026-10-25).
 Independent API 34 ten-fixture/twenty-frame review passed the observed content and fit;
 actual `AMBIENT` is recorded for cases 02–10, with case 01's actual-mode supplement held
 before data changes. Square 360 proves only `MUTE` with NoData upper cells; true ambient,

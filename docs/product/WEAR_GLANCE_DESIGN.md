@@ -568,7 +568,7 @@ in 38.891 seconds** on API 34, including the distinct local/Pager accessibility 
 `just check-wear`, `just check-watchface`, `just check-designs` and `just validate-fixtures`
 passed. The seven fresh same-session public frames now show matching selections after
 the combined face correction. Capture/build scope is recorded in
-[the screenshot index](../assets/README.md#shared-state-capture-refresh-2026-10-25).
+[the capture history](../assets/CAPTURE_HISTORY.md#shared-state-capture-refresh-2026-10-25).
 Physical 466 active Glance and Face were verified with security enabled, keyguard hidden,
 AC power true and FULL 100%; these diagnostic frames do not establish fresh provider data.
 Round 384 Face AOD passed independent review, which does not establish Glance or physical AOD.
