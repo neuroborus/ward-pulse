@@ -169,7 +169,7 @@ Future<bool> validateSnapshotSelection(
 
 /// Only canonical normalized data for the owning connection is persisted.
 final class ConnectionSnapshotCache {
-  static const _cursorMonetaryBasis = 'cursor-extra-paid-calendar-v1';
+  static const _cursorMonetaryBasis = 'cursor-billed-calendar-v2';
   ConnectionSnapshotCache({
     required this.connection,
     required Future<CredentialVersion?> Function() readCredentialVersion,

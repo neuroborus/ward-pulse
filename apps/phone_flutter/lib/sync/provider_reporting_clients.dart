@@ -161,15 +161,16 @@ final class CursorPlatformClient {
   /// Daily usage window kept in step with the dashboard usage history.
   static const _usageWindow = Duration(days: 14);
 
-  static const _eventPageSize = 1000;
+  static const _billingPageSize = 500;
 
   /// Stops runaway paging when a team reports an implausible page count.
-  static const _maxEventPages = 100;
+  static const _maxBillingPages = 100;
 
   final ProviderReportingHttp _http;
   final Uri _baseUri;
 
-  Future<({List<String> dailyUsage, List<String> usageEvents})> fetchReports({
+  Future<({List<String> dailyUsage, List<String> billingItemPages})>
+  fetchReports({
     required String adminApiKey,
     required ReportPeriodBounds period,
   }) async {
@@ -177,154 +178,82 @@ final class CursorPlatformClient {
     final start = end - _usageWindow.inMilliseconds;
     final auth = encodeBasicAuth(adminApiKey);
 
+    // Daily usage goes first: its known missing-scope reply classifies the key
+    // before any billing request is made with it.
     final daily = await _http.post(
       _baseUri.replace(path: '/teams/daily-usage-data'),
       headers: {'Authorization': auth, 'Content-Type': 'application/json'},
       body: jsonEncode({'startDate': start, 'endDate': end}),
       label: 'Cursor daily usage',
     );
-    final events =
+    final billing =
         period.requestStartMs < end
-            ? await _fetchUsageEventPages(auth: auth, period: period)
+            ? await _fetchBillingItemPages(auth: auth, period: period)
             : const <String>[];
-    return (dailyUsage: [daily.body], usageEvents: events);
+    return (dailyUsage: [daily.body], billingItemPages: billing);
   }
 
-  Future<List<String>> _fetchUsageEventPages({
+  /// The range starts at the earlier of Monday UTC and the month start, so it
+  /// never exceeds Cursor's 31-day billing-items limit.
+  Future<List<String>> _fetchBillingItemPages({
     required String auth,
     required ReportPeriodBounds period,
   }) async {
+    String utc(int milliseconds) =>
+        DateTime.fromMillisecondsSinceEpoch(
+          milliseconds,
+          isUtc: true,
+        ).toIso8601String();
+    final parameters = {
+      'startTime': utc(period.requestStartMs),
+      'endTime': utc(period.endExclusiveMs),
+      'pageSize': '$_billingPageSize',
+    };
     final pages = <String>[];
-    int? advertisedPages;
-    int? advertisedRows;
-    var rows = 0;
+    final cursors = <String>{};
+    String? cursor;
 
-    for (var page = 1; page <= _maxEventPages; page++) {
-      final response = await _http.post(
-        _baseUri.replace(path: '/teams/filtered-usage-events'),
-        headers: {'Authorization': auth, 'Content-Type': 'application/json'},
-        body: jsonEncode({
-          'startDate': period.requestStartMs,
-          'endDate': period.endExclusiveMs - 1,
-          'page': page,
-          'pageSize': _eventPageSize,
-        }),
-        label: 'Cursor usage events',
+    for (var page = 1; page <= _maxBillingPages; page++) {
+      final response = await _http.get(
+        _baseUri.replace(
+          path: '/v2/teams/billing-items',
+          queryParameters: {
+            ...parameters,
+            if (cursor != null) 'cursor': cursor,
+          },
+        ),
+        headers: {'Authorization': auth},
+        label: 'Cursor billing items',
       );
       final body = decodeReportObject(response.body);
-      // Inspect exact numeric lexemes too: a fractional echo can round to an
-      // integer during jsonDecode. Quoted JSON strings are consumed unchanged.
-      final lexemes = decodeReportObject(
-        response.body.replaceAllMapped(
-          _jsonStringOrNumber,
-          (match) => match[0]!.startsWith('"') ? match[0]! : '"${match[0]}"',
-        ),
-      );
-      final events = body['usageEvents'];
+      final items = body['data'];
       final pagination = body['pagination'];
-      final echo = body['period'];
-      if (events is! List || pagination is! Map || echo is! Map) {
-        throw _invalidEventPagination;
+      if (items is! List ||
+          items.length > _billingPageSize ||
+          items.any((item) => item is! Map) ||
+          pagination is! Map) {
+        throw _invalidBillingPagination;
       }
-      final pageLexemes = lexemes['pagination'] as Map;
-      final periodLexemes = lexemes['period'] as Map;
-      final total = _eventInteger(
-        body['totalUsageEventsCount'],
-        lexemes['totalUsageEventsCount'],
-      );
-      final count = _eventInteger(
-        pagination['numPages'],
-        pageLexemes['numPages'],
-      );
-      final current = _eventInteger(
-        pagination['currentPage'],
-        pageLexemes['currentPage'],
-      );
-      final size = _eventInteger(
-        pagination['pageSize'],
-        pageLexemes['pageSize'],
-      );
-      final next = pagination['hasNextPage'];
-      final previous = pagination['hasPreviousPage'];
-      if (total == null ||
-          total < 0 ||
-          count == null ||
-          current == null ||
-          size != _eventPageSize ||
-          events.length > _eventPageSize ||
-          next is! bool ||
-          previous is! bool ||
-          _eventInteger(echo['startDate'], periodLexemes['startDate']) !=
-              period.requestStartMs ||
-          _eventInteger(echo['endDate'], periodLexemes['endDate']) !=
-              period.endExclusiveMs - 1) {
-        throw _invalidEventPagination;
-      }
-      final terminalEmpty =
-          page == 1 &&
-          total == 0 &&
-          events.isEmpty &&
-          !next &&
-          !previous &&
-          (count == 0 || count == 1) &&
-          (current == 0 || current == 1);
-      if (!terminalEmpty &&
-          (count < 1 ||
-              current != page ||
-              current > count ||
-              previous != (current > 1) ||
-              next != (current < count))) {
-        throw _invalidEventPagination;
-      }
-      if ((advertisedPages != null && advertisedPages != count) ||
-          (advertisedRows != null && advertisedRows != total)) {
-        throw _invalidEventPagination;
-      }
-      advertisedPages = count;
-      advertisedRows = total;
-      rows += events.length;
-      if (rows > total || (!next && rows != total)) {
-        throw _invalidEventPagination;
-      }
-      // Preserve decimal lexemes; metadata inspection must never rewrite pages.
+      // Original page text travels to Rust, which owns item validation.
       pages.add(response.body);
-      if (!next) return List.unmodifiable(pages);
+      final hasMore = pagination['hasMore'];
+      final next = pagination['nextCursor'];
+      if (hasMore == false && !pagination.containsKey('nextCursor')) {
+        return List.unmodifiable(pages);
+      }
+      if (hasMore != true ||
+          next is! String ||
+          next.isEmpty ||
+          !cursors.add(next)) {
+        throw _invalidBillingPagination;
+      }
+      cursor = next;
     }
-    throw _invalidEventPagination;
+    throw _invalidBillingPagination;
   }
 
-  static int? _eventInteger(Object? value, Object? lexeme) {
-    if (value is! num || lexeme is! String) return null;
-    final match = _decimalNumber.firstMatch(lexeme);
-    if (match == null) return null;
-    final fraction = match[3] ?? '';
-    var digits = '${match[2]}$fraction'.replaceFirst(RegExp(r'^0+'), '');
-    if (digits.isEmpty) return 0;
-    final exponent = int.tryParse(match[4] ?? '0');
-    if (exponent == null ||
-        exponent < -digits.length ||
-        exponent > fraction.length + 19)
-      return null;
-    final scale = fraction.length - exponent;
-    if (scale > 0) {
-      if (scale > digits.length || !digits.endsWith('0' * scale)) return null;
-      digits = digits.substring(0, digits.length - scale);
-    } else if (scale < 0) {
-      if (digits.length - scale > 19) return null;
-      digits += '0' * -scale;
-    }
-    return int.tryParse('${match[1]}$digits');
-  }
-
-  static final _jsonStringOrNumber = RegExp(
-    r'"(?:[^"\\]|\\.)*"|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?',
-  );
-  static final _decimalNumber = RegExp(
-    r'^(-?)([0-9]+)(?:\.([0-9]+))?(?:[eE]([+-]?[0-9]+))?$',
-  );
-
-  static const _invalidEventPagination = ProviderReportingException(
+  static const _invalidBillingPagination = ProviderReportingException(
     ProviderReportingFailure.invalidResponse,
-    details: 'Invalid Cursor usage-event pagination',
+    details: 'Invalid Cursor billing-item pagination',
   );
 }

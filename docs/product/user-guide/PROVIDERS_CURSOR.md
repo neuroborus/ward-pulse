@@ -157,16 +157,17 @@ Team key, not a personal User key. See [connection status](/guide/providers#chec
 Team Admin API history counts requests, not tokens. These are raw usage events, not billed
 request units. If no team activity is reported, **Usage history** may be absent.
 
-**Today**, **Week** and **Month** spend show the authorized team's extra-paid usage, including
-applicable Cursor fees. Included usage does not contribute to these amounts, even when it
-appears in request history. Today starts at midnight UTC, Week on Monday UTC, and Month on
-the first day of the calendar month UTC; these are not billing-cycle totals or personal-plan
-percentages. These amounts share one compact source expense card with its status and original
+**Today**, **Week** and **Month** spend show the authorized team's billed usage from Cursor's
+billing ledger. Usage that Cursor bills at USD 0, such as plan-included usage on
+non-Enterprise teams, adds nothing even when it appears in request history. Credits and other
+balance adjustments are not spend and are not counted. Today starts at midnight UTC, Week on
+Monday UTC, and Month on the first day of the calendar month UTC; these are not billing-cycle
+totals or personal-plan percentages. These amounts share one compact source expense card with its status and original
 successful **As of** time, including when Stale. Known positive and zero spend remain visible
 without a cap. Money rounds to cents; a tiny positive amount can display as zero cents.
 
 **Budget limits** under Providers are local advisory ceilings. Your existing Cursor Month
-limit keeps its stored value; it now compares against extra-paid calendar-month spend.
+limit keeps its stored value; it now compares against billed calendar-month spend.
 Review whether that amount still suits your intended limit. A percentage needs available
 spend and a positive USD ceiling. An unset ceiling differs from a saved zero ceiling, which
 cannot produce a percentage. Watchface budget rings keep that cap/percentage requirement.
@@ -176,18 +177,19 @@ caps and missing percentages have separate unavailable states. Missing spend sta
 Unavailable periods stay listed, and saved choices remain removable. Caps do not stop
 requests or change the team's provider-side spending controls.
 
-Reported **USD 0.00** means complete reporting found no rounded extra-paid spend for an
+Reported **USD 0.00** means complete reporting found no rounded billed spend for an
 elapsed period. Unavailable or incomplete data is not zero. At a UTC period's first
 millisecond there may be no elapsed reporting interval yet. **Updated** is the report's
 capture time; a retained stale result keeps its original successful update time.
 
-Recent request history and spend from **Cursor Team Admin API may take several hours or
-longer to appear**. If the row shows **Connected** but recent activity is missing, wait a few
-hours, then refresh again. Repeated **Refresh** taps cannot make Cursor publish reports sooner.
+Recent request history from **Cursor Team Admin API may take several hours or longer to
+appear**. If the row shows **Connected** but recent activity is missing, wait a few hours,
+then refresh again. Repeated **Refresh** taps cannot make Cursor publish reports sooner.
 
-Cursor documents [hourly aggregation](https://cursor.com/docs/api), not a guarantee that
-every request appears within an hour. **Updated** reflects WardPulse's report snapshot;
-it does not mean Cursor has included all recent activity.
+Cursor documents [hourly aggregation](https://cursor.com/docs/api) for request history, not
+a guarantee that every request appears within an hour. How soon billed usage reaches the
+billing ledger is not documented and has not been verified. **Updated** reflects WardPulse's
+report snapshot; it does not mean Cursor has included all recent activity.
 
 Cursor recommends polling at most once an hour and documents a team limit of 60 requests
 per minute. Choose an hourly refresh interval and avoid repeated manual refreshes. Those

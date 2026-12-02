@@ -237,9 +237,10 @@ comments, and are the single source of truth for cadence:
   alert markers or recovery evidence; deferred reset scheduling remains permitted;
 - a failed sync keeps the last successful snapshot visible and retries on the next tick, so a
   launch without connectivity still recovers without a manual refresh;
-- the Cursor Team Admin API row notes hourly provider-side aggregation and that refreshed values
-  may lag; it does not promise publication within an hour, clamp the cadence or appear on the
-  experimental Cursor plan row;
+- the Cursor Team Admin API row notes hourly provider-side aggregation of request history and
+  that refreshed values may lag; billing-ledger publication timing is unverified. The note does
+  not promise publication within an hour, clamp the cadence or appear on the experimental
+  Cursor plan row;
 - existing `429` / `Retry-After` / backoff handling still applies on top of the cadence;
   waits longer than five seconds are not slept in-process — the sync fails as rate-limited and
   the next scheduled tick retries, so a long provider cooldown never stalls the dashboard.
@@ -841,71 +842,109 @@ An explicit missing-reporting-scope response is **access denial**, distinct from
 authentication rejection. A successful ordinary empty daily report can have no history;
 paginated inactive days containing only zero counts are not evidence of usage. Connected
 does not promise activity or immediate changes to the history. Cursor Team Admin API request
-history and spend may take several hours or longer to appear. When Connected but recent
-activity is missing, the user guide recommends waiting a few hours before another refresh;
-this is a practical retry interval, not a measured minimum or publication guarantee. Provider-side
-hourly aggregation is not an exact publication deadline. These observations do not measure
-the freshness of the separate Cursor plan percentages. The phone's `CursorPlatformClient.fetchReports`
-in `apps/phone_flutter/lib/sync/provider_reporting_clients.dart` owns retrieval;
-`_isMissingCursorReportingScope` in `apps/phone_flutter/lib/sync/provider_reporting.dart`
-identifies the explicit missing-scope response for error mapping;
-`cursor_platform_snapshot_from_report_json` in
+history may take several hours or longer to appear. When Connected but recent activity is
+missing, the user guide recommends waiting a few hours before another refresh; this is a
+practical retry interval, not a measured minimum or publication guarantee. Provider-side
+hourly aggregation applies to request history and is not an exact publication deadline. The
+billing ledger's publication delay is undocumented and unverified. These observations do not
+measure the freshness of the separate Cursor plan percentages. The phone's
+`CursorPlatformClient.fetchReports` in `apps/phone_flutter/lib/sync/provider_reporting_clients.dart`
+owns retrieval; `_isMissingCursorReportingScope` in
+`apps/phone_flutter/lib/sync/provider_reporting.dart` identifies the explicit missing-scope
+response for error mapping; `cursor_platform_snapshot_from_report_json` in
 `core/ward-pulse-providers/src/cursor/platform.rs` owns normalization.
 
 Scope:
 
-- Basic auth with a team Admin API key against `POST /teams/daily-usage-data` and
-  `POST /teams/filtered-usage-events`. Money covers the authorized team's extra-paid usage,
-  not an inferred personal account. Only explicit `isChargeable: true` events contribute
-  numeric `chargedCents`, including Cursor fees. Included/nonchargeable usage is excluded
-  even when its reported amount is positive; request units and model costs are not money.
-- One captured UTC instant defines Today, Monday Week and calendar Month. The event query
-  starts at the earlier Week/Month start and ends inclusively one millisecond before the
-  captured instant floored to epoch milliseconds. STRING epoch-ms event timestamps and
-  numeric inclusive period echoes keep their exact time meaning. Each period independently
-  requires positive integer-ms duration; an empty shorter period stays Unknown even when
-  a wider query is valid. The independent 14-day daily history window is unchanged.
-- Validate event page identities, explicit flags, echoed bounds, stable counts and page size
-  (1000), and terminal aggregate row count in both Dart and Rust. Partial and empty pages
-  are allowed; there is no fill formula or event deduplication. A single terminal-empty
-  response may use 0 or 1 for either page count or page identity, with zero rows and both
-  flags false. This compatibility policy is not a provider promise about empty responses.
-  Missing evidence is unavailable; incomplete pagination or overflow is an invalid report,
-  not partial money. A complete positive-duration empty report is known zero.
-- Raw event-page strings preserve decimal number lexemes. Rust checked-adds decimal cents
-  per calendar period, including exponent notation, and rounds each total once, half away
-  from zero, into checked integer USD cents. It never falls back to billing-cycle money.
+- Basic auth with a team Admin API key. `fetchReports` first sends the 14-day
+  `POST /teams/daily-usage-data`; only after it succeeds does it send
+  `GET /v2/teams/billing-items` with the same key. A key lacking reporting scope is therefore
+  classified by the known daily-usage missing-scope message before any billing request. The
+  billing-items missing-scope body is unverified: an invalid key returned the same
+  `401` body shape from both endpoints, but no scope-limited key was available, so the
+  matcher has no billing-specific branch. Billing `401`, `403` and `429` responses use the
+  shared HTTP mapping, including its short `Retry-After` retry.
+- Money is the authorized team's billed ledger, not an inferred personal account: the exact
+  sum of `pricing.contracted` over `chargeCategory: "usage"` items, in USD. Usage the ledger
+  bills at USD 0 contributes zero. Cursor documents `contracted` as `0.0000000000` for
+  `included` and `credits` usage on non-Enterprise teams, with some credit-grant exceptions,
+  and the live `included` items were billed at zero. Enterprise contracts can price included
+  usage, and that billed amount then counts; this is documented by Cursor, not live-verified.
+  `credit` and `adjustment` balance items never contribute. `usageType`, model, product and
+  event kinds are never consulted; request units and model costs are not money.
+- One captured UTC instant defines Today, Monday Week and calendar Month. `startTime` is the
+  earlier Week/Month start and `endTime` is the captured instant floored to epoch
+  milliseconds, both as UTC RFC 3339 strings with milliseconds. Starting at the earlier of
+  Monday and the month start keeps the range within Cursor's 31-day limit. Zero elapsed
+  milliseconds sends no billing request. Each period independently requires a positive
+  duration; an empty shorter period stays Unknown even when a wider range is valid. The
+  independent 14-day daily history window is unchanged.
+- Requests use `pageSize=500` and change only `cursor` after the first page; retrieval stops
+  at 100 pages. Dart and Rust require each page to have a `data` array of at most 500 item
+  objects and a `pagination` object with a boolean `hasMore`. A continuation needs a
+  nonempty, previously unseen `nextCursor`; a terminal page has no `nextCursor` key. Dart
+  maps violations and a continuation at page 100 to an invalid response; Rust also rejects
+  pages after the terminal page, more than 100 pages, reversed bounds and inconsistent
+  period starts. Equal bounds accept only an empty page list and leave every period Unknown;
+  a positive duration needs pages ending in a terminal page.
+- Raw page strings travel to Rust unchanged. Every item, including balance items, needs an
+  `eventTime` of the form `YYYY-MM-DDTHH:MM:SS.mmmZ` with a valid Gregorian date and clock
+  inside `[startTime, endTime)`; an unparsable or outside time is an invalid report. A
+  missing time, missing or unknown category, or missing or malformed usage pricing, currency
+  or `contracted` leaves all three periods Unknown while the remaining items are still
+  validated. `contracted` must be a string matching `-?[0-9]+(\.[0-9]+)?`; exponents, signs
+  other than a leading minus, whitespace and JSON numbers are malformed. Rust converts it to
+  exact decimal cents, checked-adds signed amounts per period and rounds each total once,
+  half away from zero, into checked integer USD cents; overflow is an error. A complete
+  terminal-empty report is known zero for elapsed periods. It never falls back to
+  billing-cycle money.
 - Ceilings are local advisory limits. Existing Cursor Month ceilings retain their exact
-  stored value, now compared with extra-paid UTC calendar Month instead of the old
+  stored value, now compared with billed UTC calendar Month instead of the old
   cycle/included comparison basis. A missing limit differs from a present unusable zero;
   a percentage needs complete spend and a positive same-currency limit. Supported unavailable
   periods and saved selections remain visible/removable. Only Cursor-platform persistence
-  uses the private `cursor-extra-paid-calendar-v1` basis wrapper: old unmarked/incompatible
-  snapshots are misses without clearing, restamping or retiring credentials. New-basis
-  stale fallback retains original timestamps; public JSON and other caches stay unchanged.
+  uses the private `cursor-billed-calendar-v2` basis wrapper: old unmarked/incompatible
+  snapshots, including the retired event-derived `cursor-extra-paid-calendar-v1`, are misses
+  without clearing, restamping or retiring credentials, so a failed refresh cannot show
+  event-derived spend. Their stored timestamps still order writes; the next successful
+  refresh replaces them under the same credential version. New-basis stale fallback retains
+  original timestamps; public JSON and other caches stay unchanged.
 - Daily request counts are raw usage events, not billed request units. Count only the complete
   funding family `subscriptionIncludedReqs + usageBasedReqs + apiKeyReqs`; the overlapping
   `composerRequests`, `chatRequests` and `agentRequests` breakdown is ignored. Explicit
   canonical zeros stay known zero. An incomplete funding family makes that day's count
   unknown across all rows and pages; complete counts retain saturating addition and UTC dates.
 - Official team rate limit is 60 requests per minute. Cursor documents hourly aggregation
-  and recommends polling at most hourly; choose an hourly refresh interval and avoid repeated
-  manual refreshes. This correction changes no scheduler or retry policy and promises no
+  for request history and recommends polling at most hourly; choose an hourly refresh
+  interval and avoid repeated manual refreshes. The billing ledger's publication delay is
+  unverified. This correction changes no scheduler or retry policy and promises no
   publication deadline. Providers shows the hourly freshness note on this Admin API row only.
 - Never log the key, authorization header, or raw response bodies.
 
 Official references:
 
 - [Cursor API overview](https://cursor.com/docs/api)
-- [Team Admin API](https://cursor.com/docs/account/teams/admin-api)
+- [Team Admin API](https://cursor.com/docs/account/teams/admin-api), including
+  `GET /v2/teams/billing-items`
 - [Staff clarification of per-member and pooled spend](https://forum.cursor.com/t/admin-api-docs-missing-includedspendcents-and-new-teams-usage-metrics/162742/9)
 - [Team roles, seats and invitations](https://docs.x.ai/x-subscription/team-plans)
 
-The extra-paid calendar correction's native/API acceptance remains **Pending** until the
-executed candidate is bound to its FFI/APK/install, actual paid-only pagination and period
-values, retained selections/ceilings and restoration. Source, sanitized fixtures, Mock output
+Billed-ledger evidence, 2026-12-02 (aggregate counts and sums only): in October, 19
+chargeable usage events summed to USD 5.37, while the billing ledger held 36 zero-priced and
+28 on-demand usage items totalling USD 4.8420775000. In November, 71 chargeable events summed
+to USD 28.98 against 521 zero-priced and 133 on-demand items totalling USD 15.3239552000.
+Both sources were empty through the December probe. The on-demand ledger totals matched the
+usage-based event sums, fees included; the difference came from included-pool events that
+carried `isChargeable: true` and positive `chargedCents` although the ledger billed them at
+zero.
+That is why the event-derived spend and its `isChargeable`/`chargedCents` rules were retired.
+
+The billed-ledger correction's native/API acceptance remains **Pending** until the executed
+candidate is bound to its active FFI/APK/install and a live refresh shows billing-items
+pagination and Today, Week and Month matching the ledger totals at the captured UTC bounds,
+with selections, ceilings and restoration retained. Source, sanitized fixtures, Mock output
 and stale-cache recovery are not live-provider proof. The checks below are historical evidence
-for the earlier reporting implementation, not acceptance of the event-based correction.
+for the earlier reporting implementation, not acceptance of the billed-ledger correction.
 
 Verified 2026-10-20: the normalization corrections passed host checks and a preserving phone
 update; the selected plan allowances were checked on the phone widget, Wear Glance and watch

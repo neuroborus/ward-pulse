@@ -1,4 +1,4 @@
-//! Cursor team daily history and extra-paid calendar usage-event normalization.
+//! Cursor team daily history and billed calendar spend normalization.
 
 #[cfg(test)]
 use ward_pulse_core::model::{connection, ProviderKind};
@@ -8,7 +8,7 @@ use std::error::Error as StdError;
 use std::fmt;
 
 use serde::Deserialize;
-use serde_json::{Number, Value};
+use serde_json::{Map, Value};
 use ward_pulse_core::budget::calculate_budget_state;
 use ward_pulse_core::model::{
     BudgetPeriod, Money, ProviderConnectionId, ProviderSnapshot, ProviderSource, ProviderStatus,
@@ -57,7 +57,7 @@ impl fmt::Display for CursorPlatformReportError {
                 error.column()
             ),
             Self::InvalidDate => formatter.write_str("invalid Cursor usage date"),
-            Self::InvalidReport => formatter.write_str("invalid Cursor usage-event report"),
+            Self::InvalidReport => formatter.write_str("invalid Cursor billing report"),
             Self::NumericOverflow => formatter.write_str("Cursor report value overflow"),
         }
     }
@@ -72,7 +72,7 @@ impl StdError for CursorPlatformReportError {
     }
 }
 
-/// Normalizes sanitized team reports without inferring charges from included usage.
+/// Normalizes sanitized team reports; spend comes only from billed ledger amounts.
 pub fn cursor_platform_snapshot_from_report_json(
     report_json: &str,
 ) -> Result<CursorPlatformReportSnapshot, CursorPlatformReportError> {
@@ -146,8 +146,15 @@ pub fn cursor_platform_snapshot_from_report_json(
     })
 }
 
+/// Cursor returns at most this many billing items per page.
+const BILLING_PAGE_SIZE: usize = 500;
+
+/// Pages a report may carry before retrieval is treated as runaway.
+const MAX_BILLING_PAGES: usize = 100;
+
+/// Sums billed `usage` items; credits, adjustments and usage types never contribute.
 fn calendar_spend(report: &RawReport) -> Result<[Option<Money>; 3], CursorPlatformReportError> {
-    use CursorPlatformReportError::{InvalidDate, InvalidReport, NumericOverflow};
+    use CursorPlatformReportError::{InvalidReport, Json};
     let starts = [
         report.today_start_ms,
         report.week_start_ms,
@@ -156,87 +163,75 @@ fn calendar_spend(report: &RawReport) -> Result<[Option<Money>; 3], CursorPlatfo
     if report.request_start_ms != report.week_start_ms.min(report.month_start_ms)
         || report.today_start_ms < report.week_start_ms
         || report.today_start_ms < report.month_start_ms
+        || report.request_start_ms > report.end_exclusive_ms
     {
         return Err(InvalidReport);
     }
-    if report.usage_event_pages.is_empty() {
-        return Ok([None, None, None]);
+    if report.request_start_ms == report.end_exclusive_ms {
+        return if report.billing_item_pages.is_empty() {
+            Ok([None, None, None])
+        } else {
+            Err(InvalidReport)
+        };
     }
-    if report.request_start_ms >= report.end_exclusive_ms || report.usage_event_pages.len() > 100 {
+    if report.billing_item_pages.is_empty() || report.billing_item_pages.len() > MAX_BILLING_PAGES {
         return Err(InvalidReport);
     }
-    let mut advertised = None;
-    let mut rows = 0_i64;
+    let mut cursors = Vec::<String>::new();
     let mut terminal = false;
     let mut complete = true;
     let mut totals = [Decimal::ZERO; 3];
-    for (index, raw) in report.usage_event_pages.iter().enumerate() {
+    for raw in &report.billing_item_pages {
         if terminal {
             return Err(InvalidReport);
         }
-        let page: RawEventPage =
-            serde_json::from_str(raw).map_err(CursorPlatformReportError::Json)?;
-        let total = integral(&page.total_usage_events_count)?;
-        let count = integral(&page.pagination.num_pages)?;
-        let current = integral(&page.pagination.current_page)?;
-        let size = integral(&page.pagination.page_size)?;
-        let next = page.pagination.has_next_page;
-        let previous = page.pagination.has_previous_page;
-        if total < 0
-            || size != 1000
-            || page.usage_events.len() > 1000
-            || integral(&page.period.start_date)? != report.request_start_ms
-            || integral(&page.period.end_date)? != report.end_exclusive_ms - 1
-        {
+        let page: Value = serde_json::from_str(raw).map_err(Json)?;
+        let (Some(Value::Array(items)), Some(Value::Object(pagination))) =
+            (page.get("data"), page.get("pagination"))
+        else {
+            return Err(InvalidReport);
+        };
+        if items.len() > BILLING_PAGE_SIZE {
             return Err(InvalidReport);
         }
-        let terminal_empty = index == 0
-            && total == 0
-            && page.usage_events.is_empty()
-            && !next
-            && !previous
-            && (0..=1).contains(&count)
-            && (0..=1).contains(&current);
-        if !terminal_empty
-            && (count < 1
-                || current != index as i64 + 1
-                || current > count
-                || previous != (current > 1)
-                || next != (current < count))
-        {
-            return Err(InvalidReport);
+        match (pagination.get("hasMore"), pagination.get("nextCursor")) {
+            (Some(Value::Bool(true)), Some(Value::String(cursor)))
+                if !cursor.is_empty() && !cursors.contains(cursor) =>
+            {
+                cursors.push(cursor.clone());
+            }
+            (Some(Value::Bool(false)), None) => terminal = true,
+            _ => return Err(InvalidReport),
         }
-        if advertised.is_some_and(|metadata| metadata != (count, size, total)) {
-            return Err(InvalidReport);
-        }
-        advertised = Some((count, size, total));
-        rows = rows
-            .checked_add(page.usage_events.len() as i64)
-            .ok_or(NumericOverflow)?;
-        if rows > total || (!next && rows != total) {
-            return Err(InvalidReport);
-        }
-        terminal = !next;
-        for event in page.usage_events {
-            let (Some(timestamp), Some(chargeable)) = (event.timestamp, event.is_chargeable) else {
+        for item in items {
+            let Value::Object(item) = item else {
+                return Err(InvalidReport);
+            };
+            let timestamp = match item.get("eventTime") {
+                None | Some(Value::Null) => {
+                    complete = false;
+                    continue;
+                }
+                Some(Value::String(stamp)) => event_time_ms(stamp).ok_or(InvalidReport)?,
+                Some(_) => return Err(InvalidReport),
+            };
+            if timestamp < report.request_start_ms || timestamp >= report.end_exclusive_ms {
+                return Err(InvalidReport);
+            }
+            match item.get("chargeCategory").and_then(Value::as_str) {
+                Some("usage") => {}
+                Some("credit" | "adjustment") => continue,
+                _ => {
+                    complete = false;
+                    continue;
+                }
+            }
+            let Some(amount) = contracted_cents(item)? else {
                 complete = false;
                 continue;
             };
-            let digits = timestamp.strip_prefix('-').unwrap_or(&timestamp);
-            if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
-                return Err(InvalidDate);
-            }
-            let timestamp = timestamp.parse::<i64>().map_err(|_| InvalidDate)?;
-            if !chargeable {
-                continue;
-            }
-            let Some(Value::Number(amount)) = event.charged_cents else {
-                complete = false;
-                continue;
-            };
-            let amount = Decimal::parse(&amount)?;
             for (start, sum) in starts.iter().zip(&mut totals) {
-                if timestamp >= *start && timestamp < report.end_exclusive_ms {
+                if timestamp >= *start {
                     sum.add(amount)?;
                 }
             }
@@ -254,6 +249,22 @@ fn calendar_spend(report: &RawReport) -> Result<[Option<Money>; 3], CursorPlatfo
     Ok(spent)
 }
 
+/// Exact USD cents of a usage item, or `None` when its pricing is missing or malformed.
+fn contracted_cents(
+    item: &Map<String, Value>,
+) -> Result<Option<Decimal>, CursorPlatformReportError> {
+    let Some(Value::Object(pricing)) = item.get("pricing") else {
+        return Ok(None);
+    };
+    if pricing.get("currency").and_then(Value::as_str) != Some("USD") {
+        return Ok(None);
+    }
+    match pricing.get("contracted") {
+        Some(Value::String(dollars)) => Decimal::parse_dollars(dollars),
+        _ => Ok(None),
+    }
+}
+
 /// Decimal cents remain exact through summation; the public model receives rounded cents.
 #[derive(Clone, Copy, Debug)]
 struct Decimal {
@@ -267,46 +278,35 @@ impl Decimal {
         scale: 0,
     };
 
-    fn parse(number: &Number) -> Result<Self, CursorPlatformReportError> {
+    /// Converts a `-?[0-9]+(\.[0-9]+)?` dollar string to cents; other text is malformed.
+    fn parse_dollars(raw: &str) -> Result<Option<Self>, CursorPlatformReportError> {
         use CursorPlatformReportError::NumericOverflow;
-        let raw = number.to_string();
-        let (mantissa, exponent) = raw.split_once(['e', 'E']).unwrap_or((&raw, "0"));
-        let negative = mantissa.starts_with('-');
-        let mantissa = mantissa.trim_start_matches('-');
-        let fraction = mantissa
-            .split_once('.')
-            .map_or(0, |(_, fraction)| fraction.len());
-        let digits = mantissa.replace('.', "");
-        let digits = digits.trim_start_matches('0');
-        if digits.is_empty() {
-            return Ok(Self::ZERO);
+        let (negative, unsigned) = match raw.strip_prefix('-') {
+            Some(unsigned) => (true, unsigned),
+            None => (false, raw),
+        };
+        let (whole, fraction) = unsigned.split_once('.').unwrap_or((unsigned, "0"));
+        let digits =
+            |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+        if !digits(whole) || !digits(fraction) {
+            return Ok(None);
         }
-        let significant = digits.trim_end_matches('0');
-        let trailing = digits.len() - significant.len();
-        let exponent = exponent.parse::<i64>().map_err(|_| NumericOverflow)?;
-        let scale = (fraction as i64)
-            .checked_sub(exponent)
-            .and_then(|value| value.checked_sub(trailing as i64))
-            .ok_or(NumericOverflow)?;
-        let signed = if negative {
-            format!("-{significant}")
-        } else {
-            significant.to_string()
+        let fraction = fraction.trim_end_matches('0');
+        let sign = if negative { "-" } else { "" };
+        let mut coefficient = format!("{sign}{whole}{fraction}")
+            .parse::<i128>()
+            .map_err(|_| NumericOverflow)?;
+        let scale = match u32::try_from(fraction.len()).map_err(|_| NumericOverflow)? {
+            scale @ 2.. => scale - 2,
+            scale => {
+                coefficient = coefficient
+                    .checked_mul(power_of_ten(2 - scale)?)
+                    .ok_or(NumericOverflow)?;
+                0
+            }
         };
-        let mut coefficient = signed.parse::<i128>().map_err(|_| NumericOverflow)?;
-        let scale = if scale < 0 {
-            let power = u32::try_from(scale.checked_neg().ok_or(NumericOverflow)?)
-                .map_err(|_| NumericOverflow)?;
-            coefficient = coefficient
-                .checked_mul(power_of_ten(power)?)
-                .ok_or(NumericOverflow)?;
-            0
-        } else {
-            let scale = u32::try_from(scale).map_err(|_| NumericOverflow)?;
-            power_of_ten(scale)?;
-            scale
-        };
-        Ok(Self { coefficient, scale })
+        power_of_ten(scale)?;
+        Ok(Some(Self { coefficient, scale }))
     }
 
     fn add(&mut self, other: Self) -> Result<(), CursorPlatformReportError> {
@@ -349,14 +349,58 @@ fn power_of_ten(scale: u32) -> Result<i128, CursorPlatformReportError> {
         .ok_or(CursorPlatformReportError::NumericOverflow)
 }
 
-fn integral(number: &Number) -> Result<i64, CursorPlatformReportError> {
-    let decimal = Decimal::parse(number)?;
-    let divisor = power_of_ten(decimal.scale)?;
-    if decimal.coefficient % divisor != 0 {
-        return Err(CursorPlatformReportError::InvalidReport);
+/// Epoch milliseconds of a Gregorian `YYYY-MM-DDTHH:MM:SS.mmmZ` instant.
+fn event_time_ms(value: &str) -> Option<i64> {
+    let bytes = value.as_bytes();
+    if bytes.len() != 24
+        || !value.is_ascii()
+        || [4, 7, 10, 13, 16, 19, 23]
+            .iter()
+            .zip(b"--T::.Z")
+            .any(|(&index, &separator)| bytes[index] != separator)
+    {
+        return None;
     }
-    i64::try_from(decimal.coefficient / divisor)
-        .map_err(|_| CursorPlatformReportError::InvalidReport)
+    let number = |range: std::ops::Range<usize>| {
+        let part = &value[range];
+        if part.bytes().all(|byte| byte.is_ascii_digit()) {
+            part.parse::<u32>().ok()
+        } else {
+            None
+        }
+    };
+    let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
+    let (hour, minute, second) = (number(11..13)?, number(14..16)?, number(17..19)?);
+    let millis = number(20..23)?;
+    if !(1..=12).contains(&month)
+        || day == 0
+        || day > days_in_month(year, month)
+        || hour > 23
+        || minute > 59
+        || second > 59
+    {
+        return None;
+    }
+    // Days since 1970-01-01 in the proleptic Gregorian calendar, with March-based years.
+    let year = i64::from(year) - i64::from(month <= 2);
+    let era = year.div_euclid(400);
+    let year_of_era = year - era * 400;
+    let day_of_year = (153 * ((i64::from(month) + 9) % 12) + 2) / 5 + i64::from(day) - 1;
+    let days = era * 146_097 + year_of_era * 365 + year_of_era / 4 - year_of_era / 100
+        + day_of_year
+        - 719_468;
+    let seconds =
+        days * 86_400 + i64::from(hour) * 3_600 + i64::from(minute) * 60 + i64::from(second);
+    Some(seconds * 1_000 + i64::from(millis))
+}
+
+fn days_in_month(year: u32, month: u32) -> u32 {
+    match month {
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
 }
 
 fn next_date(value: &str) -> Result<String, CursorPlatformReportError> {
@@ -377,12 +421,7 @@ fn next_date(value: &str) -> Result<String, CursorPlatformReportError> {
         return Err(CursorPlatformReportError::InvalidDate);
     }
 
-    let days_in_month = match month {
-        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
-        2 => 28,
-        4 | 6 | 9 | 11 => 30,
-        _ => 31,
-    };
+    let days_in_month = days_in_month(year, month);
     if day == 0 || day > days_in_month {
         return Err(CursorPlatformReportError::InvalidDate);
     }
@@ -409,7 +448,7 @@ struct RawReport {
     account_id: String,
     generated_at: DateTimeUtc,
     daily_usage_pages: Vec<String>,
-    usage_event_pages: Vec<String>,
+    billing_item_pages: Vec<String>,
     request_start_ms: i64,
     end_exclusive_ms: i64,
     today_start_ms: i64,
@@ -435,73 +474,28 @@ struct RawDailyUsageRow {
     api_key_reqs: Option<u64>,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RawEventPage {
-    usage_events: Vec<RawUsageEvent>,
-    total_usage_events_count: Number,
-    pagination: RawPagination,
-    period: RawPeriod,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RawUsageEvent {
-    #[serde(default)]
-    timestamp: Option<String>,
-    #[serde(default)]
-    is_chargeable: Option<bool>,
-    #[serde(default)]
-    charged_cents: Option<Value>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RawPagination {
-    num_pages: Number,
-    current_page: Number,
-    page_size: Number,
-    has_next_page: bool,
-    has_previous_page: bool,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RawPeriod {
-    start_date: Number,
-    end_date: Number,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
 
-    const MONTH: i64 = 1_782_864_000_000;
-    const WEEK: i64 = 1_783_900_800_000;
-    const TODAY: i64 = 1_784_419_200_000;
-    const END: i64 = 1_784_462_400_000;
+    const MONTH: i64 = 1_782_864_000_000; // 2026-07-01 00:00 UTC.
+    const WEEK: i64 = 1_783_900_800_000; // 2026-07-13 00:00 UTC.
+    const TODAY: i64 = 1_784_419_200_000; // 2026-07-19 00:00 UTC.
+    const END: i64 = 1_784_462_400_000; // 2026-07-19 12:00 UTC.
+    const NOON: &str = "2026-07-19T11:00:00.000Z";
 
-    fn event(timestamp: i64, cents: &str) -> Value {
-        json!({"timestamp": timestamp.to_string(), "isChargeable": true,
-            "chargedCents": serde_json::from_str::<Value>(cents).unwrap()})
+    fn usage(event_time: &str, contracted: &str) -> Value {
+        json!({"eventTime": event_time, "chargeCategory": "usage",
+            "pricing": {"currency": "USD", "contracted": contracted}})
     }
 
-    fn pages(rows: Vec<Vec<Value>>) -> Vec<Value> {
-        let total: usize = rows.iter().map(Vec::len).sum();
-        let count = rows.len();
-        rows.into_iter()
-            .enumerate()
-            .map(|(index, rows)| {
-                json!({
-                    "usageEvents": rows, "totalUsageEventsCount": total,
-                    "pagination": {"numPages": count, "currentPage": index + 1,
-                        "pageSize": 1000, "hasNextPage": index + 1 < count,
-                        "hasPreviousPage": index > 0},
-                    "period": {"startDate": MONTH, "endDate": END - 1}
-                })
-            })
-            .collect()
+    fn page(items: Vec<Value>, next_cursor: Option<&str>) -> Value {
+        let pagination = match next_cursor {
+            Some(cursor) => json!({"hasMore": true, "nextCursor": cursor}),
+            None => json!({"hasMore": false}),
+        };
+        json!({"data": items, "pagination": pagination})
     }
 
     fn envelope(pages: Vec<Value>) -> Value {
@@ -509,7 +503,7 @@ mod tests {
             "requestStartMs": MONTH, "endExclusiveMs": END, "todayStartMs": TODAY,
             "weekStartMs": WEEK, "monthStartMs": MONTH,
             "dailyUsagePages": [include_str!("../../../../fixtures/providers/cursor/daily_usage.json")],
-            "usageEventPages": pages.into_iter().map(|page| page.to_string()).collect::<Vec<_>>()})
+            "billingItemPages": pages.into_iter().map(|page| page.to_string()).collect::<Vec<_>>()})
     }
 
     fn normalize(report: &Value) -> Result<ProviderSnapshot, CursorPlatformReportError> {
@@ -526,10 +520,21 @@ mod tests {
         })
     }
 
+    fn billed(items: Vec<Value>) -> [Option<i64>; 3] {
+        amounts(&normalize(&envelope(vec![page(items, None)])).unwrap())
+    }
+
+    fn invalid(report: &Value) -> bool {
+        matches!(
+            normalize(report),
+            Err(CursorPlatformReportError::InvalidReport)
+        )
+    }
+
     #[test]
-    fn normalizes_extra_paid_calendar_spend_and_preserves_daily_funding() {
+    fn normalizes_billed_calendar_spend_and_preserves_daily_funding() {
         let page: Value = serde_json::from_str(include_str!(
-            "../../../../fixtures/providers/cursor/usage_events.json"
+            "../../../../fixtures/providers/cursor/billing_items.json"
         ))
         .unwrap();
         let snapshot = normalize(&envelope(vec![page])).unwrap();
@@ -558,150 +563,331 @@ mod tests {
     }
 
     #[test]
-    fn requires_explicit_classification_timestamp_and_chargeable_amounts() {
-        let mut included = event(TODAY, "999");
-        included["isChargeable"] = json!(false);
-        included["chargedCents"] = json!("unused");
+    fn excludes_credits_and_adjustments_after_checking_their_times() {
+        let mut credit = usage(NOON, "-9.99");
+        credit["chargeCategory"] = json!("credit");
+        let mut adjustment = json!({"eventTime": NOON, "chargeCategory": "adjustment"});
         assert_eq!(
-            amounts(&normalize(&envelope(pages(vec![vec![included]]))).unwrap()),
-            [Some(0); 3]
+            billed(vec![
+                usage(NOON, "0.50"),
+                credit.clone(),
+                adjustment.clone()
+            ]),
+            [Some(50); 3]
         );
-        for key in ["timestamp", "isChargeable", "chargedCents"] {
-            for null in [false, true] {
-                let mut row = event(TODAY, "5");
-                if null {
-                    row[key] = Value::Null;
-                } else {
-                    row.as_object_mut().unwrap().remove(key);
-                }
-                let snapshot =
-                    normalize(&envelope(pages(vec![vec![event(TODAY, "2"), row]]))).unwrap();
-                assert_eq!(amounts(&snapshot), [None; 3], "missing {key}");
-            }
+        for balance in [&mut credit, &mut adjustment] {
+            balance["eventTime"] = json!("2026-07-19T12:00:00.000Z");
+            assert!(invalid(&envelope(vec![page(vec![balance.clone()], None)])));
         }
-        let mut row = event(TODAY, "5");
-        row["chargedCents"] = json!("5");
+    }
+
+    #[test]
+    fn counts_positive_contracted_usage_without_a_usage_type() {
+        assert_eq!(billed(vec![usage(NOON, "0.25")]), [Some(25); 3]);
+    }
+
+    #[test]
+    fn counts_positive_contracted_usage_labelled_included() {
+        let mut row = usage(NOON, "0.25");
+        row["usageType"] = json!("included");
+        assert_eq!(billed(vec![row]), [Some(25); 3]);
+    }
+
+    #[test]
+    fn converts_dollar_strings_to_exact_cents() {
+        for (contracted, cents) in [
+            ("42", 4200),
+            ("1.2", 120),
+            ("1.2000000000", 120),
+            ("0.0050000000", 1),
+            ("-0.0050000000", -1),
+            ("-1.5", -150),
+            ("0.0000000000", 0),
+            ("-0", 0),
+        ] {
+            assert_eq!(
+                billed(vec![usage(NOON, contracted)]),
+                [Some(cents); 3],
+                "{contracted}"
+            );
+        }
+    }
+
+    #[test]
+    fn sums_signed_sub_cent_amounts_before_rounding_once() {
+        for (left, right, expected) in [
+            ("0.0025", "0.0025", 1),
+            ("-0.0025", "-0.0025", -1),
+            ("0.0024", "0.0025", 0),
+            ("-0.0024", "-0.0025", 0),
+            ("1.00", "-0.4951", 50),
+            ("-1.00", "0.4951", -50),
+            (
+                "1701411834604692317316873037158841057.27",
+                "-1701411834604692317316873037158841057.27",
+                0,
+            ),
+        ] {
+            assert_eq!(
+                billed(vec![usage(NOON, left), usage(NOON, right)]),
+                [Some(expected); 3],
+                "{left} + {right}"
+            );
+        }
+    }
+
+    #[test]
+    fn reports_checked_arithmetic_overflow() {
+        for items in [
+            vec![usage(NOON, "1701411834604692317316873037158841057.27")],
+            vec![usage(NOON, "17014118346046923173168730371588410572")],
+            vec![usage(NOON, "92233720368547758.08")],
+            vec![usage(NOON, &format!("0.{}1", "0".repeat(40)))],
+            vec![
+                usage(NOON, "1701411834604692317316873037158841057.27"),
+                usage(NOON, "0.01"),
+            ],
+        ] {
+            assert!(matches!(
+                normalize(&envelope(vec![page(items, None)])),
+                Err(CursorPlatformReportError::NumericOverflow)
+            ));
+        }
+    }
+
+    #[test]
+    fn leaves_every_period_unknown_for_incomplete_usage_items() {
+        let mut variants = Vec::new();
+        for contracted in [
+            json!("1e0"),
+            json!("+1"),
+            json!(" 1"),
+            json!("1 "),
+            json!(".1"),
+            json!("1."),
+            json!(""),
+            json!("-"),
+            json!("1.2.3"),
+            json!(1),
+            Value::Null,
+        ] {
+            let mut row = usage(NOON, "0");
+            row["pricing"]["contracted"] = contracted;
+            variants.push(row);
+        }
+        for (pointer, value) in [
+            ("/chargeCategory", json!("refund")),
+            ("/chargeCategory", Value::Null),
+            ("/pricing", Value::Null),
+            ("/pricing", json!("0.10")),
+            ("/pricing/currency", json!("EUR")),
+            ("/pricing/currency", Value::Null),
+            ("/eventTime", Value::Null),
+        ] {
+            let mut row = usage(NOON, "0.10");
+            *row.pointer_mut(pointer).unwrap() = value;
+            variants.push(row);
+        }
+        for key in ["eventTime", "chargeCategory", "pricing"] {
+            let mut row = usage(NOON, "0.10");
+            row.as_object_mut().unwrap().remove(key);
+            variants.push(row);
+        }
+        for key in ["currency", "contracted"] {
+            let mut row = usage(NOON, "0.10");
+            row["pricing"].as_object_mut().unwrap().remove(key);
+            variants.push(row);
+        }
+        for row in variants {
+            assert_eq!(
+                billed(vec![usage(NOON, "0.20"), row.clone()]),
+                [None; 3],
+                "{row}"
+            );
+            let late = usage("2026-07-19T12:00:00.000Z", "0.01");
+            assert!(invalid(&envelope(vec![page(vec![row, late], None)])));
+        }
+    }
+
+    #[test]
+    fn compares_event_times_at_each_inclusive_start_and_exclusive_cutoff() {
+        let rows = [
+            ("2026-07-01T00:00:00.000Z", "0.01"),
+            ("2026-07-12T23:59:59.999Z", "0.02"),
+            ("2026-07-13T00:00:00.000Z", "0.04"),
+            ("2026-07-18T23:59:59.999Z", "0.08"),
+            ("2026-07-19T00:00:00.000Z", "0.16"),
+            ("2026-07-19T11:59:59.999Z", "0.32"),
+        ];
         assert_eq!(
-            amounts(&normalize(&envelope(pages(vec![vec![row]]))).unwrap()),
-            [None; 3]
+            billed(rows.map(|(time, amount)| usage(time, amount)).to_vec()),
+            [Some(48), Some(60), Some(63)]
         );
-        for timestamp in [
-            json!(TODAY),
-            json!("2026-07-19T00:00:00Z"),
-            json!("1784419200000.0"),
-            json!(" 1784419200000"),
-            json!("999999999999999999999999"),
-        ] {
-            let mut row = event(TODAY, "1");
-            row["timestamp"] = timestamp;
-            assert!(normalize(&envelope(pages(vec![vec![row]]))).is_err());
+        for outside in ["2026-06-30T23:59:59.999Z", "2026-07-19T12:00:00.000Z"] {
+            let report = envelope(vec![page(vec![usage(outside, "0.01")], None)]);
+            assert!(invalid(&report), "{outside}");
         }
     }
 
     #[test]
-    fn counts_identical_events_across_partial_and_empty_pages() {
-        let row = event(TODAY, "0.25");
-        let snapshot =
-            normalize(&envelope(pages(vec![vec![row.clone()], vec![], vec![row]]))).unwrap();
-        assert_eq!(amounts(&snapshot), [Some(1); 3]);
-        let snapshot = normalize(&envelope(pages(vec![vec![], vec![]]))).unwrap();
-        assert_eq!(amounts(&snapshot), [Some(0); 3]);
+    fn parses_only_gregorian_millisecond_utc_event_times() {
+        for (stamp, millis) in [
+            ("1970-01-01T00:00:00.000Z", 0),
+            ("2026-07-19T00:00:00.000Z", TODAY),
+            ("2026-07-19T11:59:59.999Z", END - 1),
+            ("2028-02-29T00:00:00.000Z", 1_835_395_200_000),
+            ("2000-02-29T23:59:59.999Z", 951_868_799_999),
+            ("2026-12-31T23:59:59.999Z", 1_798_761_599_999),
+        ] {
+            assert_eq!(event_time_ms(stamp), Some(millis), "{stamp}");
+        }
+        for stamp in [
+            "2026-02-29T00:00:00.000Z",
+            "1900-02-29T00:00:00.000Z",
+            "2026-04-31T00:00:00.000Z",
+            "2026-13-01T00:00:00.000Z",
+            "2026-07-00T00:00:00.000Z",
+            "2026-07-19T24:00:00.000Z",
+            "2026-07-19T11:60:00.000Z",
+            "2026-07-19T11:00:60.000Z",
+            "2026-07-19T11:00:00Z",
+            "2026-07-19T11:00:00.0000Z",
+            "2026-07-19T11:00:00.000+00:00",
+            "2026-07-19 11:00:00.000Z",
+            "2026-07-19T11:00:00.000z",
+            "2026-07-19T11:00:+0.000Z",
+            "2026-07-19T11:00:00.0\u{e9}Z",
+        ] {
+            assert_eq!(event_time_ms(stamp), None, "{stamp}");
+        }
+        for stamp in [json!("2026-07-19T11:00:00Z"), json!(TODAY), json!({})] {
+            let mut row = usage(NOON, "0.01");
+            row["eventTime"] = stamp;
+            assert!(invalid(&envelope(vec![page(vec![row], None)])));
+        }
     }
 
     #[test]
-    fn validates_page_identity_counts_capacity_flags_and_numeric_echoes() {
+    fn follows_distinct_cursors_to_the_terminal_page() {
+        let row = usage(NOON, "0.0025");
+        let pages = vec![
+            page(vec![row.clone()], Some("c1")),
+            page(vec![], Some("c2")),
+            page(vec![row], None),
+        ];
+        assert_eq!(amounts(&normalize(&envelope(pages)).unwrap()), [Some(1); 3]);
+        let full = (0..99)
+            .map(|index| page(vec![], Some(format!("c{index}").as_str())))
+            .chain([page(vec![usage(NOON, "0.01"); 500], None)])
+            .collect::<Vec<_>>();
+        assert_eq!(full.len(), 100);
+        assert_eq!(
+            amounts(&normalize(&envelope(full)).unwrap()),
+            [Some(500); 3]
+        );
+    }
+
+    #[test]
+    fn rejects_malformed_pages_cursors_and_sequences() {
+        let row = usage(NOON, "0.01");
+        let terminal = page(vec![row.clone()], None);
+        let mut sequences = vec![
+            vec![],
+            vec![page(vec![row.clone()], Some("c"))],
+            vec![terminal.clone(), terminal.clone()],
+            vec![
+                page(vec![], Some("c")),
+                page(vec![], Some("c")),
+                terminal.clone(),
+            ],
+            vec![page(vec![row.clone(); 501], None)],
+            vec![json!([])],
+            (0..100)
+                .map(|index| page(vec![], Some(format!("c{index}").as_str())))
+                .chain([terminal.clone()])
+                .collect(),
+        ];
         for (pointer, value) in [
-            ("/pagination/currentPage", json!(2)),
-            ("/pagination/currentPage", json!(0)),
-            ("/pagination/numPages", json!(0)),
-            ("/pagination/numPages", json!(1.5)),
-            ("/pagination/pageSize", json!(100)),
-            ("/pagination/hasNextPage", json!(true)),
-            ("/pagination/hasPreviousPage", json!(true)),
-            ("/pagination/hasNextPage", Value::Null),
-            ("/totalUsageEventsCount", json!(-1)),
-            ("/totalUsageEventsCount", json!(2)),
-            ("/totalUsageEventsCount", json!(0.5)),
-            ("/totalUsageEventsCount", json!("1")),
-            ("/usageEvents", Value::Null),
-            ("/period/startDate", json!(MONTH + 1)),
-            ("/period/endDate", json!(END)),
-            ("/period/startDate", json!(MONTH.to_string())),
+            ("/data", Value::Null),
+            ("/data", json!({})),
+            ("/data", json!([1])),
+            ("/data", json!([[]])),
+            ("/pagination", Value::Null),
+            ("/pagination", json!([])),
+            ("/pagination/hasMore", Value::Null),
+            ("/pagination/hasMore", json!("false")),
+            ("/pagination/hasMore", json!(0)),
         ] {
-            let mut page = pages(vec![vec![event(TODAY, "1")]]).remove(0);
-            *page.pointer_mut(pointer).unwrap() = value;
-            assert!(normalize(&envelope(vec![page])).is_err(), "{pointer}");
+            let mut changed = terminal.clone();
+            *changed.pointer_mut(pointer).unwrap() = value;
+            sequences.push(vec![changed]);
         }
-        for key in [
-            "usageEvents",
-            "totalUsageEventsCount",
-            "pagination",
-            "period",
-        ] {
-            let mut page = pages(vec![vec![event(TODAY, "1")]]).remove(0);
-            page.as_object_mut().unwrap().remove(key);
-            assert!(normalize(&envelope(vec![page])).is_err(), "{key}");
+        for key in ["data", "pagination"] {
+            let mut changed = terminal.clone();
+            changed.as_object_mut().unwrap().remove(key);
+            sequences.push(vec![changed]);
         }
-        for key in [
-            "numPages",
-            "currentPage",
-            "pageSize",
-            "hasNextPage",
-            "hasPreviousPage",
-        ] {
-            let mut page = pages(vec![vec![event(TODAY, "1")]]).remove(0);
-            page["pagination"].as_object_mut().unwrap().remove(key);
-            assert!(normalize(&envelope(vec![page])).is_err(), "{key}");
+        let mut missing = terminal.clone();
+        missing["pagination"]
+            .as_object_mut()
+            .unwrap()
+            .remove("hasMore");
+        sequences.push(vec![missing]);
+        for cursor in [Value::Null, json!(""), json!(1)] {
+            let mut continued = page(vec![], Some("c"));
+            continued["pagination"]["nextCursor"] = cursor;
+            sequences.push(vec![continued, terminal.clone()]);
         }
-        let mut oversized = pages(vec![vec![event(TODAY, "0"); 1001]]);
-        assert!(normalize(&envelope(oversized.clone())).is_err());
-        oversized[0]["usageEvents"] = json!([]);
-        assert!(normalize(&envelope(oversized)).is_err());
-        let mut integral_numbers = pages(vec![vec![event(TODAY, "1")]]);
-        integral_numbers[0]["pagination"]["numPages"] = serde_json::from_str("1e0").unwrap();
-        integral_numbers[0]["period"]["startDate"] =
-            serde_json::from_str("1782864000000.0").unwrap();
-        assert!(normalize(&envelope(integral_numbers)).is_ok());
+        let mut uncursored = page(vec![], Some("c"));
+        uncursored["pagination"]
+            .as_object_mut()
+            .unwrap()
+            .remove("nextCursor");
+        sequences.push(vec![uncursored, terminal.clone()]);
+        for cursor in [json!("c"), Value::Null] {
+            let mut ended = terminal.clone();
+            ended["pagination"]["nextCursor"] = cursor;
+            sequences.push(vec![ended]);
+        }
+        for pages in sequences {
+            let report = envelope(pages);
+            assert!(invalid(&report), "{report}");
+        }
     }
 
     #[test]
-    fn rejects_missing_repeated_unstable_or_post_terminal_pages_and_cap_exhaustion() {
-        let valid = pages(vec![vec![event(TODAY, "1")], vec![event(TODAY, "1")]]);
-        for index in [0, 1] {
-            assert!(normalize(&envelope(vec![valid[index].clone()])).is_err());
-        }
-        for (pointer, value) in [
-            ("/pagination/currentPage", json!(1)),
-            ("/pagination/numPages", json!(3)),
-            ("/pagination/pageSize", json!(999)),
-            ("/totalUsageEventsCount", json!(3)),
-            ("/pagination/hasPreviousPage", json!(false)),
+    fn requires_a_billing_page_list_and_valid_calendar_bounds() {
+        let terminal = page(vec![], None);
+        let mut legacy = envelope(vec![terminal.clone()]);
+        legacy.as_object_mut().unwrap().remove("billingItemPages");
+        legacy["usageEventPages"] = json!([]);
+        assert!(matches!(
+            normalize(&legacy),
+            Err(CursorPlatformReportError::Json(_))
+        ));
+        let mut malformed = envelope(vec![]);
+        malformed["billingItemPages"] = json!(["{"]);
+        assert!(matches!(
+            normalize(&malformed),
+            Err(CursorPlatformReportError::Json(_))
+        ));
+        for (key, value) in [
+            ("endExclusiveMs", MONTH - 1),
+            ("requestStartMs", WEEK),
+            ("requestStartMs", MONTH - 1),
+            ("todayStartMs", WEEK - 1),
+            ("weekStartMs", TODAY + 1),
         ] {
-            let mut changed = valid.clone();
-            *changed[1].pointer_mut(pointer).unwrap() = value;
-            assert!(normalize(&envelope(changed)).is_err(), "{pointer}");
+            let mut report = envelope(vec![terminal.clone()]);
+            report[key] = json!(value);
+            assert!(invalid(&report), "{key}");
         }
-        let single = pages(vec![vec![]]).remove(0);
-        assert!(normalize(&envelope(vec![single.clone(), single])).is_err());
-        let mut capped = pages(vec![vec![]; 101]);
-        capped.pop();
-        assert!(normalize(&envelope(capped)).is_err());
     }
 
     #[test]
-    fn terminal_empty_is_known_zero_but_absent_and_integer_empty_periods_are_unknown() {
-        for count in 0..=1 {
-            for current in 0..=1 {
-                let mut empty = pages(vec![vec![]]).remove(0);
-                empty["pagination"]["numPages"] = json!(count);
-                empty["pagination"]["currentPage"] = json!(current);
-                assert_eq!(
-                    amounts(&normalize(&envelope(vec![empty])).unwrap()),
-                    [Some(0); 3]
-                );
-            }
-        }
-        assert_eq!(amounts(&normalize(&envelope(vec![])).unwrap()), [None; 3]);
+    fn terminal_empty_is_zero_only_for_elapsed_periods() {
+        assert_eq!(billed(vec![]), [Some(0); 3]);
+
         let mut skipped = envelope(vec![]);
         skipped["generatedAt"] = json!("2026-06-01T00:00:00.000500Z");
         for key in [
@@ -714,11 +900,12 @@ mod tests {
             skipped[key] = json!(1_780_272_000_000_i64);
         }
         assert_eq!(amounts(&normalize(&skipped).unwrap()), [None; 3]);
+        skipped["billingItemPages"] = json!([page(vec![], None).to_string()]);
+        assert!(invalid(&skipped));
+
         let cutoff = 1_785_542_400_000_i64; // 2026-08-01 00:00 UTC.
         let week = 1_785_110_400_000_i64; // 2026-07-27 00:00 UTC.
-        let mut page = pages(vec![vec![]]).remove(0);
-        page["period"] = json!({"startDate": week, "endDate": cutoff - 1});
-        let mut wider = envelope(vec![page]);
+        let mut wider = envelope(vec![page(vec![], None)]);
         wider["generatedAt"] = json!("2026-08-01T00:00:00.000500Z");
         wider["endExclusiveMs"] = json!(cutoff);
         wider["todayStartMs"] = json!(cutoff);
@@ -730,9 +917,7 @@ mod tests {
         assert_eq!(amounts(&normalize(&wider).unwrap()), [None, Some(0), None]);
 
         let monday = 1_784_505_600_000_i64; // 2026-07-20 00:00 UTC.
-        let mut page = pages(vec![vec![]]).remove(0);
-        page["period"]["endDate"] = json!(monday - 1);
-        let mut monday_report = envelope(vec![page]);
+        let mut monday_report = envelope(vec![page(vec![], None)]);
         monday_report["generatedAt"] = json!("2026-07-20T00:00:00.000500Z");
         monday_report["endExclusiveMs"] = json!(monday);
         monday_report["todayStartMs"] = json!(monday);
@@ -744,72 +929,8 @@ mod tests {
     }
 
     #[test]
-    fn compares_integer_timestamps_at_each_inclusive_start_and_exclusive_cutoff() {
-        let snapshot = normalize(&envelope(pages(vec![vec![
-            event(MONTH - 1, "1000"),
-            event(MONTH, "1"),
-            event(WEEK - 1, "2"),
-            event(WEEK, "4"),
-            event(TODAY - 1, "8"),
-            event(TODAY, "16"),
-            event(END - 1, "32"),
-            event(END, "1000"),
-        ]])))
-        .unwrap();
-        assert_eq!(amounts(&snapshot), [Some(48), Some(60), Some(63)]);
-    }
-
-    #[test]
-    fn sums_decimal_lexemes_before_rounding_both_signs_once() {
-        for (left, right, expected) in [
-            ("0.25", "0.25", 1),
-            ("-0.25", "-0.25", -1),
-            ("0.24", "0.25", 0),
-            ("-0.24", "-0.25", 0),
-            ("1.25e-1", "3.75e-1", 1),
-            ("-1.25E-1", "-3.75E-1", -1),
-            ("2.5e+1", "-2.45e1", 1),
-            ("0.49999999999999999999999999999999999999", "0", 0),
-            ("0.50000000000000000000000000000000000001", "0", 1),
-            ("9223372036854775807", "-9223372036854775807", 0),
-        ] {
-            let snapshot = normalize(&envelope(pages(vec![vec![
-                event(TODAY, left),
-                event(TODAY, right),
-            ]])))
-            .unwrap();
-            assert_eq!(amounts(&snapshot), [Some(expected); 3], "{left} + {right}");
-        }
-        for amount in ["9223372036854775807", "-9223372036854775808"] {
-            assert!(normalize(&envelope(pages(vec![vec![event(TODAY, amount)]]))).is_ok());
-        }
-        for amount in [
-            "9223372036854775807.5",
-            "-9223372036854775808.5",
-            "1e100",
-            "1e-100",
-        ] {
-            assert!(
-                matches!(
-                    normalize(&envelope(pages(vec![vec![event(TODAY, amount)]]))),
-                    Err(CursorPlatformReportError::NumericOverflow)
-                ),
-                "{amount}"
-            );
-        }
-        let overflow = vec![
-            event(TODAY, "170141183460469231731687303715884105727"),
-            event(TODAY, "1"),
-        ];
-        assert!(matches!(
-            normalize(&envelope(pages(vec![overflow]))),
-            Err(CursorPlatformReportError::NumericOverflow)
-        ));
-    }
-
-    #[test]
     fn preserves_unknown_funding_counts_and_saturating_canonical_zeros() {
-        let mut report = envelope(vec![]);
+        let mut report = envelope(vec![page(vec![], None)]);
         report["dailyUsagePages"] = json!([json!({"data": [
             {"day": "2026-07-18", "subscriptionIncludedReqs": 0, "usageBasedReqs": 0, "apiKeyReqs": 0, "composerRequests": 900},
             {"day": "2026-07-19", "subscriptionIncludedReqs": u64::MAX, "usageBasedReqs": 1, "apiKeyReqs": 1}

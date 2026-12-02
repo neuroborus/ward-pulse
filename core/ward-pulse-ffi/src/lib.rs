@@ -674,7 +674,7 @@ mod tests {
                     "requestStartMs": 1_782_864_000_000_i64, "endExclusiveMs": 1_784_462_400_000_i64,
                     "todayStartMs": 1_784_419_200_000_i64, "weekStartMs": 1_783_900_800_000_i64, "monthStartMs": 1_782_864_000_000_i64,
                     "dailyUsagePages": [include_str!("../../../fixtures/providers/cursor/daily_usage.json")],
-                    "usageEventPages": [include_str!("../../../fixtures/providers/cursor/usage_events.json")]
+                    "billingItemPages": [include_str!("../../../fixtures/providers/cursor/billing_items.json")]
                 }),
             ),
         ];

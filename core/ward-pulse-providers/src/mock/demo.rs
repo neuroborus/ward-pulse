@@ -42,8 +42,8 @@ const CURSOR_PLAN_FIXTURE: &str =
     include_str!("../../../../fixtures/providers/cursor/usage_summary.json");
 const CURSOR_DAILY_FIXTURE: &str =
     include_str!("../../../../fixtures/providers/cursor/daily_usage.json");
-const CURSOR_EVENTS_FIXTURE: &str =
-    include_str!("../../../../fixtures/providers/cursor/usage_events.json");
+const CURSOR_BILLING_ITEMS_FIXTURE: &str =
+    include_str!("../../../../fixtures/providers/cursor/billing_items.json");
 const OPENAI_USAGE_FIXTURE: &str =
     include_str!("../../../../fixtures/providers/openai/usage_completions.json");
 const OPENAI_COST_FIXTURE: &str = include_str!("../../../../fixtures/providers/openai/costs.json");
@@ -540,24 +540,70 @@ fn cursor_plan_account(
         .map_err(|error| DebugDemoDashboardError::Build(error.to_string()))
 }
 
+/// Capture instant of the bundled Cursor Team report.
+const CURSOR_TEAM_CAPTURE: &str = "2026-07-19T12:00:00Z";
+
 fn cursor_platform_account(
     anchor: Option<DemoTime>,
 ) -> Result<ProviderSnapshot, DebugDemoDashboardError> {
+    cursor_platform_snapshot_from_report_json(&cursor_platform_report(anchor)?)
+        .map(|report| report.provider_snapshot)
+        .map_err(|error| DebugDemoDashboardError::Build(error.to_string()))
+}
+
+fn cursor_platform_report(anchor: Option<DemoTime>) -> Result<String, DebugDemoDashboardError> {
     let report = json!({
         "accountId": "cursor-team-demo",
-        "generatedAt": "2026-07-19T12:00:00Z",
+        "generatedAt": CURSOR_TEAM_CAPTURE,
         "requestStartMs": 1782864000000_i64,
         "endExclusiveMs": 1784462400000_i64,
         "todayStartMs": 1784419200000_i64,
         "weekStartMs": 1783900800000_i64,
         "monthStartMs": 1782864000000_i64,
         "dailyUsagePages": [CURSOR_DAILY_FIXTURE],
-        "usageEventPages": [CURSOR_EVENTS_FIXTURE]
+        "billingItemPages": [CURSOR_BILLING_ITEMS_FIXTURE]
     })
     .to_string();
-    cursor_platform_snapshot_from_report_json(&dated_report(&report, anchor)?)
-        .map(|report| report.provider_snapshot)
-        .map_err(|error| DebugDemoDashboardError::Build(error.to_string()))
+    let report = dated_report(&report, anchor)?;
+    match anchor {
+        Some(anchor) => rebase_billing_items(&report, anchor),
+        None => Ok(report),
+    }
+}
+
+/// Moves the synthetic billing items with the capture time and keeps those inside the
+/// rebased request range, as a live terminal page would; a zero-length range has no pages.
+fn rebase_billing_items(report: &str, anchor: DemoTime) -> Result<String, DebugDemoDashboardError> {
+    use DebugDemoDashboardError::InvalidAnchor;
+    let build = |error: serde_json::Error| DebugDemoDashboardError::Build(error.to_string());
+    let mut report: Value = serde_json::from_str(report).map_err(build)?;
+    let mut page: Value = serde_json::from_str(CURSOR_BILLING_ITEMS_FIXTURE).map_err(build)?;
+    let original = DemoTime::parse(CURSOR_TEAM_CAPTURE)?;
+    let start = report["requestStartMs"].as_i64().ok_or(InvalidAnchor)?;
+    let end = report["endExclusiveMs"].as_i64().ok_or(InvalidAnchor)?;
+    let delta = (anchor.0 - original.0) * 1000;
+    let mut kept = Vec::new();
+    for mut item in page["data"].as_array_mut().ok_or(InvalidAnchor)?.drain(..) {
+        let (seconds, millis) = item["eventTime"]
+            .as_str()
+            .and_then(|stamp| stamp.strip_suffix('Z')?.split_once('.'))
+            .ok_or(InvalidAnchor)?;
+        let millis = DemoTime::parse(&format!("{seconds}Z"))?.0 * 1000
+            + millis.parse::<i64>().map_err(|_| InvalidAnchor)?
+            + delta;
+        if (start..end).contains(&millis) {
+            let stamp = DemoTime::new(millis.div_euclid(1000))?.stamp();
+            item["eventTime"] = json!(format!("{}.{:03}Z", &stamp[..19], millis.rem_euclid(1000)));
+            kept.push(item);
+        }
+    }
+    page["data"] = json!(kept);
+    report["billingItemPages"] = if start == end {
+        json!([])
+    } else {
+        json!([page.to_string()])
+    };
+    Ok(report.to_string())
 }
 
 const DAY_SECONDS: i64 = 86_400;
@@ -671,11 +717,6 @@ fn dated_report(raw: &str, anchor: Option<DemoTime>) -> Result<String, DebugDemo
             .ok_or(DebugDemoDashboardError::InvalidAnchor)?,
     )?;
     rebase_fields(&mut report, anchor, original)?;
-    if report.get("usageEventPages").is_some()
-        && report["requestStartMs"] == report["endExclusiveMs"]
-    {
-        report["usageEventPages"] = json!([]);
-    }
     Ok(report.to_string())
 }
 
@@ -717,21 +758,6 @@ fn rebase_fields(
                         };
                         *value = json!(start.0 * 1000);
                     }
-                    "timestamp" if value.is_string() => {
-                        let millis = value
-                            .as_str()
-                            .and_then(|raw| raw.parse::<i64>().ok())
-                            .ok_or(DebugDemoDashboardError::InvalidAnchor)?;
-                        let shifted = millis
-                            .checked_add((anchor.0 - original.0) * 1000)
-                            .ok_or(DebugDemoDashboardError::InvalidAnchor)?;
-                        *value = json!(shifted.to_string());
-                    }
-                    "startDate" if value.is_number() => {
-                        *value =
-                            json!(anchor.week_start()?.0.min(anchor.month_start(false)?.0) * 1000);
-                    }
-                    "endDate" if value.is_number() => *value = json!(anchor.0 * 1000 - 1),
                     "todayStart" | "weekStart" | "monthStart" => {
                         let start = match key.as_str() {
                             "todayStart" => anchor.day_start(),
@@ -781,7 +807,7 @@ fn rebase_fields(
                         let stamp = shifted(DemoTime::parse(&stamp)?.0, delta)?.stamp();
                         *value = json!(if date_only { &stamp[..10] } else { &stamp });
                     }
-                    "usagePages" | "costPages" | "dailyUsagePages" | "usageEventPages" => {
+                    "usagePages" | "costPages" | "dailyUsagePages" => {
                         for page in value
                             .as_array_mut()
                             .ok_or(DebugDemoDashboardError::InvalidAnchor)?
@@ -990,26 +1016,59 @@ mod tests {
     }
 
     #[test]
-    fn cursor_rebasing_preserves_integer_event_and_calendar_meaning() {
-        for anchor in [
-            "2026-08-01T00:00:00Z",
-            "2027-01-01T12:00:00Z",
-            "2026-06-01T00:00:00Z",
+    fn cursor_rebasing_preserves_billing_and_calendar_meaning() {
+        // Rows move with the capture time and those before the request start are clipped;
+        // a zero-length range carries no pages and unelapsed periods stay unknown.
+        for (anchor, pages, spent) in [
+            (
+                "2026-08-01T00:00:00Z",
+                vec![vec![
+                    "2026-07-31T23:00:00.000Z",
+                    "2026-07-31T23:00:00.000Z",
+                    "2026-07-31T23:00:00.000Z",
+                    "2026-07-31T22:00:00.000Z",
+                ]],
+                [None, Some(20), None],
+            ),
+            (
+                "2027-01-01T12:00:00Z",
+                vec![vec![
+                    "2027-01-01T11:00:00.000Z",
+                    "2027-01-01T11:00:00.000Z",
+                    "2027-01-01T11:00:00.000Z",
+                    "2027-01-01T10:00:00.000Z",
+                ]],
+                [Some(20); 3],
+            ),
+            ("2026-06-01T00:00:00Z", vec![], [None; 3]),
         ] {
             let time = DemoTime::parse(anchor).unwrap();
+            let report: Value =
+                serde_json::from_str(&cursor_platform_report(Some(time)).unwrap()).unwrap();
+            let mut emitted = Vec::new();
+            for page in report["billingItemPages"].as_array().unwrap() {
+                let page: Value = serde_json::from_str(page.as_str().unwrap()).unwrap();
+                assert_eq!(page["pagination"], json!({"hasMore": false}));
+                emitted.push(
+                    page["data"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|item| item["eventTime"].as_str().unwrap().to_string())
+                        .collect::<Vec<_>>(),
+                );
+            }
+            assert_eq!(emitted, pages, "{anchor}");
             let cursor = cursor_platform_account(Some(time)).unwrap();
             assert_eq!(
                 cursor.last_successful_sync_at.as_ref().unwrap().as_str(),
                 anchor
             );
-            assert_eq!(cursor.today.spent.is_some(), time.0 > time.day_start().0);
             assert_eq!(
-                cursor.month.spent.is_some(),
-                time.0 > time.month_start(false).unwrap().0
-            );
-            assert_eq!(
-                cursor.week.spent.is_some(),
-                time.0 > time.week_start().unwrap().0
+                [&cursor.today, &cursor.week, &cursor.month]
+                    .map(|budget| budget.spent.as_ref().map(|money| money.minor_units)),
+                spent,
+                "{anchor}"
             );
             assert_eq!(
                 cursor

@@ -1972,7 +1972,7 @@ void main() {
             'weekStartMs': 1783900800000,
             'monthStartMs': 1782864000000,
             'dailyUsagePages': [fixture('cursor/daily_usage.json')],
-            'usageEventPages': [fixture('cursor/usage_events.json')],
+            'billingItemPages': [fixture('cursor/billing_items.json')],
           }),
         ),
       ];
@@ -3934,6 +3934,10 @@ void main() {
           'snapshot': snapshot.toJson(),
         }),
         '{unmarked-unreadable',
+        jsonEncode({
+          'monetaryBasis': 'cursor-extra-paid-calendar-v1',
+          'snapshot': snapshot.toJson(),
+        }),
       ];
       for (final encoded in legacy) {
         await bridge.invoke('test', 'setDisk', {
@@ -3974,6 +3978,38 @@ void main() {
         expect(retained.version.values, version.values);
         expect(retained.value, 'synthetic-team-key');
       }
+      // A failed refresh cannot recover event-derived spend from the v1 row.
+      await expectLater(
+        repository(
+          'offline',
+          id,
+          () async => throw StateError('Synthetic offline report'),
+        ).load(),
+        throwsA(isA<DashboardLoadException>()),
+      );
+      expect(
+        await bridge.invoke('test', 'readSnapshot', {
+          'connection': id,
+          'expected': version.values,
+        }),
+        legacy.last,
+      );
+      expect(
+        (await credentials('ui', id).read())!.version.values,
+        version.values,
+      );
+      expect(
+        await cache('old', id).store(
+          _snapshot(
+            'cursor',
+            id,
+            firstAt.subtract(const Duration(milliseconds: 1)),
+            1,
+          ),
+          version,
+        ),
+        isFalse,
+      );
       final fresh =
           await repository(
             'live',
@@ -3982,6 +4018,18 @@ void main() {
           ).load();
       expect(fresh.accounts.single.today.spent?.minorUnits, 20);
       expect((await cache('cold', id).capture()).snapshot!.generatedAt, nextAt);
+      final stored =
+          await bridge.invoke('test', 'readSnapshot', {
+                'connection': id,
+                'expected': version.values,
+              })
+              as String;
+      final replaced = jsonDecode(stored) as Map;
+      expect(replaced['monetaryBasis'], 'cursor-billed-calendar-v2');
+      expect(
+        (await credentials('ui', id).read())!.version.values,
+        version.values,
+      );
     },
   );
 
@@ -4005,7 +4053,7 @@ void main() {
               })
               as String;
       final wrapper = jsonDecode(encoded) as Map;
-      expect(wrapper['monetaryBasis'], 'cursor-extra-paid-calendar-v1');
+      expect(wrapper['monetaryBasis'], 'cursor-billed-calendar-v2');
       expect(
         (wrapper['snapshot'] as Map)['generatedAt'],
         original.toIso8601String(),
@@ -4303,7 +4351,9 @@ void main() {
         Map<String, dynamic>? anthropicInput;
         Map<String, dynamic>? cursorInput;
         var clockReads = 0;
-        final capturedAt = firstAt.add(const Duration(microseconds: 500));
+        final capturedAt = firstAt.add(
+          const Duration(milliseconds: 789, microseconds: 500),
+        );
         final repository = buildLiveProviderStack(
           credentialStore: credentials,
           claudeAccountService: const EmptyClaudeAccountService(),
@@ -4411,12 +4461,19 @@ void main() {
           DateTime.utc(2026, 10, 1).millisecondsSinceEpoch,
         );
         expect(cursorInput!['requestStartMs'], cursorInput!['monthStartMs']);
-        final eventRequest = transport.eventRequest!;
-        expect(eventRequest['startDate'], cursorInput!['requestStartMs']);
         expect(
-          eventRequest['endDate'],
-          (cursorInput!['endExclusiveMs'] as int) - 1,
+          transport.uris
+              .singleWhere((uri) => uri.path == '/v2/teams/billing-items')
+              .queryParameters,
+          {
+            'startTime': '2026-10-01T00:00:00.000Z',
+            'endTime': '2026-10-13T08:00:00.789Z',
+            'pageSize': '500',
+          },
         );
+        expect(cursorInput!['billingItemPages'], [
+          _EmptyReportingTransport.billingPage,
+        ]);
         expect(snapshot.accounts.single.connection, console.storageKey);
         expect(snapshot.accounts.single.today.spent!.minorUnits, 77);
         expect(
@@ -4479,7 +4536,7 @@ void main() {
             '/v1/organizations/usage_report/messages',
             '/v1/organizations/cost_report',
             '/teams/daily-usage-data',
-            '/teams/filtered-usage-events',
+            '/v2/teams/billing-items',
           ]),
         );
         expect(snapshot.toJsonString(), isNot(contains('synthetic-')));
@@ -6180,9 +6237,9 @@ final class _ObservedDashboardRepository extends DashboardRepository {
 final class _EmptyReportingTransport implements ProviderHttpTransport {
   _EmptyReportingTransport({this.denyCursor = false});
   final bool denyCursor;
+  static const billingPage = '{"data":[],"pagination":{"hasMore":false}}';
   final requests = <String>[];
   final uris = <Uri>[];
-  Map<String, dynamic>? eventRequest;
   ProviderHttpResponse reply(Uri uri, [String? requestBody]) {
     requests.add(uri.path);
     uris.add(uri);
@@ -6193,8 +6250,17 @@ final class _EmptyReportingTransport implements ProviderHttpTransport {
         body: '{}',
       );
     }
+    if (uri.path == '/v2/teams/billing-items') {
+      return const ProviderHttpResponse(
+        statusCode: 200,
+        headers: {},
+        body: billingPage,
+      );
+    }
+    // Lets a client that still sends the superseded usage-events request
+    // complete, so it fails on the billing assertions.
     if (uri.path == '/teams/filtered-usage-events') {
-      eventRequest = jsonDecode(requestBody!) as Map<String, dynamic>;
+      final eventRequest = jsonDecode(requestBody!) as Map<String, dynamic>;
       return ProviderHttpResponse(
         statusCode: 200,
         headers: const {},
@@ -6209,8 +6275,8 @@ final class _EmptyReportingTransport implements ProviderHttpTransport {
             'hasPreviousPage': false,
           },
           'period': {
-            'startDate': eventRequest!['startDate'],
-            'endDate': eventRequest!['endDate'],
+            'startDate': eventRequest['startDate'],
+            'endDate': eventRequest['endDate'],
           },
         }),
       );
