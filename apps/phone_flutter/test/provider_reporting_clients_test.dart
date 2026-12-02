@@ -1,12 +1,18 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ward_pulse_phone/dashboard/dashboard_models.dart';
 import 'package:ward_pulse_phone/providers/provider_connection.dart';
+import 'package:ward_pulse_phone/sync/data_mode.dart';
 import 'package:ward_pulse_phone/sync/provider_reporting.dart';
 import 'package:ward_pulse_phone/sync/provider_reporting_clients.dart';
 import 'package:ward_pulse_phone/sync/report_period.dart';
+
+import 'cursor_billing_test_support.dart';
 
 void main() {
   group('AnthropicReportingClient', () {
@@ -481,6 +487,132 @@ void main() {
     });
   });
 
+  group('bounded reporting GET', () {
+    final uri = Uri.https('example.test', '/billing');
+    const deadline = Duration(seconds: 10);
+    final unavailable = isA<ProviderReportingException>().having(
+      (error) => error.failure,
+      'failure',
+      ProviderReportingFailure.unavailable,
+    );
+
+    for (final held in ['open', 'admission', 'headers']) {
+      testWidgets('deadline cancels a held $held', (tester) async {
+        final clock = tester.binding.clock;
+        final started = clock.now();
+        final gate = Completer<void>();
+        final admission = _HeldAdmission();
+        final body = _ControlledBody();
+        final transport = _StreamingTransport((_) async {
+          if (held == 'headers') await gate.future;
+          return _streamResponse(body.stream);
+        }, beforeOpen: held == 'open' ? () => gate.future : null);
+        final operation = DataModeOperation(
+          authority: admission,
+          state: const DataModeState(
+            installId: 'test',
+            mode: DataMode.live,
+            generation: 0,
+          ),
+          requestId: 'test',
+        );
+        Future<BoundedReportingResult> read() =>
+            ProviderReportingHttp(transport: transport).getBounded(
+              uri,
+              headers: const {'Authorization': 'synthetic'},
+              label: 'Synthetic billing',
+              maxBytes: 64,
+              elapsed: () => clock.now().difference(started),
+              deadline: deadline,
+              onDispatch: (_) {},
+            );
+        final pending = held == 'admission' ? operation.run(read) : read();
+        bool discarded;
+        try {
+          await tester.pump();
+          expect(transport.opens, 1);
+          expect(admission.entries, held == 'admission' ? 1 : 0);
+          await tester.pump(deadline);
+          expect(await pending, ReportingReadLimit.deadline);
+        } finally {
+          gate.complete();
+          admission.grant.complete('test-lease');
+          await tester.pump();
+          discarded = body.cancelled;
+          await body.close();
+        }
+        expect(discarded, held == 'headers');
+        expect(transport.aborts, 1);
+        expect(transport.sends, held == 'headers' ? 1 : 0);
+        expect(admission.exits, held == 'admission' ? ['test-lease'] : []);
+      });
+    }
+
+    for (final (seconds, status, expected) in [
+      (10, HttpStatus.ok, ReportingReadLimit.deadline),
+      (30, HttpStatus.ok, ReportingReadLimit.deadline),
+      (31, HttpStatus.ok, throwsA(unavailable)),
+      (10, HttpStatus.unauthorized, throwsA(unavailable)),
+      (
+        0,
+        HttpStatus.forbidden,
+        throwsA(
+          isA<ProviderReportingException>().having(
+            (error) => error.failure,
+            'failure',
+            ProviderReportingFailure.permissionDenied,
+          ),
+        ),
+      ),
+      (
+        0,
+        HttpStatus.tooManyRequests,
+        throwsA(
+          isA<ProviderReportingException>().having(
+            (error) => error.failure,
+            'failure',
+            ProviderReportingFailure.rateLimited,
+          ),
+        ),
+      ),
+    ]) {
+      testWidgets('classifies held HTTP $status body at ${seconds}s', (
+        tester,
+      ) async {
+        final clock = tester.binding.clock;
+        final started = clock.now();
+        final body = _ControlledBody();
+        final transport = _StreamingTransport(
+          (_) async => _streamResponse(body.stream, status: status),
+        );
+        final result = ProviderReportingHttp(transport: transport).getBounded(
+          uri,
+          headers: const {},
+          label: 'Synthetic billing',
+          maxBytes: 64,
+          elapsed: () => clock.now().difference(started),
+          deadline: Duration(seconds: seconds == 0 ? 10 : seconds),
+          onDispatch: (_) {},
+        );
+        final observed = expectLater(
+          result,
+          expected is ReportingReadLimit ? completion(expected) : expected,
+        );
+        try {
+          await tester.pump();
+          if (seconds > 0) {
+            expect(body.cancelled, isFalse);
+            await tester.pump(Duration(seconds: min(seconds, 30)));
+          }
+          expect(body.cancelled, isTrue);
+          await observed;
+        } finally {
+          await body.close();
+        }
+      });
+    }
+  });
+
   group('CursorPlatformClient', () {
     final period = ReportPeriodBounds.utc(DateTime.utc(2026, 7, 19, 12));
     const missingScope = 'Team API key missing required scope: read:*';
@@ -627,33 +759,49 @@ void main() {
         final pages = [
           _billingPage(nextCursor: 'cursor-1'),
           ' ${_billingPage(nextCursor: 'cursor-2')}\n',
+          for (var page = 3; page < 100; page++)
+            _billingPage(nextCursor: 'cursor-$page'),
           _billingPage(),
         ];
-        final transport = _FakeTransport({
-          '/teams/daily-usage-data': [_response('{"data":[]}')],
-          '/v2/teams/billing-items': pages.map(_response).toList(),
-          ..._legacyUsageEvents(captured),
-        });
+        var elapsed = Duration.zero;
+        final starts = <Duration>[];
+        final transport = _FakeTransport(
+          {
+            '/teams/daily-usage-data': [_response('{"data":[]}')],
+            '/v2/teams/billing-items': pages.map(_response).toList(),
+            ..._legacyUsageEvents(captured),
+          },
+          onGet: () {
+            starts.add(elapsed);
+            elapsed += const Duration(seconds: 1);
+          },
+        );
         final reports = await CursorPlatformClient(
           http: ProviderReportingHttp(transport: transport),
+          monotonicElapsed: () => elapsed,
+          delay: (wait) async {
+            elapsed += wait;
+          },
         ).fetchReports(adminApiKey: apiKey, period: captured);
-        expect(
-          reports,
-          isA<({List<String> dailyUsage, List<String> billingItemPages})>()
-              .having((value) => value.dailyUsage, 'daily', ['{"data":[]}'])
-              .having((value) => value.billingItemPages, 'pages', pages),
-        );
+        expect(reports.dailyUsage, ['{"data":[]}']);
+        expect(reports.billingItemPages, pages);
+        expect(reports.billingStop, isNull);
         expect(
           transport.requests.map(
             (request) => (request.method, request.uri.path),
           ),
           [
             ('POST', '/teams/daily-usage-data'),
-            ('GET', '/v2/teams/billing-items'),
-            ('GET', '/v2/teams/billing-items'),
-            ('GET', '/v2/teams/billing-items'),
+            for (var page = 0; page < 100; page++)
+              ('GET', '/v2/teams/billing-items'),
           ],
         );
+        expect(starts, [
+          for (var index = 0; index < 100; index++)
+            Duration(milliseconds: 1100 * index),
+        ]);
+        expect(elapsed, const Duration(milliseconds: 109900));
+        expect(elapsed, lessThan(const Duration(seconds: 150)));
         expect(jsonDecode(transport.requestBodies.first!), {
           'startDate':
               captured.endExclusiveMs - const Duration(days: 14).inMilliseconds,
@@ -667,12 +815,12 @@ void main() {
               .skip(1)
               .map((request) => request.uri.queryParametersAll),
           [
-            for (final cursor in [null, 'cursor-1', 'cursor-2'])
+            for (var index = 0; index < 100; index++)
               {
                 'startTime': ['2026-07-01T00:00:00.000Z'],
                 'endTime': ['2026-07-19T12:34:56.789Z'],
                 'pageSize': ['500'],
-                if (cursor != null) 'cursor': [cursor],
+                if (index > 0) 'cursor': ['cursor-$index'],
               },
           ],
         );
@@ -692,12 +840,9 @@ void main() {
           final reports = await CursorPlatformClient(
             http: ProviderReportingHttp(transport: transport),
           ).fetchReports(adminApiKey: 'synthetic', period: empty);
-          expect(
-            reports,
-            isA<({List<String> dailyUsage, List<String> billingItemPages})>()
-                .having((value) => value.dailyUsage, 'daily', ['{"data":[]}'])
-                .having((value) => value.billingItemPages, 'pages', isEmpty),
-          );
+          expect(reports.dailyUsage, ['{"data":[]}']);
+          expect(reports.billingItemPages, isEmpty);
+          expect(reports.billingStop, isNull);
           expect(transport.requests, hasLength(1));
         }
 
@@ -807,15 +952,9 @@ void main() {
           _billingPage(nextCursor: 'cursor-1'),
         ],
       ),
-      (
-        'a continuation at the page cap',
-        [
-          for (var page = 1; page <= 100; page++)
-            _billingPage(nextCursor: 'cursor-$page'),
-        ],
-      ),
     ]) {
       test('rejects billing pagination with $name', () async {
+        var elapsed = Duration.zero;
         final transport = _FakeTransport({
           '/teams/daily-usage-data': [_response('{"data":[]}')],
           '/v2/teams/billing-items': pages.map(_response).toList(),
@@ -824,6 +963,10 @@ void main() {
         await expectLater(
           CursorPlatformClient(
             http: ProviderReportingHttp(transport: transport),
+            monotonicElapsed: () => elapsed,
+            delay: (wait) async {
+              elapsed += wait;
+            },
           ).fetchReports(adminApiKey: 'synthetic', period: period),
           throwsA(
             isA<ProviderReportingException>().having(
@@ -837,63 +980,183 @@ void main() {
       });
     }
 
-    for (final scenario in [
-      (
-        name: '403 to permission denied',
-        responses: [
-          const ProviderHttpResponse(
-            statusCode: HttpStatus.forbidden,
-            headers: {},
-            body: '{}',
-          ),
-        ],
-        failure: ProviderReportingFailure.permissionDenied,
-        details: 'Cursor billing items · HTTP 403',
-        delays: const <Duration>[],
-      ),
-      (
-        name: '429 after a short retry to rate limited',
-        responses: [
+    test('returns daily usage on first billing 429 without retrying', () async {
+      final delays = <Duration>[];
+      final transport = _FakeTransport({
+        '/teams/daily-usage-data': [_response('{"data":[]}')],
+        '/v2/teams/billing-items': [
           const ProviderHttpResponse(
             statusCode: HttpStatus.tooManyRequests,
             headers: {'retry-after': '1'},
             body: '{}',
           ),
-          const ProviderHttpResponse(
-            statusCode: HttpStatus.tooManyRequests,
-            headers: {'retry-after': '60'},
-            body: '{}',
-          ),
         ],
-        failure: ProviderReportingFailure.rateLimited,
-        details: 'Cursor billing items · HTTP 429',
-        delays: const [Duration(seconds: 1)],
+      });
+      final reports = await CursorPlatformClient(
+        http: ProviderReportingHttp(
+          transport: transport,
+          delay: (duration) async => delays.add(duration),
+        ),
+        delay: (duration) async => delays.add(duration),
+      ).fetchReports(adminApiKey: 'synthetic', period: period);
+      expect(reports.dailyUsage, ['{"data":[]}']);
+      expect(reports.billingItemPages, isEmpty);
+      expect(reports.billingStop, CursorBillingStop.rateLimited);
+      expect(delays, isEmpty);
+      expect(transport.requests.map((request) => request.method), [
+        'POST',
+        'GET',
+      ]);
+    });
+
+    for (final (name, status, body, failure) in [
+      (
+        'denies access on HTTP 403',
+        HttpStatus.forbidden,
+        '{}',
+        ProviderReportingFailure.permissionDenied,
       ),
+      (
+        'denies access on a readable missing-scope HTTP 401',
+        HttpStatus.unauthorized,
+        jsonEncode({'message': missingScope}),
+        ProviderReportingFailure.permissionDenied,
+      ),
+      (
+        'rejects authentication on a readable invalid-key HTTP 401',
+        HttpStatus.unauthorized,
+        jsonEncode({'message': invalidKey}),
+        ProviderReportingFailure.authentication,
+      ),
+      for (final (description, body) in [
+        ('malformed JSON', '{'),
+        ('no message', '{}'),
+        ('a non-string message', '{"message":42}'),
+        ('a blank message', '{"message":" "}'),
+      ])
+        (
+          'reports unavailable on HTTP 401 with $description',
+          HttpStatus.unauthorized,
+          body,
+          ProviderReportingFailure.unavailable,
+        ),
     ]) {
-      test('maps billing ${scenario.name}', () async {
-        final delays = <Duration>[];
+      test('billing $name', () async {
         final transport = _FakeTransport({
           '/teams/daily-usage-data': [_response('{"data":[]}')],
-          '/v2/teams/billing-items': scenario.responses,
-          ..._legacyUsageEvents(period),
+          '/v2/teams/billing-items': [
+            ProviderHttpResponse(
+              statusCode: status,
+              headers: const {},
+              body: body,
+            ),
+          ],
         });
         await expectLater(
           CursorPlatformClient(
-            http: ProviderReportingHttp(
-              transport: transport,
-              delay: (duration) async => delays.add(duration),
-            ),
+            http: ProviderReportingHttp(transport: transport),
           ).fetchReports(adminApiKey: 'synthetic', period: period),
           throwsA(
-            isA<ProviderReportingException>()
-                .having((error) => error.failure, 'failure', scenario.failure)
-                .having((error) => error.details, 'details', scenario.details),
+            isA<ProviderReportingException>().having(
+              (error) => error.failure,
+              'failure',
+              failure,
+            ),
           ),
         );
-        expect(delays, scenario.delays);
-        expect(transport.requests, hasLength(1 + scenario.responses.length));
+        expect(transport.requests, hasLength(2));
       });
     }
+
+    test('stops and cancels an oversized first billing body', () async {
+      final body = _ControlledBody()..add(Uint8List(1024 * 1024 + 1));
+      final transport = _StreamingTransport(
+        (_) async => _streamResponse(body.stream),
+      );
+      try {
+        final reports = await CursorPlatformClient(
+          http: ProviderReportingHttp(transport: transport),
+        ).fetchReports(adminApiKey: 'synthetic', period: period);
+        expect(reports.dailyUsage, ['{"data":[]}']);
+        expect(reports.billingItemPages, isEmpty);
+        expect(reports.billingStop, CursorBillingStop.workLimit);
+        expect(transport.sends, 1);
+        expect(body.cancelled, isTrue);
+      } finally {
+        await body.close();
+      }
+    });
+
+    test(
+      'counts bytes across pages and retains the validated prefix',
+      () async {
+        var elapsed = Duration.zero;
+        var page = 0;
+        final transport = _StreamingTransport((_) async {
+          final json = _billingPage(nextCursor: 'cursor-${++page}');
+          final body = page <= 16 ? json.padRight(1024 * 1024 - 1) : json;
+          return _streamResponse(Stream.value(utf8.encode(body)));
+        });
+        final reports = await CursorPlatformClient(
+          http: ProviderReportingHttp(transport: transport),
+          monotonicElapsed: () => elapsed,
+          delay: (wait) async {
+            elapsed += wait;
+          },
+        ).fetchReports(adminApiKey: 'synthetic', period: period);
+        expect(reports.billingStop, CursorBillingStop.workLimit);
+        expect(reports.dailyUsage, ['{"data":[]}']);
+        expect(reports.billingItemPages, hasLength(16));
+        expect(transport.sends, 17);
+      },
+    );
+
+    testWidgets('billing deadline keeps daily history and the page prefix', (
+      tester,
+    ) async {
+      final clock = tester.binding.clock;
+      final started = clock.now();
+      final daily = Completer<ProviderHttpResponse>();
+      final stalled = _ControlledBody();
+      final prefix = [
+        for (var index = 1; index <= 5; index++)
+          _billingPage(nextCursor: 'cursor-$index'),
+      ];
+      var index = 0;
+      final transport = _StreamingTransport((_) async {
+        if (index == prefix.length) return _streamResponse(stalled.stream);
+        final page = prefix[index++];
+        await Future<void>.delayed(const Duration(seconds: 29));
+        return _streamResponse(Stream.value(utf8.encode(page)));
+      }, daily: daily.future);
+      final result = CursorPlatformClient(
+        http: ProviderReportingHttp(transport: transport),
+        monotonicElapsed: () => clock.now().difference(started),
+      ).fetchReports(adminApiKey: 'synthetic', period: period);
+      try {
+        // The daily response does not spend any of billing's 150 seconds.
+        await tester.pump(const Duration(seconds: 20));
+        expect(transport.opens, 0);
+        daily.complete(_response('{"data":[]}'));
+        await tester.pump();
+        for (var page = 0; page < prefix.length; page++) {
+          await tester.pump(const Duration(seconds: 29));
+        }
+        expect(transport.sends, 6);
+        expect(stalled.listened, isTrue);
+        expect(stalled.cancelled, isFalse);
+        await tester.pump(const Duration(seconds: 5));
+        expect(stalled.cancelled, isTrue);
+        final reports = await result;
+        expect(reports.dailyUsage, ['{"data":[]}']);
+        expect(reports.billingItemPages, prefix);
+        expect(reports.billingStop, CursorBillingStop.workLimit);
+      } finally {
+        if (!daily.isCompleted) daily.complete(_response('{"data":[]}'));
+        await stalled.close();
+      }
+    });
+
     test('maps a server error to unavailable', () async {
       final transport = _FakeTransport({
         '/teams/daily-usage-data': [
@@ -920,6 +1183,89 @@ void main() {
       );
     });
   });
+}
+
+ProviderStreamResponse _streamResponse(
+  Stream<List<int>> body, {
+  int status = HttpStatus.ok,
+}) => (statusCode: status, headers: const {}, body: body);
+
+final class _ControlledBody {
+  bool listened = false;
+  bool cancelled = false;
+  late final _controller = StreamController<List<int>>(
+    onListen: () {
+      listened = true;
+    },
+    onCancel: () {
+      cancelled = true;
+    },
+  );
+
+  Stream<List<int>> get stream => _controller.stream;
+
+  void add(List<int> bytes) => _controller.add(bytes);
+
+  Future<void> close() async {
+    if (!listened) stream.listen(null);
+    await _controller.close();
+  }
+}
+
+final class _StreamingTransport implements ProviderStreamingHttpTransport {
+  _StreamingTransport(this.reply, {this.beforeOpen, this.daily});
+
+  final Future<ProviderStreamResponse> Function(Uri) reply;
+  final Future<void> Function()? beforeOpen;
+  final Future<ProviderHttpResponse>? daily;
+  int opens = 0;
+  int sends = 0;
+  int aborts = 0;
+
+  @override
+  Future<ProviderStreamRequest> openGet(Uri uri) async {
+    opens++;
+    await beforeOpen?.call();
+    return (
+      send: (_) {
+        sends++;
+        return reply(uri);
+      },
+      abort: () {
+        aborts++;
+      },
+    );
+  }
+
+  @override
+  Future<ProviderHttpResponse> post(
+    Uri uri, {
+    required Map<String, String> headers,
+    String? body,
+  }) async => daily == null ? _response('{"data":[]}') : await daily!;
+
+  @override
+  Future<ProviderHttpResponse> get(
+    Uri uri, {
+    required Map<String, String> headers,
+  }) async => throw StateError('Expected a streaming GET.');
+}
+
+final class _HeldAdmission extends Fake implements DataModeAuthority {
+  final grant = Completer<String>();
+  final exits = <String>[];
+  int entries = 0;
+
+  @override
+  Future<String?> enter(int generation, {bool settlement = false}) {
+    entries++;
+    return grant.future;
+  }
+
+  @override
+  Future<void> exit(String lease, {bool unresolved = false}) async {
+    exits.add(lease);
+  }
 }
 
 String _billingPage({
@@ -978,14 +1324,17 @@ String _page({bool hasMore = false, String? nextPage}) {
   });
 }
 
-final class _FakeTransport implements ProviderHttpTransport {
-  _FakeTransport(Map<String, List<ProviderHttpResponse>> responses)
-    : _responses = {
-        for (final entry in responses.entries)
-          entry.key: List<ProviderHttpResponse>.from(entry.value),
-      };
+final class _FakeTransport with BufferedReportingTestTransport {
+  _FakeTransport(
+    Map<String, List<ProviderHttpResponse>> responses, {
+    this.onGet,
+  }) : _responses = {
+         for (final entry in responses.entries)
+           entry.key: List<ProviderHttpResponse>.from(entry.value),
+       };
 
   final Map<String, List<ProviderHttpResponse>> _responses;
+  final void Function()? onGet;
   final requests = <_Request>[];
   final requestBodies = <String?>[];
 
@@ -996,6 +1345,7 @@ final class _FakeTransport implements ProviderHttpTransport {
   }) async {
     requests.add(_Request('GET', uri, Map.unmodifiable(headers)));
     requestBodies.add(null);
+    onGet?.call();
     return _take(uri);
   }
 

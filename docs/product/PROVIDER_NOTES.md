@@ -848,10 +848,9 @@ practical retry interval, not a measured minimum or publication guarantee. Provi
 hourly aggregation applies to request history and is not an exact publication deadline. The
 billing ledger's publication delay is undocumented and unverified. These observations do not
 measure the freshness of the separate Cursor plan percentages. The phone's
-`CursorPlatformClient.fetchReports` in `apps/phone_flutter/lib/sync/provider_reporting_clients.dart`
-owns retrieval; `_isMissingCursorReportingScope` in
-`apps/phone_flutter/lib/sync/provider_reporting.dart` identifies the explicit missing-scope
-response for error mapping; `cursor_platform_snapshot_from_report_json` in
+`CursorPlatformClient` in `apps/phone_flutter/lib/sync/provider_reporting_clients.dart`
+owns retrieval and recognizes the Team missing-scope response.
+`cursor_platform_snapshot_from_report_json` in
 `core/ward-pulse-providers/src/cursor/platform.rs` owns normalization.
 
 Scope:
@@ -861,9 +860,13 @@ Scope:
   `GET /v2/teams/billing-items` with the same key. A key lacking reporting scope is therefore
   classified by the known daily-usage missing-scope message before any billing request. The
   billing-items missing-scope body is unverified: an invalid key returned the same
-  `401` body shape from both endpoints, but no scope-limited key was available, so the
-  matcher has no billing-specific branch. Billing `401`, `403` and `429` responses use the
-  shared HTTP mapping, including its short `Retry-After` retry.
+  `401` body shape from both endpoints, and no scope-limited key was available. A billing
+  `401` requires a nonblank error message in the bounded response to classify the failure.
+  An unreadable `401` makes reporting unavailable and leaves the saved key in place.
+  Billing `403` denies access and `429` stops billing as soon as the response
+  headers arrive, regardless of the body. The daily request keeps three 30-second transport
+  phase limits and up to two short retries. Billing makes one attempt per page. The automatic
+  cadence and manual refresh floor do not carry `Retry-After` across fetches.
 - Money is the authorized team's billed ledger, not an inferred personal account: the exact
   sum of `pricing.contracted` over `chargeCategory: "usage"` items, in USD. Usage the ledger
   bills at USD 0 contributes zero. Cursor documents `contracted` as `0.0000000000` for
@@ -879,14 +882,26 @@ Scope:
   milliseconds sends no billing request. Each period independently requires a positive
   duration; an empty shorter period stays Unknown even when a wider range is valid. The
   independent 14-day daily history window is unchanged.
-- Requests use `pageSize=500` and change only `cursor` after the first page; retrieval stops
-  at 100 pages. Dart and Rust require each page to have a `data` array of at most 500 item
-  objects and a `pagination` object with a boolean `hasMore`. A continuation needs a
-  nonempty, previously unseen `nextCursor`; a terminal page has no `nextCursor` key. Dart
-  maps violations and a continuation at page 100 to an invalid response; Rust also rejects
-  pages after the terminal page, more than 100 pages, reversed bounds and inconsistent
-  period starts. Equal bounds accept only an empty page list and leave every period Unknown;
-  a positive duration needs pages ending in a terminal page.
+- Each billing request replays the UTC query with `pageSize=500` and adds the last
+  `nextCursor`. Starts are spaced by at least 1.1 seconds on a monotonic clock. A traversal
+  can start up to 55 requests per rolling minute under the shared team limit of 60. At one
+  second per response, 100 pages take about 109.9 seconds. Billing has 150 seconds from daily
+  success under the connection fetch lease. Foreground refresh also awaits the queue, the
+  daily request and snapshot acceptance. Headless also needs settings and publication time
+  within its ten-minute WorkManager window.
+- The streaming GET bounds decompressed billing bytes to 1 MiB per body and 16 MiB per
+  traversal, with one body in progress. Retained strings, JSON escaping, FFI UTF-8 and Rust
+  decoding add memory overhead. Expiry cancels the request or stream and prevents a late
+  open or admission from sending credentials. A shorter transport phase timeout is
+  unavailable. At the same cutoff, the absolute billing deadline takes precedence.
+- Each page must have a `data` array of at most 500 objects and a `pagination` object with a
+  boolean `hasMore`. A continuation needs a nonempty, previously unseen `nextCursor` and a
+  terminal page must omit it. The private envelope can carry a `workLimit` stop at a valid
+  page-100 continuation, a byte cutoff or the billing deadline, or a `rateLimited` stop on
+  HTTP 429. For a positive interval a stop can carry no pages or a validated continuing
+  prefix. A stop with a terminal page is invalid. Without a stop Rust requires terminal
+  coverage for positive bounds. Equal bounds require an unmarked empty list and leave all
+  periods Unknown. Rust still rejects extra or malformed pages and inconsistent bounds.
 - Raw page strings travel to Rust unchanged. Every item, including balance items, needs an
   `eventTime` of the form `YYYY-MM-DDTHH:MM:SS.mmmZ` with a valid Gregorian date and clock
   inside `[startTime, endTime)`; an unparsable or outside time is an invalid report. A
@@ -894,10 +909,16 @@ Scope:
   or `contracted` leaves all three periods Unknown while the remaining items are still
   validated. `contracted` must be a string matching `-?[0-9]+(\.[0-9]+)?`; exponents, signs
   other than a leading minus, whitespace and JSON numbers are malformed. Rust converts it to
-  exact decimal cents, checked-adds signed amounts per period and rounds each total once,
-  half away from zero, into checked integer USD cents; overflow is an error. A complete
-  terminal-empty report is known zero for elapsed periods. It never falls back to
-  billing-cycle money.
+  exact decimal cents. For reports without a stop, Rust checks each period's signed sum
+  for overflow and rounds it once into checked integer USD cents, half away from zero.
+  A complete terminal-empty report is known zero for elapsed periods. It never falls
+  back to billing-cycle money.
+- A stopped report keeps fresh request history and its capture time, updates the versioned
+  billed-basis cache and leaves the verified connection Connected. All three spend amounts
+  and percentages are Unknown and cannot trigger budget alerts. The expense status shows
+  Warning for the local limit or Rate limited for provider throttling. If a later fetch
+  fails, Stale and the current failure take precedence. The retained expense reason is
+  marked as coming from the previous report.
 - Ceilings are local advisory limits. Existing Cursor Month ceilings retain their exact
   stored value, now compared with billed UTC calendar Month instead of the old
   cycle/included comparison basis. A missing limit differs from a present unusable zero;
@@ -908,7 +929,7 @@ Scope:
   without clearing, restamping or retiring credentials, so a failed refresh cannot show
   event-derived spend. Their stored timestamps still order writes; the next successful
   refresh replaces them under the same credential version. New-basis stale fallback retains
-  original timestamps; public JSON and other caches stay unchanged.
+  original timestamps.
 - Daily request counts are raw usage events, not billed request units. Count only the complete
   funding family `subscriptionIncludedReqs + usageBasedReqs + apiKeyReqs`; the overlapping
   `composerRequests`, `chatRequests` and `agentRequests` breakdown is ignored. Explicit
@@ -917,8 +938,7 @@ Scope:
 - Official team rate limit is 60 requests per minute. Cursor documents hourly aggregation
   for request history and recommends polling at most hourly; choose an hourly refresh
   interval and avoid repeated manual refreshes. The billing ledger's publication delay is
-  unverified. This correction changes no scheduler or retry policy and promises no
-  publication deadline. Providers shows the hourly freshness note on this Admin API row only.
+  unverified. Providers shows the hourly freshness note on this Admin API row only.
 - Never log the key, authorization header, or raw response bodies.
 
 Official references:
@@ -945,6 +965,8 @@ pagination and Today, Week and Month matching the ledger totals at the captured 
 with selections, ceilings and restoration retained. Source, sanitized fixtures, Mock output
 and stale-cache recovery are not live-provider proof. The checks below are historical evidence
 for the earlier reporting implementation, not acceptance of the billed-ledger correction.
+Live acceptance of partial billing on a large team ledger remains **Pending** separately
+from the synthetic Android coverage.
 
 Verified 2026-10-20: the normalization corrections passed host checks and a preserving phone
 update; the selected plan allowances were checked on the phone widget, Wear Glance and watch

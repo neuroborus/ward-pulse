@@ -182,6 +182,13 @@ elapsed period. Unavailable or incomplete data is not zero. At a UTC period's fi
 millisecond there may be no elapsed reporting interval yet. **Updated** is the report's
 capture time; a retained stale result keeps its original successful update time.
 
+Request history can update while spend is unavailable. Tap the expense status for the
+reason. **Warning** means WardPulse reached its billing retrieval limit. Check your team
+billing ledger for spend. **Rate limited** means Cursor asked WardPulse to slow billing
+requests. Wait before refreshing. **As of** shows when WardPulse captured the request
+report. A later refresh failure shows **Stale** and the current failure, and any retained
+billing reason is marked as coming from the previous report.
+
 Recent request history from **Cursor Team Admin API may take several hours or longer to
 appear**. If the row shows **Connected** but recent activity is missing, wait a few hours,
 then refresh again. Repeated **Refresh** taps cannot make Cursor publish reports sooner.

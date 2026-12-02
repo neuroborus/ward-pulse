@@ -183,6 +183,7 @@ DashboardRepository buildLiveProviderStack({
         'monthStartMs': period.monthStartMs,
         'dailyUsagePages': reports.dailyUsage,
         'billingItemPages': reports.billingItemPages,
+        if (reports.billingStop case final stop?) 'billingStop': stop.name,
       });
     },
   );

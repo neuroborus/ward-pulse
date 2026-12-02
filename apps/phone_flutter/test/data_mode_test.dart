@@ -481,6 +481,47 @@ void main() {
       expect(authority.openLeases, 0);
     });
 
+    test('bounded GET keeps redirect and retired mode fences', () async {
+      final authority = MemoryDataModeAuthority();
+      final operation = await authority.begin();
+      final redirect = _Response(
+        HttpStatus.found,
+        next: () async => _Response(HttpStatus.ok),
+      );
+      final client = _Client((_) async => redirect);
+      final http = ProviderReportingHttp(
+        transport: IoProviderHttpTransport(client: client),
+      );
+      Future<BoundedReportingResult> read() => http.getBounded(
+        report,
+        headers: const {'Authorization': 'synthetic'},
+        label: 'Synthetic billing',
+        maxBytes: 64,
+        elapsed: () => Duration.zero,
+        deadline: const Duration(seconds: 10),
+        onDispatch: (_) {},
+      );
+      await expectLater(
+        operation.run(read),
+        throwsA(
+          isA<ProviderReportingException>().having(
+            (error) => error.failure,
+            'failure',
+            ProviderReportingFailure.unavailable,
+          ),
+        ),
+      );
+      expect(client.requests.single.followRedirects, isFalse);
+      expect(redirect.redirectCalls, 0);
+
+      await authority.switchTo(DataMode.demo);
+      await expectLater(operation.run(read), throwsA(isA<DataModeRetired>()));
+      final retired = client.requests.last;
+      expect(retired.events, ['abort']);
+      expect(retired.headers.fields, isEmpty);
+      expect(authority.openLeases, 0);
+    });
+
     test('account actions keep automatic redirects', () async {
       final client = _Client((_) async => _Response(HttpStatus.ok, body: '{}'));
       await IoClaudeHttpTransport(
@@ -1602,9 +1643,13 @@ final class _Request extends Fake implements HttpClientRequest {
   Completer<HttpClientResponse>? _done;
 
   @override
+  Future<HttpClientResponse> get done =>
+      (_done ??= Completer<HttpClientResponse>()).future;
+
+  @override
   Future<HttpClientResponse> close() {
     events.add('close');
-    final done = _done = Completer<HttpClientResponse>();
+    final done = _done ??= Completer<HttpClientResponse>();
     _client
         .respond(this)
         .then(

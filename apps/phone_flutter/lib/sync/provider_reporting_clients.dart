@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math';
 
 import '../dashboard/dashboard_models.dart';
 import '../providers/cursor_session_token.dart';
@@ -153,24 +154,45 @@ final class CursorPlanClient {
   }
 }
 
+enum CursorBillingStop { workLimit, rateLimited }
+
+typedef CursorPlatformReports =
+    ({
+      List<String> dailyUsage,
+      List<String> billingItemPages,
+      CursorBillingStop? billingStop,
+    });
+
 final class CursorPlatformClient {
-  CursorPlatformClient({ProviderReportingHttp? http, Uri? baseUri})
-    : _http = http ?? ProviderReportingHttp(),
-      _baseUri = baseUri ?? Uri.parse('https://api.cursor.com');
+  CursorPlatformClient({
+    ProviderReportingHttp? http,
+    Uri? baseUri,
+    Duration Function()? monotonicElapsed,
+    Future<void> Function(Duration)? delay,
+  }) : _http = http ?? ProviderReportingHttp(),
+       _baseUri = baseUri ?? Uri.parse('https://api.cursor.com'),
+       _monotonicElapsed = monotonicElapsed,
+       _delay = delay ?? Future<void>.delayed;
 
   /// Daily usage window kept in step with the dashboard usage history.
   static const _usageWindow = Duration(days: 14);
 
   static const _billingPageSize = 500;
 
-  /// Stops runaway paging when a team reports an implausible page count.
   static const _maxBillingPages = 100;
+  static const _billingDeadline = Duration(seconds: 150);
+  static const _pageSpacing = Duration(milliseconds: 1100);
+  static const _maxPageBytes = 1024 * 1024;
+  static const _maxBillingBytes = 16 * _maxPageBytes;
+  static const _missingReportingScope =
+      'Team API key missing required scope: read:*';
 
   final ProviderReportingHttp _http;
   final Uri _baseUri;
+  final Duration Function()? _monotonicElapsed;
+  final Future<void> Function(Duration) _delay;
 
-  Future<({List<String> dailyUsage, List<String> billingItemPages})>
-  fetchReports({
+  Future<CursorPlatformReports> fetchReports({
     required String adminApiKey,
     required ReportPeriodBounds period,
   }) async {
@@ -185,20 +207,36 @@ final class CursorPlatformClient {
       headers: {'Authorization': auth, 'Content-Type': 'application/json'},
       body: jsonEncode({'startDate': start, 'endDate': end}),
       label: 'Cursor daily usage',
+      classifyUnauthorized: _classifyDailyUnauthorized,
     );
-    final billing =
-        period.requestStartMs < end
-            ? await _fetchBillingItemPages(auth: auth, period: period)
-            : const <String>[];
-    return (dailyUsage: [daily.body], billingItemPages: billing);
+    if (period.requestStartMs >= end) {
+      return (
+        dailyUsage: [daily.body],
+        billingItemPages: const [],
+        billingStop: null,
+      );
+    }
+
+    final (pages, stop) = await _fetchBillingItemPages(
+      auth: auth,
+      period: period,
+    );
+    return (
+      dailyUsage: [daily.body],
+      billingItemPages: pages,
+      billingStop: stop,
+    );
   }
 
   /// The range starts at the earlier of Monday UTC and the month start, so it
   /// never exceeds Cursor's 31-day billing-items limit.
-  Future<List<String>> _fetchBillingItemPages({
+  Future<(List<String>, CursorBillingStop?)> _fetchBillingItemPages({
     required String auth,
     required ReportPeriodBounds period,
   }) async {
+    final stopwatch = Stopwatch()..start();
+    final elapsed = _monotonicElapsed ?? () => stopwatch.elapsed;
+    final deadline = elapsed() + _billingDeadline;
     String utc(int milliseconds) =>
         DateTime.fromMillisecondsSinceEpoch(
           milliseconds,
@@ -212,20 +250,50 @@ final class CursorPlatformClient {
     final pages = <String>[];
     final cursors = <String>{};
     String? cursor;
+    var remainingBytes = _maxBillingBytes;
+    Duration? dispatchedAt;
 
-    for (var page = 1; page <= _maxBillingPages; page++) {
-      final response = await _http.get(
-        _baseUri.replace(
-          path: '/v2/teams/billing-items',
-          queryParameters: {
-            ...parameters,
-            if (cursor != null) 'cursor': cursor,
-          },
-        ),
-        headers: {'Authorization': auth},
-        label: 'Cursor billing items',
-      );
-      final body = decodeReportObject(response.body);
+    (List<String>, CursorBillingStop?) result(CursorBillingStop? stop) => (
+      List.unmodifiable(pages),
+      stop,
+    );
+
+    while (remainingBytes > 0) {
+      if (dispatchedAt case final previous?) {
+        final nextStart = previous + _pageSpacing;
+        if (nextStart >= deadline) break;
+        var wait = nextStart - elapsed();
+        while (wait > Duration.zero) {
+          await _delay(wait);
+          wait = nextStart - elapsed();
+        }
+      }
+
+      final BoundedReportingResult read;
+      try {
+        read = await _http.getBounded(
+          _baseUri.replace(
+            path: '/v2/teams/billing-items',
+            queryParameters: {
+              ...parameters,
+              if (cursor != null) 'cursor': cursor,
+            },
+          ),
+          headers: {'Authorization': auth},
+          label: 'Cursor billing items',
+          maxBytes: min(_maxPageBytes, remainingBytes),
+          elapsed: elapsed,
+          deadline: deadline,
+          onDispatch: (startedAt) => dispatchedAt = startedAt,
+          classifyUnauthorized: _classifyBillingUnauthorized,
+        );
+      } on ProviderReportingException catch (error) {
+        if (error.failure != ProviderReportingFailure.rateLimited) rethrow;
+        return result(CursorBillingStop.rateLimited);
+      }
+      if (read is! BoundedReportingResponse) break;
+      remainingBytes -= read.bytes;
+      final body = decodeReportObject(read.response.body);
       final items = body['data'];
       final pagination = body['pagination'];
       if (items is! List ||
@@ -234,12 +302,12 @@ final class CursorPlatformClient {
           pagination is! Map) {
         throw _invalidBillingPagination;
       }
-      // Original page text travels to Rust, which owns item validation.
-      pages.add(response.body);
       final hasMore = pagination['hasMore'];
       final next = pagination['nextCursor'];
+      // Original page text travels to Rust, which owns item validation.
+      pages.add(read.response.body);
       if (hasMore == false && !pagination.containsKey('nextCursor')) {
-        return List.unmodifiable(pages);
+        return result(null);
       }
       if (hasMore != true ||
           next is! String ||
@@ -248,8 +316,37 @@ final class CursorPlatformClient {
         throw _invalidBillingPagination;
       }
       cursor = next;
+      if (pages.length == _maxBillingPages) {
+        return result(CursorBillingStop.workLimit);
+      }
     }
-    throw _invalidBillingPagination;
+    return result(CursorBillingStop.workLimit);
+  }
+
+  static ProviderReportingFailure _classifyDailyUnauthorized(String body) =>
+      _reportingErrorMessage(body) == _missingReportingScope
+          ? ProviderReportingFailure.permissionDenied
+          : ProviderReportingFailure.authentication;
+
+  static ProviderReportingFailure _classifyBillingUnauthorized(String body) {
+    final message = _reportingErrorMessage(body);
+    if (message == null || message.trim().isEmpty) {
+      return ProviderReportingFailure.unavailable;
+    }
+    return message == _missingReportingScope
+        ? ProviderReportingFailure.permissionDenied
+        : ProviderReportingFailure.authentication;
+  }
+
+  static String? _reportingErrorMessage(String body) {
+    try {
+      return switch (jsonDecode(body)) {
+        {'message': final String message} => message,
+        _ => null,
+      };
+    } on FormatException {
+      return null;
+    }
   }
 
   static const _invalidBillingPagination = ProviderReportingException(

@@ -1744,6 +1744,54 @@ void main() {
             expect(find.text('Spend'), findsNothing);
             expect(find.byType(StatusPill), findsOneWidget);
             expect(tester.takeException(), isNull);
+
+            const work = 'Check the team billing ledger for spend.';
+            const rate = 'Wait before refreshing.';
+            final block = find.byKey(
+              const ValueKey('source-expenses.reporting-source'),
+            );
+            Finder tooltip(String message) =>
+                find.descendant(of: block, matching: find.byTooltip(message));
+            reporting['lastSuccessfulSyncAt'] = asOf.toIso8601String();
+            reporting['status'] = 'warning';
+            reporting['lastError'] = {
+              'code': 'reportingWorkLimit',
+              'message': work,
+            };
+            await show(tester, snapshotOf([reporting]));
+            expect(tooltip('Warning · $work'), findsOneWidget);
+            reporting['status'] = 'rateLimited';
+            reporting['lastError'] = {
+              'code': 'reportingRateLimited',
+              'message': rate,
+            };
+            final current = snapshotOf([reporting]);
+            await show(tester, current);
+            expect(tooltip('Rate limited · $rate'), findsOneWidget);
+
+            await show(
+              tester,
+              current
+                  .withStaleStatus(
+                    syncIssue: DashboardSyncIssue.providerUnavailable,
+                  )
+                  .withReportingOutcomes([
+                    const ConnectionReportingOutcome(
+                      connection: ProviderConnections.cursorPlatform,
+                      category: ReportingOutcomeCategory.transientFailure,
+                      source: ReportingOutcomeSource.live,
+                      freshness: ReportingOutcomeFreshness.current,
+                    ),
+                  ]),
+            );
+            expect(tooltip('Stale · Previous report · $rate'), findsOneWidget);
+            expect(tooltip('Rate limited · $rate'), findsNothing);
+            expect(
+              find.text(
+                'Cursor · Team Admin API: Could not check. Check your connection and try again.',
+              ),
+              findsOneWidget,
+            );
           }
         }
       },

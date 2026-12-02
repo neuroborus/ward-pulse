@@ -47,6 +47,7 @@ import 'package:ward_pulse_phone/sync/recovery_wake.dart';
 
 import 'budget_declarations_test_support.dart';
 import 'connection_cache_test_support.dart';
+import 'cursor_billing_test_support.dart';
 
 void main() {
   setUp(injectBudgetDeclarations);
@@ -4033,6 +4034,99 @@ void main() {
     },
   );
 
+  test('Cursor delivers daily history at the billing page limit', () async {
+    const connection = ProviderConnections.cursorPlatform;
+    final id = connection.storageKey;
+    final store = SecureProviderCredentialStore(
+      storage: secure,
+      platform: bridge.platform('foreground'),
+    );
+    await store.writeSecret(connection, 'synthetic-team-key');
+    final version = (await store.readVersion(connection))!;
+    final billedCache = cache('foreground', id);
+    final seedTransport = SyntheticCursorBillingTransport(
+      firstAt,
+      complete: true,
+      includedRequests: 1,
+    );
+    final partialTransport = SyntheticCursorBillingTransport(nextAt);
+
+    DashboardRepository live(SyntheticCursorBillingTransport transport) =>
+        buildLiveProviderStack(
+          credentialStore: store,
+          claudeAccountService: null,
+          openAiAndCodex: const NoProvidersDashboardRepository(),
+          caches: {id: billedCache},
+          clock: () => transport.capturedAt,
+          cursorReportingClient: transport.client(),
+          logger: const _SilentLogger(),
+        );
+
+    final rules = AlertThresholdPreferences(
+      connections: {
+        id: const ConnectionAlertThresholds(
+          today: AlertPercentThreshold(at: 80),
+          week: AlertPercentThreshold(at: 80),
+          month: AlertPercentThreshold(at: 80),
+          budget: ConnectionBudget(today: 2500, week: 2500, month: 2500),
+        ),
+      },
+    );
+    final seed = await live(seedTransport).load();
+    expect(seed.accounts.single.today.spent?.minorUnits, 9900);
+    expect(seed.accounts.single.buckets.single.requests, 4);
+    final evaluatedSeed = applyUserAlertSettings(seed, rules);
+    expect(evaluatedSeed.alerts, hasLength(3));
+    expect((await billedCache.capture()).snapshot?.generatedAt, firstAt);
+
+    final result = await live(partialTransport).load();
+    // The control takes the stale fallback and fails this assertion.
+    expect(result.accounts.single.lastSuccessfulSyncAt, nextAt);
+    expect(result.generatedAt, nextAt);
+    expect(result.syncIssue, isNull);
+    expect(partialTransport.dailyRequests, 1);
+    expect(partialTransport.billingRequests, 100);
+    final outcome = result.reportingOutcomes.single;
+    expect(outcome.connection, connection);
+    expect(outcome.category, ReportingOutcomeCategory.success);
+    expect(outcome.source, ReportingOutcomeSource.live);
+    expect(outcome.freshness, ReportingOutcomeFreshness.current);
+    expect(outcome.credentialVersion?.values, version.values);
+
+    final evaluated = applyUserAlertSettings(result, rules);
+    final account = evaluated.accounts.single;
+    expect(account.buckets.single.requests, 11);
+    expect(account.status, ProviderStatus.warning);
+    expect(account.lastError?.code, 'reportingWorkLimit');
+    for (final budget in [account.today, account.week, account.month]) {
+      expect(budget.status, ProviderStatus.unknown);
+      expect(budget.spent, isNull);
+      expect(budget.usedPercent, isNull);
+    }
+    expect(
+      evaluated.alertConditions.map((condition) => condition.state),
+      List.filled(3, AlertConditionState.unknown),
+    );
+    expect(evaluated.alerts, isEmpty);
+
+    final stored = await cache('cold', id).capture();
+    expect(stored.snapshot?.generatedAt, nextAt);
+    expect(
+      stored.snapshot?.accounts.single.toJson(),
+      result.accounts.single.toJson(),
+    );
+    final row =
+        await bridge.invoke('test', 'readSnapshot', {
+              'connection': id,
+              'expected': version.values,
+            })
+            as String;
+    expect(
+      (jsonDecode(row) as Map)['monetaryBasis'],
+      'cursor-billed-calendar-v2',
+    );
+  });
+
   test(
     'Cursor new-basis cold fallback keeps success times and refuses older writes',
     () async {
@@ -6234,7 +6328,7 @@ final class _ObservedDashboardRepository extends DashboardRepository {
       delegate.isSnapshotCurrent(snapshot);
 }
 
-final class _EmptyReportingTransport implements ProviderHttpTransport {
+final class _EmptyReportingTransport with BufferedReportingTestTransport {
   _EmptyReportingTransport({this.denyCursor = false});
   final bool denyCursor;
   static const billingPage = '{"data":[],"pagination":{"hasMore":false}}';

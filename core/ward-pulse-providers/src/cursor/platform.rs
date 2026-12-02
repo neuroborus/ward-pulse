@@ -11,8 +11,8 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 use ward_pulse_core::budget::calculate_budget_state;
 use ward_pulse_core::model::{
-    BudgetPeriod, Money, ProviderConnectionId, ProviderSnapshot, ProviderSource, ProviderStatus,
-    UsageBucket,
+    BudgetPeriod, Money, ProviderConnectionId, ProviderErrorSummary, ProviderSnapshot,
+    ProviderSource, ProviderStatus, UsageBucket,
 };
 use ward_pulse_core::time::DateTimeUtc;
 
@@ -104,6 +104,30 @@ pub fn cursor_platform_snapshot_from_report_json(
     }
 
     let spend = calendar_spend(&report)?;
+    let (status, last_error) = match report.billing_stop {
+        Some(stop) => {
+            let (status, code, message) = match stop {
+                BillingStop::WorkLimit => (
+                    ProviderStatus::Warning,
+                    "reportingWorkLimit",
+                    "Billing retrieval limit reached. Check the team billing ledger for spend.",
+                ),
+                BillingStop::RateLimited => (
+                    ProviderStatus::RateLimited,
+                    "reportingRateLimited",
+                    "Billing requests were throttled. Wait before refreshing.",
+                ),
+            };
+            (
+                status,
+                Some(ProviderErrorSummary {
+                    code: code.into(),
+                    message: message.into(),
+                }),
+            )
+        }
+        None => (ProviderStatus::Ok, None),
+    };
 
     let buckets = requests_by_day
         .into_iter()
@@ -131,7 +155,7 @@ pub fn cursor_platform_snapshot_from_report_json(
             account_id: report.account_id,
             source: ProviderSource::connection(ProviderConnectionId::CURSOR_PLATFORM),
             history_owner: None,
-            status: ProviderStatus::Ok,
+            status,
             today: calculate_budget_state(BudgetPeriod::Today, spend[0].clone(), None, None),
             week: calculate_budget_state(BudgetPeriod::Week, spend[1].clone(), None, None),
             month: calculate_budget_state(BudgetPeriod::Month, spend[2].clone(), None, None),
@@ -140,7 +164,7 @@ pub fn cursor_platform_snapshot_from_report_json(
             buckets,
             model_breakdown: Vec::new(),
             last_successful_sync_at: Some(report.generated_at),
-            last_error: None,
+            last_error,
             budget_coverage_end_exclusive: None,
         },
     })
@@ -155,6 +179,7 @@ const MAX_BILLING_PAGES: usize = 100;
 /// Sums billed `usage` items; credits, adjustments and usage types never contribute.
 fn calendar_spend(report: &RawReport) -> Result<[Option<Money>; 3], CursorPlatformReportError> {
     use CursorPlatformReportError::{InvalidReport, Json};
+    let stopped = report.billing_stop.is_some();
     let starts = [
         report.today_start_ms,
         report.week_start_ms,
@@ -168,13 +193,13 @@ fn calendar_spend(report: &RawReport) -> Result<[Option<Money>; 3], CursorPlatfo
         return Err(InvalidReport);
     }
     if report.request_start_ms == report.end_exclusive_ms {
-        return if report.billing_item_pages.is_empty() {
+        return if report.billing_item_pages.is_empty() && !stopped {
             Ok([None, None, None])
         } else {
             Err(InvalidReport)
         };
     }
-    if report.billing_item_pages.is_empty() || report.billing_item_pages.len() > MAX_BILLING_PAGES {
+    if report.billing_item_pages.len() > MAX_BILLING_PAGES {
         return Err(InvalidReport);
     }
     let mut cursors = Vec::<String>::new();
@@ -230,6 +255,9 @@ fn calendar_spend(report: &RawReport) -> Result<[Option<Money>; 3], CursorPlatfo
                 complete = false;
                 continue;
             };
+            if stopped {
+                continue;
+            }
             for (start, sum) in starts.iter().zip(&mut totals) {
                 if timestamp >= *start {
                     sum.add(amount)?;
@@ -237,8 +265,10 @@ fn calendar_spend(report: &RawReport) -> Result<[Option<Money>; 3], CursorPlatfo
             }
         }
     }
-    if !terminal {
-        return Err(InvalidReport);
+    match (stopped, terminal) {
+        (true, false) => return Ok([None, None, None]),
+        (false, true) => {}
+        _ => return Err(InvalidReport),
     }
     let mut spent = [None, None, None];
     for ((start, total), money) in starts.iter().zip(totals).zip(&mut spent) {
@@ -449,11 +479,19 @@ struct RawReport {
     generated_at: DateTimeUtc,
     daily_usage_pages: Vec<String>,
     billing_item_pages: Vec<String>,
+    billing_stop: Option<BillingStop>,
     request_start_ms: i64,
     end_exclusive_ms: i64,
     today_start_ms: i64,
     week_start_ms: i64,
     month_start_ms: i64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum BillingStop {
+    WorkLimit,
+    RateLimited,
 }
 
 #[derive(Debug, Deserialize)]
@@ -788,6 +826,57 @@ mod tests {
     }
 
     #[test]
+    fn explicitly_stopped_billing_preserves_history_and_never_uses_prefix_spend() {
+        // Both amounts fit individually; aligning their scales overflows a sum.
+        let items = vec![
+            usage(NOON, "99.00"),
+            usage(NOON, &format!("0.{}1", "0".repeat(36))),
+        ];
+        assert!(matches!(
+            normalize(&envelope(vec![page(items.clone(), None)])),
+            Err(CursorPlatformReportError::NumericOverflow)
+        ));
+        for (stop, pages, status, code) in [
+            (
+                "rateLimited",
+                vec![],
+                ProviderStatus::RateLimited,
+                "reportingRateLimited",
+            ),
+            (
+                "workLimit",
+                vec![page(items, Some("c"))],
+                ProviderStatus::Warning,
+                "reportingWorkLimit",
+            ),
+        ] {
+            let mut report = envelope(pages);
+            report["billingStop"] = json!(stop);
+            let snapshot = normalize(&report).unwrap();
+            assert_eq!(amounts(&snapshot), [None; 3]);
+            assert_eq!(snapshot.status, status);
+            assert_eq!(snapshot.last_error.unwrap().code, code);
+            assert_eq!(snapshot.buckets.last().unwrap().requests, Some(64));
+        }
+    }
+
+    #[test]
+    fn a_stop_still_requires_a_valid_continuing_prefix() {
+        for pages in [
+            vec![page(vec![], None)],
+            vec![page(
+                vec![usage("2026-07-19T12:00:00.000Z", "1")],
+                Some("c"),
+            )],
+            vec![page(vec![], Some("c")), page(vec![], Some("c"))],
+        ] {
+            let mut report = envelope(pages);
+            report["billingStop"] = json!("workLimit");
+            assert!(invalid(&report));
+        }
+    }
+
+    #[test]
     fn rejects_malformed_pages_cursors_and_sequences() {
         let row = usage(NOON, "0.01");
         let terminal = page(vec![row.clone()], None);
@@ -900,6 +989,9 @@ mod tests {
             skipped[key] = json!(1_780_272_000_000_i64);
         }
         assert_eq!(amounts(&normalize(&skipped).unwrap()), [None; 3]);
+        skipped["billingStop"] = json!("workLimit");
+        assert!(invalid(&skipped));
+        skipped.as_object_mut().unwrap().remove("billingStop");
         skipped["billingItemPages"] = json!([page(vec![], None).to_string()]);
         assert!(invalid(&skipped));
 

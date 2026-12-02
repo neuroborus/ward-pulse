@@ -1038,6 +1038,22 @@ class _SourceExpenseBlock extends StatelessWidget {
   final String title;
   final Set<String>? configuredBudgetPeriods;
 
+  String? get _statusTooltip {
+    final error = account.lastError;
+    if (error == null) return null;
+    final status = account.status;
+    return switch ((status, error.code)) {
+      (ProviderStatus.warning, 'reportingWorkLimit') ||
+      (
+        ProviderStatus.rateLimited,
+        'reportingRateLimited',
+      ) => '${status.label} · ${error.message}',
+      (ProviderStatus.stale, 'reportingWorkLimit' || 'reportingRateLimited') =>
+        '${status.label} · Previous report · ${error.message}',
+      _ => null,
+    };
+  }
+
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
@@ -1115,7 +1131,10 @@ class _SourceExpenseBlock extends StatelessWidget {
                   children: [
                     Expanded(child: Text(title, style: textTheme.titleSmall)),
                     if (account.status != ProviderStatus.ok)
-                      StatusPill(status: account.status),
+                      StatusPill(
+                        status: account.status,
+                        tooltip: _statusTooltip,
+                      ),
                   ],
                 ),
                 const SizedBox(height: 12),
