@@ -20,6 +20,33 @@ For rendered/runtime UI acceptance, also apply
 - Wear OS app is a compact dashboard, not a settings or credential-entry app.
 - WFF watch face is a glanceable status surface and launcher, not a full dashboard.
 
+## No Point Exceptions
+
+Owner instruction, 2026-12-01: keep WardPulse modular and extensible; refuse ad-hoc special
+cases. Reviewers treat any violation below as a finding.
+
+- Never branch on a specific provider, family, connection or row identity (for example
+  `connection == 'anthropic.platform'`) to hide, enable or reshape behaviour in shared code.
+  Derive the behaviour from a generic rule fed by the owning layer's declaration.
+- Declare per-source capabilities with each Rust adapter (`ProviderCapabilities`, reached
+  through `connection_capabilities()` in `core/ward-pulse-providers/src/lib.rs`), expose them
+  across FFI and the Dart bindings, and consume them through one shared phone builder. Do not
+  re-encode them in Dashboard, Providers, widget or watch catalogs.
+- Keep two states apart. *Unsupported by the source* is structural: it comes from the
+  declaration, is not shown and offers no setting. *Unavailable now* is transient: it comes
+  from data and stays visible, disabled, with its reason. Never hide on transient data. Never
+  delete a saved user choice only because it is hidden; a later declaration change must
+  restore it.
+- A new provider or a provider capability change needs only its adapter declaration plus its
+  parser and tests, not edits scattered across UI catalogs.
+- When a fix seems to need a one-off exception, reshape it into the declaration-driven rule or
+  return the design decision to the coordinator or owner.
+- Identity may still select presentation that a locked baseline assigns, such as family color.
+  Identity-specific rules already in a locked baseline stay owner decisions: do not extend
+  them, and propose a declaration-driven replacement instead of copying the pattern.
+- Existing identity branches in code are debt: never copy or extend them. A change that
+  touches one replaces it with the declaration-driven rule or returns it to the coordinator.
+
 ## Phone App
 
 Before implementing or reviewing any phone-shell work, read the complete

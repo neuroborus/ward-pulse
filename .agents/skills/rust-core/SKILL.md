@@ -40,6 +40,10 @@ Use this skill for work under `core/` and Rust-owned contracts.
 ## Data Modeling
 
 - Model missing provider capabilities explicitly with `Option` values or capability descriptors.
+- Own the declaration side of [no point exceptions](../android-surfaces/SKILL.md#no-point-exceptions):
+  each adapter declares its source's `ProviderCapabilities` and `connection_capabilities()`
+  routes to it; expose that declaration across FFI so shells derive support from it rather
+  than from provider or connection identity.
 - Keep status states shared and stable: OK, warning, error, rate limited, auth required, stale, unknown.
 - Represent money as integer minor units plus an explicit currency code; do not use floating point for stored money.
 - Keep core money constructors currency-neutral; provider fixtures and tests may define local USD helpers.
