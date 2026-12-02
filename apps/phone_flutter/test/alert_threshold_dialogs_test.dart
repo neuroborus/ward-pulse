@@ -13,9 +13,14 @@ import 'package:ward_pulse_phone/providers/providers_screen.dart';
 import 'package:ward_pulse_phone/settings/alert_threshold_preferences.dart';
 import 'package:ward_pulse_phone/settings/alert_percent_threshold_editor.dart';
 
+import 'budget_declarations_test_support.dart';
+
 const _original = ConnectionBudget(today: 1250, week: 2000, month: 3000);
+const _allPeriods = ['today', 'week', 'month'];
 
 void main() {
+  setUp(injectBudgetDeclarations);
+
   for (final category in [
     'Plan',
     'Window',
@@ -31,12 +36,17 @@ void main() {
           ['Today', 'Week', 'Month'].contains(category)
               ? ProviderConnections.anthropicPlatform
               : ProviderConnections.codexPlan;
+      final periods =
+          connection.kind == ConnectionKind.platform
+              ? _allPeriods
+              : const <String>[];
       var rules = const ConnectionAlertThresholds(budget: _original);
       for (final remaining in [17, 0, 100]) {
         final outcome = await _openAlerts(
           tester,
           rules: rules,
           connection: connection,
+          budgetPeriods: periods,
           windows: [_window('window', 'Window')],
         );
         await _choose(tester, category, 'Custom % left');
@@ -51,6 +61,7 @@ void main() {
           tester,
           rules: rules,
           connection: connection,
+          budgetPeriods: periods,
           windows: [_window('window', 'Window')],
         );
         final editor = tester.widget<AlertPercentThresholdEditor>(
@@ -166,6 +177,7 @@ void main() {
       final outcome = await _openAlerts(
         tester,
         connection: ProviderConnections.cursorPlatform,
+        budgetPeriods: _allPeriods,
         rules: const ConnectionAlertThresholds(
           today: AlertPercentThreshold(at: 83),
           week: AlertPercentThreshold(at: 0),
@@ -604,6 +616,7 @@ Future<_AlertOutcome> _openAlerts(
   String connectionTitle = 'Connection',
   ConnectionAlertThresholds rules = const ConnectionAlertThresholds(),
   ProviderConnectionId connection = ProviderConnections.codexPlan,
+  List<String> budgetPeriods = const [],
   List<AllowanceState> windows = const [],
 }) async {
   final outcome = _AlertOutcome();
@@ -621,6 +634,7 @@ Future<_AlertOutcome> _openAlerts(
                           connectionTitle: connectionTitle,
                           connection: connection,
                           thresholds: rules,
+                          budgetPeriods: budgetPeriods,
                           planWindows: windows,
                         ),
                   );
@@ -660,6 +674,7 @@ Future<_BudgetOutcome> _openBudget(
                         (_) => ConnectionBudgetDialog(
                           connectionTitle: 'Platform reporting',
                           budget: budget,
+                          budgetPeriods: _allPeriods,
                         ),
                   );
                   outcome.completed = true;

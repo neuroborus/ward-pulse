@@ -179,9 +179,13 @@ final class WatchRingMetric {
     return _planTitle != null ? '$label · $left' : left;
   }
 
-  /// [subtitle] followed by the [coverage] end, when this budget has one.
-  String withCoverage(String subtitle) =>
-      coverage == null ? subtitle : '$subtitle · $coverage';
+  /// [subtitle] followed by the [coverage] end, when this budget has one; a
+  /// sentence-style reason gets the end as its own sentence.
+  String withCoverage(String subtitle) => switch (coverage) {
+    null => subtitle,
+    final end when subtitle.endsWith('.') => '$subtitle $end.',
+    final end => '$subtitle · $end',
+  };
 
   /// Remaining capacity for display — matches Wear/WFF remaining arcs.
   double? get remainingPercent {

@@ -61,21 +61,28 @@ share keys in issues or screenshots.
 
 ### Read Console expenses
 
-Dashboard shows this source's **Today**, **Week** and **Month** spend independently of
-its optional local caps. Today starts at midnight UTC, Week on Monday UTC, and Month on
-the first calendar day UTC. These periods are not your Claude Plan window or billing cycle.
-**As of** is the source's successful report time, displayed in your phone's local timezone;
-retained **Stale** data keeps that earlier time and those earlier amounts.
+Dashboard shows this source's **Week** and **Month** spend independently of its optional
+local caps. Week starts on Monday UTC and Month on the first calendar day UTC. These periods
+are not your Claude Plan window or billing cycle. Console reports costs only for completed
+UTC days, so both periods count through the last completed UTC day and there is no **Today**
+amount, limit or threshold for this source. **Through YYYY-MM-DD UTC** names that last
+completed day when it is known. **As of** is the source's successful report time, displayed
+in your phone's local timezone; retained **Stale** data keeps that earlier time and those
+earlier amounts.
 
 Known Money is displayed to whole cents. **USD 0.00** can be a reported zero or a tiny
 positive amount rounded to zero cents; it is not proof of no charges. **No spend reported**
-means a complete amount was not established. Console costs arrive in daily buckets: missing the current day's cost
-bucket can leave a period unavailable even when older days or request history are present.
+means a complete amount was not established. Console costs arrive in daily buckets for
+completed UTC days: a missing bucket for one of those days can leave a period unavailable
+even when other days or request history are present. On the first UTC day of a week or month,
+that period has no completed day yet and also shows **No spend reported**.
 A successful request or empty usage history does not establish no charges for all time.
 Refreshing WardPulse cannot make the provider publish missing buckets sooner.
 
-**Budget limits** are local advisory caps, not provider spending controls. Setting no cap
-still shows known spend on Dashboard and makes it selectable on Widget. Widget keeps the
+**Budget limits** are local advisory caps, not provider spending controls. This source offers
+**Week** and **Month** limits only; a Today limit or threshold saved by an earlier version stays
+stored but is not shown or used. Setting no cap still shows known spend on Dashboard and
+makes it selectable on Widget. Widget keeps the
 reported amount and currency, with **No cap**, **Cap unavailable** or **Percentage unavailable**
 when applicable; missing spend stays **Unavailable**. Watchface budget rings still require
 known spend, a positive same-currency cap and a usable percentage. Saved unavailable

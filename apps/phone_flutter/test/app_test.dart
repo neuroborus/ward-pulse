@@ -5850,6 +5850,11 @@ void main() {
             of: block,
             matching: find.byKey(ValueKey('source-expense.$period')),
           );
+          // Anthropic declares no Today budget, so it has no row to report.
+          if (account.accountId == 'reporting-b' && period == 'today') {
+            expect(row, findsNothing);
+            continue;
+          }
           expect(
             find.descendant(of: row, matching: find.text('No spend reported')),
             findsOneWidget,

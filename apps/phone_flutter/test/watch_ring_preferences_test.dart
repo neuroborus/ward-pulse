@@ -82,6 +82,11 @@ void main() {
     final week = catalog[1];
     expect(week.isAvailable, isFalse);
     expect(week.unavailableReason, contains('Reported spend'));
+    // A sentence-style reason takes the cutoff as its own sentence.
+    expect(
+      week.catalogSubtitle,
+      'Reported spend is unavailable for this period. Through 2026-07-18 UTC.',
+    );
     expect(week.catalogTitle, 'Anthropic platform · Week');
     expect(catalog.last.isAvailable, isTrue);
     // Completed-day spend names the last UTC day it counts.

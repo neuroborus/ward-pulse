@@ -57,8 +57,12 @@ percentage. The widget keeps exhausted rows as **0% left**. See [Watch](/guide/w
 
 ## Spend, history and model detail
 
-API reporting can show **Today**, **Week** and **Month** spend where available. A missing
-spend report is not proof of zero billing. Each reporting source's compact expense card
+API reporting shows the spend periods each reporting connection reports. OpenAI Platform
+reporting and Cursor Team show **Today**, **Week** and **Month**. Anthropic Organization
+reporting shows **Week** and **Month**, counted through the last completed UTC day, and no
+**Today**; its card adds **Through YYYY-MM-DD UTC**, the last day counted, when it is known.
+A reported period stays listed while its spend is unavailable. A missing spend report is not
+proof of zero billing. Each reporting source's compact expense card
 shows known spend, including zero, with **Local cap** shown separately. A cap with a known
 amount and currency displays both. A saved cap awaiting spend data shows
 **Configured · Awaiting report**; missing spend still says **No spend reported**.
@@ -68,8 +72,9 @@ that source's successful report time in local time; **Stale** retains its previo
 and time, independently of the Dashboard's latest update. Today starts at midnight UTC,
 Week on Monday UTC, and Month on the first calendar day UTC.
 
-Each source has aligned Today/Week/Month rows, or equal-width columns on a wide screen,
-with one source status and **As of** time. Read the source named inside each expense card.
+Each source has aligned rows for its reported periods, or equal-width columns on a wide
+screen, with one source status and **As of** time. Read the source named inside each
+expense card.
 Known Money rounds to whole cents, so a tiny positive amount may display as **USD 0.00**.
 Partial history bars do not establish a complete total: a missing daily cost bucket can leave a period unavailable.
 History and **Model usage** appear when the provider
@@ -92,6 +97,9 @@ These controls live on **Providers**, not Settings.
 Find the connection you want to configure. Its **bell icon** opens **Alert thresholds**;
 reporting connections also have a **piggy-bank icon** for **Budget limits**. A filled
 piggy-bank or ringing bell indicates configured limits or rules, not successful provider sync.
+Both dialogs list only the periods the connection reports. A limit or threshold saved for
+another period stays saved, but it is not shown, used or counted by the icons, and it returns
+if that period is reported again.
 
 **Piggy-bank icon:** Budget limits. **Bell icon:** Alert thresholds.
 
@@ -102,8 +110,9 @@ reporting rows have the same saved **Label**. Check that title before editing.
 
 1. On a supported reporting row, such as **OpenAI → Platform reporting**, tap the
    **piggy-bank icon** to open **Budget limits**.
-2. Enter limits for **Today**, **Week** or **Month** in the connection's reporting currency,
-   for example **25.00**. Amounts must be at least **0.01**, with up to two decimal places.
+2. Enter limits for the listed periods, such as **Today**, **Week** or **Month**, in the
+   connection's reporting currency, for example **25.00**. Amounts must be at least
+   **0.01**, with up to two decimal places.
 3. Leave a period empty for no limit, then tap **Save**.
 
 **Cancel** discards an unsaved budget draft.
@@ -112,7 +121,7 @@ reporting rows have the same saved **Label**. Check that title before editing.
 
 1. Tap the connection's **bell icon** to open **Alert thresholds**.
 2. For a plan connection, set **Plan**, an individual reported **Plan window**, or **Purchased**.
-   Reporting connections use **Today**, **Week** and **Month** where a budget limit is set.
+   Reporting connections use their listed periods where a budget limit is set.
 3. Choose **100**, **50**, **30**, **20**, **10** or **0% left**. To enter another whole
    number from **0 to 100**, choose **Custom % left** and fill in **% left**.
 4. Tap **Save**, or **Cancel** to keep the previous rules.

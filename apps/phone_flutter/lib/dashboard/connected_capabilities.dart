@@ -1,10 +1,13 @@
 import 'dashboard_models.dart';
+import 'phone_live_bindings.dart';
 
 /// Phone-side capability aggregate derived from connected provider accounts.
 ///
-/// OpenAI and Codex stay kind-based (separate `ProviderKind` values). Claude and
-/// Cursor share one kind across plan/platform, so those rows inspect snapshot
-/// fields instead of enabling the union of both connection types.
+/// Spend surfaces follow each account's declared budget periods, never whether
+/// its spend is currently known. OpenAI and Codex stay kind-based otherwise
+/// (separate `ProviderKind` values). Claude and Cursor share one kind across
+/// plan/platform, so those rows inspect snapshot fields instead of enabling the
+/// union of both connection types.
 final class ConnectedCapabilities {
   const ConnectedCapabilities({
     required this.showBudgets,
@@ -20,11 +23,15 @@ final class ConnectedCapabilities {
     var showUsageHistory = false;
     var showModelUsage = false;
     var isMock = false;
+    final declarations = PhoneLiveBindings.budgetDeclarations;
 
     for (final account in accounts) {
+      final source = declarations.sourceKeyOf(account);
+      if (source != null && declarations.periodsOf(source).isNotEmpty) {
+        showBudgets = true;
+      }
       switch (account.provider) {
         case 'openai':
-          showBudgets = true;
           showUsageHistory = true;
           showModelUsage = true;
         case 'codex':
@@ -32,9 +39,6 @@ final class ConnectedCapabilities {
           showUsageHistory = true;
         case 'claude':
         case 'cursor':
-          if (_hasSpend(account)) {
-            showBudgets = true;
-          }
           if (account.allowances.isNotEmpty || account.credits.isNotEmpty) {
             showAllowances = true;
           }
@@ -46,7 +50,6 @@ final class ConnectedCapabilities {
           }
         case 'mock':
           isMock = true;
-          showBudgets = true;
           showUsageHistory = true;
           showModelUsage = true;
           if (account.allowances.isNotEmpty) {
@@ -74,10 +77,4 @@ final class ConnectedCapabilities {
 
   bool get showPlanGap => !isMock && !showAllowances;
   bool get showSpendGap => !isMock && !showBudgets;
-}
-
-bool _hasSpend(ProviderSnapshot account) {
-  return account.today.spent != null ||
-      account.week.spent != null ||
-      account.month.spent != null;
 }

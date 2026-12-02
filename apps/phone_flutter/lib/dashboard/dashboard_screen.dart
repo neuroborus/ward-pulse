@@ -2,12 +2,14 @@ import 'package:flutter/material.dart';
 
 import '../app/pull_to_refresh_list.dart';
 import '../app/surface_order.dart';
+import '../providers/budget_declarations.dart';
 import '../providers/connection_lifecycle.dart';
 import '../providers/connection_rejection_notice.dart';
 import '../providers/provider_connection.dart';
 import '../charts/usage_history_chart.dart';
 import 'connected_capabilities.dart';
 import 'dashboard_models.dart';
+import 'phone_live_bindings.dart';
 import 'provider_status_color.dart';
 import 'provider_status_severity.dart';
 import 'status_pill.dart';
@@ -1017,20 +1019,14 @@ bool _isClaudePlan(ProviderSnapshot account) =>
     account.provider == 'claude' &&
     account.connection == ProviderConnections.claudePlan.storageKey;
 
-bool _showsSourceExpenses(ProviderSnapshot account) {
-  final connection = ProviderConnectionId.fromStorageKey(
-    account.connection ?? '',
-  );
-  if (connection?.kind == ConnectionKind.plan) return false;
-  if (connection == ProviderConnections.openAiPlatform ||
-      connection == ProviderConnections.anthropicPlatform ||
-      connection == ProviderConnections.cursorPlatform) {
-    return true;
-  }
-  return ConnectedCapabilities.fromAccounts([account]).showBudgets;
-}
+/// An account shows expenses exactly when its source declares a budget period.
+bool _showsSourceExpenses(ProviderSnapshot account) =>
+    ConnectedCapabilities.fromAccounts([account]).showBudgets;
 
 /// One account's reported Money and optional advisory caps, never Plan balances.
+///
+/// Rows are the periods its source declares, whether or not their spend is
+/// currently known.
 class _SourceExpenseBlock extends StatelessWidget {
   const _SourceExpenseBlock({
     required this.account,
@@ -1045,7 +1041,18 @@ class _SourceExpenseBlock extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
-    final budgets = [account.today, account.week, account.month];
+    final declarations = PhoneLiveBindings.budgetDeclarations;
+    final source = declarations.sourceKeyOf(account);
+    final budgets = [
+      for (final budget in [account.today, account.week, account.month])
+        if (source != null && declarations.declares(source, budget.period))
+          budget,
+    ];
+    final completedDays =
+        source != null && declarations.countsCompletedDays(source);
+    final cutoff = account.budgetCoverageEndExclusive;
+    final coverage =
+        cutoff != null && completedDays ? budgetCoverageText(cutoff) : null;
     final configured = configuredBudgetPeriods;
     Widget period(BudgetState budget, {required bool wide}) {
       final title = Text(budget.periodLabel, style: textTheme.titleSmall);
@@ -1132,6 +1139,8 @@ class _SourceExpenseBlock extends StatelessWidget {
                       ],
                     ),
                 const SizedBox(height: 12),
+                if (coverage != null)
+                  Text(coverage, style: textTheme.bodySmall),
                 if (account.lastSuccessfulSyncAt case final asOf?)
                   Tooltip(
                     message: formatUtc(asOf),
