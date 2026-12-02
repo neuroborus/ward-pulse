@@ -42,7 +42,26 @@ no HOST result is claimed here.
 
 On 2026-12-01, the Owner-approved local `just prepare-release 0.1.1` cut covered `v0.1.0`
 through `78f457a` with one patch note, consumed its fragment and advanced phone/Wear/
-legacy/Push codes to 5/6/3/6. It created no tag, publication or upload.
+legacy/Push codes to 5/6/3/6. It created no tag, publication or upload, and its scope was
+superseded while 0.1.1 had no `v0.1.1` tag, GitHub release or Play upload.
+
+On 2026-12-02, the Owner asked to re-issue the unpublished 0.1.1 with `30b5d29`, `bc82c4b`
+and `279c205` (Anthropic Organization Week/Month spend through the last completed UTC day;
+declared budget periods), whose patch fragment `anthropic-completed-day-spend` targets
+`@wardpulse/app`. The consumed, never-committed fragment
+`restore-local-caps-after-rule-changes` was restored byte-identically from its generated
+entry (sha256 prefix `b00032b9` matches the original), and the ledger `package.json` and
+`CHANGELOG.md` were reset to their `0.1.0` state. Stock Changesets CLI 3.0.3
+`changeset version` planned only `@wardpulse/app` 0.1.0→0.1.1 and generated one 0.1.1 entry
+with both patch notes, consuming both fragments. Generated notes were not edited by hand; as
+in other 0.1.0 entries, the stock changelog prefixes the committed fragment's note with
+`279c205:`. The workspace lock already recorded 0.1.1, so no lock reconciliation was needed.
+The four native sources were unchanged at 0.1.1 with codes 5/6/3/6, and the native bridge
+was not the regeneration engine. A following `just prepare-release 0.1.1` reported "Already
+prepared; no files changed", `prepare_release.py readiness v0.1.1` passed, and
+`just release-status` exited 1 with the expected stock changed-package/no-changeset error.
+The 0.1.1 coverage is now `v0.1.0` through `aba41bb`, whose skills-only change needs no note;
+it has no tag, publication or upload.
 
 The current 0.1.1 source versions are:
 
