@@ -10,7 +10,10 @@ void main() {
     test('keeps the API key at the configured origin on a redirect', () async {
       final origin = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
       addTearDown(() => origin.close(force: true));
-      final destination = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final destination = await HttpServer.bind(
+        InternetAddress.loopbackIPv4,
+        0,
+      );
       addTearDown(() => destination.close(force: true));
       final httpClient = HttpClient();
       addTearDown(() => httpClient.close(force: true));

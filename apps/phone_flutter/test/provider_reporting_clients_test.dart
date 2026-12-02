@@ -1165,7 +1165,11 @@ final class _ControlledBody {
     } else {
       await tester.pump();
     }
-    expect(completed, isTrue, reason: 'Controlled response body did not close.');
+    expect(
+      completed,
+      isTrue,
+      reason: 'Controlled response body did not close.',
+    );
     await closing;
   }
 }
