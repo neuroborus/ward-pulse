@@ -10,6 +10,7 @@ import 'package:ward_pulse_phone/sync/credit_request_runway.dart';
 import 'package:ward_pulse_phone/widget/phone_widget_preferences.dart';
 
 import 'budget_declarations_test_support.dart';
+import 'selected_data_freshness_test_support.dart';
 
 void main() {
   setUp(injectBudgetDeclarations);
@@ -62,6 +63,64 @@ void main() {
   test('mock accounts offer no rings at all', () {
     expect(watchRingCatalog(snapshot), isEmpty);
     expect(watchRingCatalog(null), isEmpty);
+  });
+
+  test('saved Plan windows only use slots while eligible', () {
+    const antigravity = 'google.antigravity.plan';
+    const gemini = 'google.gemini-apps.plan';
+    const fiveHour = 'allowance.$antigravity.five-hour';
+    const weekly = 'allowance.$antigravity.weekly';
+    const geminiFiveHour = 'allowance.$gemini.five-hour';
+    const ids = [fiveHour, weekly, geminiFiveHour];
+    const watch = WatchRingPreferences(selectedIds: ids);
+    const widget = PhoneWidgetPreferences(selectedIds: ids);
+    final sibling = freshnessAccount(
+      'google',
+      gemini,
+      allowances: [
+        freshnessAllowance('five-hour'),
+        freshnessAllowance('weekly'),
+      ],
+    );
+    final unknown = freshnessSnapshot([sibling]);
+    final weeklyOnly = freshnessSnapshot([
+      sibling,
+      freshnessAccount(
+        'google',
+        antigravity,
+        status: ProviderStatus.unknown,
+        allowances: [freshnessAllowance('weekly', usedPercent: null)],
+      ),
+    ]);
+    final restored = freshnessSnapshot([
+      sibling,
+      freshnessAccount(
+        'google',
+        antigravity,
+        status: ProviderStatus.unknown,
+        allowances: [
+          freshnessAllowance('weekly', usedPercent: null),
+          freshnessAllowance('five-hour', usedPercent: null),
+        ],
+      ),
+    ]);
+
+    for (final (snapshot, active) in [
+      (unknown, ids),
+      (weeklyOnly, const [weekly, geminiFiveHour]),
+      (weeklyOnly.withStaleStatus(), const [weekly, geminiFiveHour]),
+      (restored, ids),
+    ]) {
+      expect(watchRingSelectionIds(snapshot, watch), active);
+      expect(watchRingSlotCost(ids, snapshot: snapshot), active.length);
+      expect(widget.slotIds(snapshot: snapshot), active);
+      expect(watch.migratedIds, ids);
+      expect(widget.storedIds, ids);
+    }
+    expect(
+      watchRingCapacityReason([...ids, cursorOwnPoolId], snapshot: weeklyOnly),
+      isNull,
+    );
   });
 
   test(

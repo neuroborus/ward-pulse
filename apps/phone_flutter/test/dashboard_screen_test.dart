@@ -20,9 +20,55 @@ import 'package:ward_pulse_phone/providers/connection_lifecycle.dart';
 import 'package:ward_pulse_phone/providers/connection_rejection_notice.dart';
 
 import 'budget_declarations_test_support.dart';
+import 'selected_data_freshness_test_support.dart';
 
 void main() {
   setUp(injectBudgetDeclarations);
+
+  testWidgets('Google Plan cards take the owning source accent', (
+    tester,
+  ) async {
+    final snapshot = freshnessSnapshot([
+      for (final (source, usedPercent) in [
+        (ProviderConnectionId.googleGeminiAppsPlan, 25.0),
+        (ProviderConnectionId.googleAntigravityPlan, 40.0),
+      ])
+        freshnessAccount(
+          'google',
+          source.storageKey,
+          allowances: [
+            AllowanceState.fromJson({
+              ...freshnessAllowance(
+                'weekly',
+                usedPercent: usedPercent,
+              ).toJson(),
+              'label': 'Weekly',
+            }),
+          ],
+        ),
+    ]);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: DashboardScreen(snapshot: snapshot, onRefresh: _noRefresh),
+        ),
+      ),
+    );
+    expect(find.text('Google'), findsOneWidget);
+    for (final (title, color, remaining) in const [
+      ('Gemini Apps · Weekly', Color(0xFF4086EF), 0.75),
+      ('Antigravity · Weekly', Color(0xFF9F79D9), 0.60),
+    ]) {
+      final progress = tester.widget<LinearProgressIndicator>(
+        find.descendant(
+          of: find.widgetWithText(AllowanceSummaryCard, title),
+          matching: find.byType(LinearProgressIndicator),
+        ),
+      );
+      expect(progress.color, color);
+      expect(progress.value, remaining);
+    }
+  });
 
   test('wallet amounts group digits at either precision', () {
     for (final (remaining, exact, label) in [

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../providers/provider_connection.dart';
 import 'dashboard_models.dart';
 
 /// Watch-ring family accents for phone multi-provider metrics (not chrome).
@@ -10,6 +11,7 @@ const _familyOpenAi = Color(0xFF65D78A);
 const _familyOpenRouter = Color(0xFFDC4AA7);
 const _familyGoogle = Color(0xFF4086EF);
 const _familyDeepSeek = Color(0xFF6A6DFF);
+const _antigravityMetric = Color(0xFF9F79D9);
 
 /// The Cursor plan's own models — the one pool that leaves the family colour
 /// (`WATCH_RING_DESIGN.md`, Split band).
@@ -87,3 +89,9 @@ Color providerFamilyColor(String provider) {
     _ => familyFallbackColor,
   };
 }
+
+/// A source may have an approved metric accent within its family section.
+Color? sourceMetricAccent(ProviderConnectionId? source) => switch (source) {
+  ProviderConnectionId.googleAntigravityPlan => _antigravityMetric,
+  _ => null,
+};

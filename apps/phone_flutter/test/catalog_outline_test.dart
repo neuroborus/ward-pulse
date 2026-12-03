@@ -192,6 +192,69 @@ void main() {
     },
   );
 
+  testWidgets('a saved Watchface window can be removed while ineligible', (
+    tester,
+  ) async {
+    const source = 'google.antigravity.plan';
+    const fiveHour = 'allowance.$source.five-hour';
+    const weekly = 'allowance.$source.weekly';
+    var preferences = const WatchRingPreferences(
+      selectedIds: [fiveHour, weekly],
+    );
+    (String, bool)? edit;
+
+    DashboardSnapshot report({required bool hasFiveHour}) => freshnessSnapshot([
+      freshnessAccount(
+        'google',
+        source,
+        allowances: [
+          if (hasFiveHour) freshnessAllowance('five-hour'),
+          freshnessAllowance('weekly'),
+        ],
+      ),
+    ]);
+
+    Future<void> show(DashboardSnapshot snapshot) => tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: WatchfaceScreen(
+            snapshot: snapshot,
+            ringPreferences: preferences,
+            onRefresh: () async {},
+            onRingPreferencesChanged: (
+              update, {
+              required ringId,
+              required selected,
+            }) async {
+              edit = (ringId, selected);
+              preferences = update(preferences);
+            },
+          ),
+        ),
+      ),
+    );
+
+    final weeklyOnly = report(hasFiveHour: false);
+    await show(weeklyOnly);
+    expect(find.textContaining('1 of 3 slots used'), findsOneWidget);
+    final remove = find.descendant(
+      of: find.widgetWithText(ListTile, 'Saved metric: $fiveHour'),
+      matching: find.widgetWithText(TextButton, 'Remove'),
+    );
+    await tester.ensureVisible(remove);
+    await tester.tap(remove);
+    await tester.pumpAndSettle();
+    expect(edit, (fiveHour, false));
+    expect(preferences.selectedIds, [weekly]);
+
+    final restored = report(hasFiveHour: true);
+    await show(restored);
+    final offered = find.widgetWithText(CheckboxListTile, 'five-hour');
+    expect(tester.widget<CheckboxListTile>(offered).value, isFalse);
+    expect(find.textContaining('1 of 3 slots used'), findsOneWidget);
+    expect(resolveWatchRings(restored, preferences).single.id, weekly);
+  });
+
   testWidgets(
     'a hidden purchased metric leaves a widget slot and keeps its order',
     (tester) async {

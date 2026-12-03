@@ -399,6 +399,14 @@ currency. Use the existing presentation for status and unavailable values.
 See the [frozen CIE76 desk check](PROVIDER_CANDIDATES.md#provider-and-metric-accents).
 Native verification on `wardpulse_phone_play_api36` is pending.
 
+## Revision 2026-12-03 — Antigravity metric accent
+
+Use the approved `#9F79D9` accent on metrics owned by the Antigravity connection.
+The Google section accent remains `#4086EF`. Resolve the metric accent from its
+owning source. The [frozen CIE76 desk check](PROVIDER_CANDIDATES.md#provider-and-metric-accents)
+records ΔE 26.2 between these two accents. Native verification on
+`wardpulse_phone_play_api36` is pending.
+
 ## Out of scope
 
 - **Settings diagnostics rows** keep their pill: a row that states one thing's state is not a

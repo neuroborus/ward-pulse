@@ -442,8 +442,9 @@ class WatchDashboardSummaryPayload {
         for (final (account, allowance) in watchAllowances)
           {
             'source': allowance.source.name,
-            // Disambiguate multi-provider Usage rows on Wear (no schema bump).
-            'label': '${account.providerLabel} · ${allowance.label}',
+            // Disambiguate sibling sources in the existing Plan windows field.
+            'label':
+                '${account.source?.planProductLabel ?? account.providerLabel} · ${allowance.label}',
             'usedPercent': allowance.usedPercent,
             'remaining': _quantityToJson(allowance.remaining),
             if (allowance.unlimited) 'unlimited': true,
@@ -547,7 +548,10 @@ double _watchUsedPercent(double used) {
 }
 
 String _ringLabel(WatchRingMetric ring) {
-  return ring.id.startsWith('budget.') ? ring.catalogTitle : ring.label;
+  return ring.id.startsWith('budget.') ||
+          sourcePlanAllowanceFromRingId(ring.id) != null
+      ? ring.catalogTitle
+      : ring.label;
 }
 
 Map<String, Object?> _budgetToJson(BudgetState budget) {

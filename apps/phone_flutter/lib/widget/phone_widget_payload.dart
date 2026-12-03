@@ -120,11 +120,12 @@ PhoneWidgetRow _phoneWidgetRow(
 }) {
   final provider = providerFromRingId(metric.id);
   final connection = connectionFromBudgetRingId(metric.id);
+  final plan = sourcePlanAllowanceFromRingId(metric.id);
   final String? family;
   if (connection != null) {
     family = providerFamilyLabel(connection.provider);
   } else if (provider != null) {
-    family = providerDisplayLabel(provider);
+    family = plan?.source.planProductLabel ?? providerDisplayLabel(provider);
   } else {
     family = null;
   }
@@ -192,6 +193,7 @@ String? phoneWidgetCreditsSuffix(DashboardSnapshot snapshot, String metricId) {
     snapshot,
     provider,
     budgetDeclarations: declarations,
+    source: sourcePlanAllowanceFromRingId(metric.id)?.source,
   );
   if (credits == null || !credits.remaining.isFinite || credits.remaining < 0) {
     return null;
@@ -208,6 +210,11 @@ String? phoneWidgetCreditsSuffix(DashboardSnapshot snapshot, String metricId) {
 /// A budget row carries the connection it belongs to, so it takes that family
 /// (`budget.anthropic.platform.month`) rather than a colour of its own.
 int phoneWidgetAccentArgb(String metricId) {
+  if (sourcePlanAllowanceFromRingId(metricId) case final selection?) {
+    return (sourceMetricAccent(selection.source) ??
+            providerFamilyColor(selection.source.wireProvider))
+        .toARGB32();
+  }
   if (metricId == 'allowance.claude.claude-seven-day-fable') {
     return familyClaudeFableColor.toARGB32();
   }

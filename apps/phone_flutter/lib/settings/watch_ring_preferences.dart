@@ -144,12 +144,17 @@ final class WatchRingMetric {
     _ => null,
   };
 
-  /// Catalog checkbox title, qualified by family so that a `Weekly plan` from
-  /// two providers stays apart. Collapsed plan slots are synthetic — their labels
-  /// follow the tightest window, so they keep stable names instead.
+  /// Catalog checkbox title, qualified so that same-named windows stay apart.
+  /// Collapsed plan slots keep stable titles as their tightest window changes.
   String get catalogTitle {
     if (_planTitle case final title?) {
       return title;
+    }
+    if (sourcePlanAllowanceFromRingId(id) case final selection?) {
+      final source = selection.source;
+      final title =
+          source.planProductLabel ?? providerDisplayLabel(source.wireProvider);
+      return '$title · $label';
     }
     final connection = connectionFromBudgetRingId(id);
     if (connection != null) {
@@ -627,7 +632,7 @@ List<String> _withinSlotBudget(Iterable<String> ids) {
 
 /// Active watch choices, or the available defaults when there is no stored choice.
 ///
-/// Unsupported allowances remain in preferences so a declaration can restore them.
+/// Unsupported allowances remain saved and can return when eligibility returns.
 List<String> watchRingSelectionIds(
   DashboardSnapshot? snapshot,
   WatchRingPreferences preferences, {
@@ -659,20 +664,39 @@ List<String> watchRingSelectionIds(
   ]).toList(growable: false);
 }
 
-/// Whether the established owner of a saved allowance explicitly declines it.
+/// Whether the established owner of a saved allowance lacks support for it.
 ///
-/// A matching eligible report establishes the owner before canonical legacy
-/// inference. An absent reading alone is inconclusive.
+/// Source-qualified IDs use the source's declaration and reported Plan
+/// inventory. For legacy IDs, a matching eligible report establishes the
+/// owner before canonical inference.
 bool isUnsupportedAllowanceSelection(
   String id, {
   DashboardSnapshot? snapshot,
   required BudgetDeclarations declarations,
   bool collapsePlanWindows = false,
 }) {
+  final accounts = snapshot?.accounts ?? const <ProviderSnapshot>[];
+  if (sourcePlanAllowanceFromRingId(id) case final selection?) {
+    final declaration = declarations.forSource(selection.source.storageKey);
+    if (declaration?.supportsPlanAllowances != true) return true;
+
+    // These adapters report every eligible window, even without a percentage.
+    // Without a successful Plan report, absence gives no entitlement evidence.
+    var hasInventory = false;
+    for (final account in accounts) {
+      if (account.source != selection.source) continue;
+      for (final window in declarations.allowancesOf(account)) {
+        if (window.source != AllowanceSource.plan) continue;
+        if (window.id == selection.windowId) return false;
+        hasInventory |= account.lastSuccessfulSyncAt != null;
+      }
+    }
+    return hasInventory;
+  }
   final provider = providerFromRingId(id);
   if (provider == null) return false;
   var unsupported = false;
-  for (final account in snapshot?.accounts ?? const <ProviderSnapshot>[]) {
+  for (final account in accounts) {
     if (account.provider != provider) continue;
     final declaration = declarations.forAccount(account);
     for (final allowance in account.allowances) {
@@ -913,8 +937,30 @@ String _watchRingBandTitle(WatchRingMetric ring, WatchRingMetric? split) {
       .bandLabel;
 }
 
-/// Owning provider for `allowance.<provider>.…`, or null for budgets / unknown.
+/// Decodes the source and exact window ID. Adapter declarations govern eligibility.
+({ProviderConnectionId source, String windowId})? sourcePlanAllowanceFromRingId(
+  String id,
+) {
+  if (!id.startsWith('allowance.')) return null;
+  for (final source in ProviderConnectionId.values) {
+    if (!_usesSourcePlanRingId(source)) continue;
+    final prefix = 'allowance.${source.storageKey}.';
+    if (id.startsWith(prefix) && id.length > prefix.length) {
+      return (source: source, windowId: id.substring(prefix.length));
+    }
+  }
+  return null;
+}
+
+bool _usesSourcePlanRingId(ProviderConnectionId source) =>
+    source.kind == ConnectionKind.plan &&
+    !ProviderConnectionId.usesLegacyIdentity(source.wireProvider);
+
+/// Wire provider of a source-owned or legacy allowance.
 String? providerFromRingId(String ringId) {
+  if (sourcePlanAllowanceFromRingId(ringId) case final selection?) {
+    return selection.source.wireProvider;
+  }
   if (!ringId.startsWith('allowance.')) {
     return null;
   }
@@ -930,8 +976,15 @@ WatchRingMetric _allowanceMetric(
   AllowanceState allowance,
 ) {
   final percent = allowance.usedPercent;
+  final source = account.source;
+  final owner =
+      allowance.source == AllowanceSource.plan &&
+              source != null &&
+              _usesSourcePlanRingId(source)
+          ? source.storageKey
+          : account.provider;
   return WatchRingMetric(
-    id: 'allowance.${account.provider}.${allowance.id}',
+    id: 'allowance.$owner.${allowance.id}',
     label: allowance.label,
     usedPercent: percent,
     status: allowance.status,

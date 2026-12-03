@@ -1,5 +1,6 @@
 import '../dashboard/dashboard_models.dart';
 import '../providers/budget_declarations.dart';
+import '../providers/provider_connection.dart';
 import 'selected_data_freshness.dart';
 
 /// Internal credits-per-typical-request estimates for watch-ring **sort only**.
@@ -54,6 +55,7 @@ resolvePurchasedCreditsForProvider(
   DashboardSnapshot snapshot,
   String provider, {
   BudgetDeclarations? budgetDeclarations,
+  ProviderConnectionId? source,
 }) {
   final declarations = budgetDeclarations ?? BudgetDeclarations.current;
   final contributors = <SurfaceDataContributor>[];
@@ -61,7 +63,8 @@ resolvePurchasedCreditsForProvider(
   var sawFinite = false;
 
   for (final account in snapshot.accounts) {
-    if (account.provider != provider) {
+    if (account.provider != provider ||
+        (source != null && account.source != source)) {
       continue;
     }
     for (final allowance in declarations.allowancesOf(account)) {

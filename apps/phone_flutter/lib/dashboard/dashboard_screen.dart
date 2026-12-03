@@ -1003,6 +1003,7 @@ class _ProviderDashboardSectionView extends StatelessWidget {
 String _dashboardSourceLabel(ProviderSnapshot account) {
   final connection = account.connection == null ? null : account.source;
   if (connection != null) {
+    if (connection.planProductLabel case final label?) return label;
     for (final metadata in providerConnectionCatalog()) {
       if (metadata.id == connection) {
         return metadata.sourceTitle;
@@ -1238,6 +1239,8 @@ class _ProviderDashboardSourceView extends StatelessWidget {
               familyClaudeFableColor,
             ('cursor', AllowanceSource.plan, 'cursor-plan-models') =>
               familyCursorOwnColor,
+            (_, AllowanceSource.plan, _) =>
+              sourceMetricAccent(account.source) ?? accent,
             _ => accent,
           },
         ),

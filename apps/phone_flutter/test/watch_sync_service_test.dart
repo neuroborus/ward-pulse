@@ -9,6 +9,7 @@ import 'package:ward_pulse_phone/dashboard/dashboard_models.dart';
 import 'package:ward_pulse_phone/providers/connection_lifecycle.dart';
 import 'package:ward_pulse_phone/providers/provider_connection.dart';
 import 'package:ward_pulse_phone/settings/alert_threshold_preferences.dart';
+import 'package:ward_pulse_phone/settings/metric_catalog_groups.dart';
 import 'package:ward_pulse_phone/sync/watch_sync_service.dart';
 import 'package:ward_pulse_phone/settings/watch_ring_preferences.dart';
 import 'package:ward_pulse_phone/sync/manual_refresh_window.dart';
@@ -178,6 +179,121 @@ void main() {
       }
     });
   }
+
+  test(
+    'source-owned Plan selections recover independently on shared surfaces',
+    () {
+      const gemini = 'google.gemini-apps.plan';
+      const antigravity = 'google.antigravity.plan';
+      const geminiId = 'allowance.$gemini.weekly.v2';
+      const antigravityId = 'allowance.$antigravity.weekly.v2';
+      const ids = [geminiId, antigravityId];
+      final watchChoice = watchRingPreferencesFromStoredIds(ids);
+      final widgetChoice = phoneWidgetPreferencesFromStoredIds(ids);
+      final clock = DateTime.utc(2026, 12, 3);
+
+      const reservedId = 'allowance.openrouter.plan.weekly';
+      expect(
+        watchRingSelectionIds(
+          null,
+          const WatchRingPreferences(selectedIds: [reservedId]),
+        ),
+        isEmpty,
+      );
+      expect(
+        const PhoneWidgetPreferences(selectedIds: [reservedId]).slotIds(),
+        isEmpty,
+      );
+
+      AllowanceState weekly(double? percent, int resetDay) =>
+          AllowanceState.fromJson({
+            ...freshnessAllowance('weekly.v2', usedPercent: percent).toJson(),
+            'label': 'Weekly',
+            'status': percent == null ? 'unknown' : 'ok',
+            'resetsAt': DateTime.utc(2026, 12, resetDay).toIso8601String(),
+          });
+
+      for (final recovered in [false, true]) {
+        final snapshot = freshnessSnapshot([
+          freshnessAccount('google', gemini, allowances: [weekly(25, 4)]),
+          freshnessAccount(
+            'google',
+            antigravity,
+            allowances: [
+              freshnessAllowance('v2'),
+              weekly(recovered ? 100 : null, 5),
+            ],
+          ),
+        ], at: clock);
+
+        expect(sourcePlanAllowanceFromRingId(geminiId)?.windowId, 'weekly.v2');
+        expect(sourcePlanAllowanceFromRingId('allowance.$gemini.'), isNull);
+        expect(
+          sourcePlanAllowanceFromRingId('allowance.$gemini-other.weekly.v2'),
+          isNull,
+        );
+        expect(watchRingSelectionIds(snapshot, watchChoice), ids);
+        expect(widgetChoice.slotIds(snapshot: snapshot), ids);
+        for (final catalog in [
+          watchRingCatalog(snapshot),
+          phoneWidgetCatalog(snapshot),
+        ]) {
+          final groups = groupMetricCatalog(catalog).single.connections;
+          final bySource = {for (final group in groups) group.id: group};
+          expect(bySource[gemini]!.title, 'Gemini Apps');
+          expect(bySource[antigravity]!.title, 'Antigravity');
+          final selected = bySource[antigravity]!.metrics.singleWhere(
+            (m) => m.id == antigravityId,
+          );
+          expect(metricRowTitle(selected), 'Weekly');
+          expect(selected.isAvailable, recovered);
+        }
+
+        final payload = WatchDashboardSummaryPayload.fromSnapshot(
+          snapshot,
+          watchChoice,
+          clock: clock,
+        );
+        for (final encoded in [payload.encode(), payload.encodeSummary()]) {
+          final body = jsonDecode(encoded) as Map<String, dynamic>;
+          final rings = {
+            for (final row in body['rings'] as List) row['id']: row,
+          };
+          expect(rings.keys, [if (recovered) antigravityId, geminiId]);
+          expect(rings[geminiId]['usedPercent'], 25);
+          expect(rings[geminiId]['label'], 'Gemini Apps · Weekly');
+          if (recovered) {
+            expect(rings[antigravityId]['usedPercent'], 100);
+            expect(rings[antigravityId]['label'], 'Antigravity · Weekly');
+            expect(rings[antigravityId]['split'], isNull);
+          }
+          final windows = {
+            for (final row in body['allowances'] as List) row['label']: row,
+          };
+          expect(windows['Gemini Apps · Weekly']['usedPercent'], 25);
+          expect(
+            windows['Antigravity · Weekly']['usedPercent'],
+            recovered ? 100 : null,
+          );
+          expect(body['providers'], isEmpty);
+        }
+
+        final rows = buildPhoneWidgetPayload(snapshot, widgetChoice).rows;
+        expect(rows.map((row) => row.familyLabel), [
+          if (recovered) 'Antigravity',
+          'Gemini Apps',
+        ]);
+        expect(rows.last.accentArgb, 0xFF4086EF);
+        expect(rows.last.remainingPercent, 75);
+        expect(rows.last.resetsAt, DateTime.utc(2026, 12, 4));
+        if (recovered) {
+          expect(rows.first.accentArgb, 0xFF9F79D9);
+          expect(rows.first.remainingPercent, 0);
+          expect(rows.first.resetsAt, DateTime.utc(2026, 12, 5));
+        }
+      }
+    },
+  );
 
   test('Demo carries provenance in v10 and projects neutral Live in v9', () {
     final dashboard = DashboardSnapshot.fromJsonString(

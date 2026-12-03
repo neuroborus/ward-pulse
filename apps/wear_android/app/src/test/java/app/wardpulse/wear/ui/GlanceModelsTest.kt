@@ -136,6 +136,30 @@ class GlanceModelsTest {
     }
 
     @Test
+    fun legendRows_keepSameNamedSourceWindowsIndependent() {
+        val gemini = RingSummary(
+            "allowance.google.gemini-apps.plan.weekly.v2",
+            "Gemini Apps · Weekly",
+            25.0,
+            PulseStatus.OK,
+        )
+        val antigravity = RingSummary(
+            "allowance.google.antigravity.plan.weekly.v2",
+            "Antigravity · Weekly",
+            100.0,
+            PulseStatus.OK,
+        )
+        val rows = glanceLegendRows(baseSummary(rings = listOf(antigravity, gemini)))
+        assertEquals(listOf("Antigravity · Weekly", "Gemini Apps · Weekly"), rows.map { it.title })
+        assertEquals(listOf("0% left", "75% left"), rows.map { it.subtitle })
+        assertEquals(listOf(0xFF9F79D9.toInt(), 0xFF4086EF.toInt()), rows.map { it.colorArgb })
+        assertEquals(listOf(0 until 2), rows.first().exhaustedPercentRanges)
+        assertEquals("weekly.v2", sourcePlanAllowanceFromRingId(antigravity.id)?.windowId)
+        assertEquals(RingFamily.FALLBACK, RingFamily.colorArgb("allowance.google.antigravity.plan."))
+        assertEquals(RingFamily.FALLBACK, RingFamily.colorArgb("allowance.google.antigravity.plan-extra.weekly"))
+    }
+
+    @Test
     fun legendRows_keepExhaustedHalvesAndPrefixFamily() {
         val rows =
             glanceLegendRows(

@@ -68,12 +68,14 @@ enum ProviderConnectionId {
     ConnectionKind.plan,
     'google.gemini-apps.plan',
     'google',
+    planProductLabel: 'Gemini Apps',
   ),
   googleAntigravityPlan(
     ProviderFamily.google,
     ConnectionKind.plan,
     'google.antigravity.plan',
     'google',
+    planProductLabel: 'Antigravity',
   ),
   googleGeminiApiPlatform(
     ProviderFamily.google,
@@ -98,13 +100,17 @@ enum ProviderConnectionId {
     this.provider,
     this.kind,
     this.storageKey,
-    this.wireProvider,
-  );
+    this.wireProvider, {
+    this.planProductLabel,
+  });
 
   final ProviderFamily provider;
   final ConnectionKind kind;
   final String storageKey;
   final String wireProvider;
+
+  /// Product name for a Plan source that shares a wire provider with siblings.
+  final String? planProductLabel;
 
   static final _byKey = {for (final id in values) id.storageKey: id};
 

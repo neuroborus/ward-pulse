@@ -25,6 +25,26 @@ with known rings, unavailable rings and explicit empty selections. An older watc
 render compatible new rings with its neutral fallback and may show its connect prompt
 or `NO DATA` when it relies on the legacy provider list.
 
+## Revision 2026-12-03 — Gemini Apps and Antigravity accents
+
+Gemini Apps uses Google blue `#4086EF` and Antigravity uses lilac `#9F79D9`. Resolve the
+accent and reading through the exact source and window. Existing IDs keep their decoding.
+Both Wear projections carry `Gemini Apps · <window>` and `Antigravity · <window>` in
+the existing Plan windows label field. Keep both sources independently selectable when
+eligible. Use the same metric accent for the Glance arc and the complication ColorRamp.
+The [owner's palette selection and CIE76 desk comparison](PROVIDER_CANDIDATES.md#provider-and-metric-accents)
+record Google and Antigravity at ΔE 26.2.
+
+Keep the existing selection defaults and explicit empty state, three bands, two pairs and
+eight WFF slots. True zero keeps its grey track and pale-red `0%` token. An unavailable
+reading stays absent and can recover under its saved selection. Preserve status styling.
+
+Native rendering remains **Pending** on `wardpulse_wear_round_api36_1`. Compare same-named
+Gemini Apps and Antigravity windows together and confirm each keeps its own reading,
+label and accent. Compare an initially unavailable selection with its recovered reading
+under the same saved ID. Include true zero and both mixed-version pairings in HOST
+verification.
+
 ## Revision 2026-11-27 — Demo data detail
 
 A summary with product Demo provenance shows **Demo data** in the existing detail line,

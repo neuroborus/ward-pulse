@@ -40,6 +40,8 @@ becoming public Vocs pages.
 - [product/WATCH_RING_DESIGN.md](product/WATCH_RING_DESIGN.md) — **baseline locked 2026-07-25**
   (melt/strip-accent revision **2026-07-27**): Wear / WFF concentric remaining rings, clockwise
   melt from 12, sunk ColorRamp strips, provider colors.
+  [Palette addendum](product/WATCH_RING_PALETTE.md) records the approved 2026-12-03 provider
+  and metric accents and pending native verification.
 - [product/PHONE_WIDGET_DESIGN.md](product/PHONE_WIDGET_DESIGN.md) — **locked 2026-07-27**:
   phone home-widget rows that fit the resized widget, up to six selected metrics, App Widget surface.
 - [product/WEAR_GLANCE_DESIGN.md](product/WEAR_GLANCE_DESIGN.md) — **baseline locked 2026-07-26**: Wear app Glance text legend (OK/!OK refresh, cadence vs rate-limit, Alerts pill); not a face clone.
