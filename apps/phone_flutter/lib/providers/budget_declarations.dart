@@ -5,6 +5,7 @@ import 'package:ward_pulse_bindings/ward_pulse_bindings.dart'
     show loadBudgetDeclarationsJson;
 
 import '../dashboard/dashboard_models.dart';
+import 'provider_connection.dart';
 
 /// Source key of the bundled mock data, which has no Providers connection.
 const mockBudgetSourceKey = 'mock.plan';
@@ -19,12 +20,21 @@ enum BudgetSpendCoverage {
   completedDays,
 }
 
-/// The budget periods one source reports spend for.
+/// What one reporting source can contribute independently of its latest data.
 final class BudgetDeclaration {
   BudgetDeclaration({
     required Iterable<String> periods,
     required this.spendCoverage,
     this.automaticPollMinimum,
+    this.supportsPlanAllowances = false,
+    this.supportsPurchasedAllowances = false,
+    this.monthlyPurchasedAllowance,
+    this.supportsUsageBuckets = false,
+    this.supportsBucketCost = false,
+    this.supportsTokens = false,
+    this.supportsRequests = false,
+    this.supportsUsageModelBreakdown = false,
+    this.supportsCostModelBreakdown = false,
   }) : periods = List.unmodifiable(periods);
 
   /// [BudgetState.period] names in display order.
@@ -33,6 +43,25 @@ final class BudgetDeclaration {
 
   /// Null for sources without automatic polling.
   final Duration? automaticPollMinimum;
+  final bool supportsPlanAllowances;
+  final bool supportsPurchasedAllowances;
+  final ({String id, String label})? monthlyPurchasedAllowance;
+  final bool supportsUsageBuckets;
+  final bool supportsBucketCost;
+  final bool supportsTokens;
+  final bool supportsRequests;
+  final bool supportsUsageModelBreakdown;
+  final bool supportsCostModelBreakdown;
+
+  bool get supportsUsageHistory => supportsUsageBuckets || supportsBucketCost;
+
+  bool get supportsModelBreakdown =>
+      supportsUsageModelBreakdown || supportsCostModelBreakdown;
+
+  bool supportsAllowance(AllowanceSource source) => switch (source) {
+    AllowanceSource.plan => supportsPlanAllowances,
+    AllowanceSource.purchased => supportsPurchasedAllowances,
+  };
 }
 
 /// Each source's [BudgetDeclaration], keyed by connection storage key.
@@ -63,6 +92,38 @@ final class BudgetDeclarations {
 
   final Map<String, BudgetDeclaration> _bySource;
 
+  BudgetDeclaration? forSource(String? sourceKey) => _bySource[sourceKey];
+
+  BudgetDeclaration? forAccount(ProviderSnapshot account) =>
+      forSource(sourceKeyOf(account));
+
+  /// Older unresolved accounts and historical unknown tokens can still show
+  /// the data they carried, without receiving a source declaration or route.
+  bool displaysLegacyReadings(ProviderSnapshot account) =>
+      sourceKeyOf(account) == null &&
+      (ProviderConnectionId.usesLegacyIdentity(account.provider) ||
+          !ProviderConnectionId.values.any(
+            (id) => id.wireProvider == account.provider,
+          ));
+
+  /// Historical Dashboard hints for an unresolved record have no routing authority.
+  bool showsLegacyAllowances(ProviderSnapshot account) =>
+      displaysLegacyReadings(account) &&
+      (ProviderConnectionId.fromSnapshot(account.provider, null)?.kind ==
+              ConnectionKind.plan ||
+          account.allowances.isNotEmpty ||
+          account.credits.isNotEmpty);
+
+  Iterable<AllowanceState> allowancesOf(ProviderSnapshot account) {
+    final declaration = forAccount(account);
+    if (declaration == null) {
+      return displaysLegacyReadings(account) ? account.allowances : const [];
+    }
+    return account.allowances.where(
+      (allowance) => declaration.supportsAllowance(allowance.source),
+    );
+  }
+
   /// Periods [sourceKey] declares; empty for an undeclared source.
   List<String> periodsOf(String sourceKey) =>
       _bySource[sourceKey]?.periods ?? const [];
@@ -89,6 +150,21 @@ final class BudgetDeclarations {
 
 BudgetDeclaration _declarationFromJson(Map<String, dynamic> json) {
   final seconds = json['automaticPollMinimumSeconds'];
+  bool hasBuckets(String key) {
+    final buckets = json[key] as Map<String, dynamic>?;
+    return buckets?['daily'] == true || buckets?['hourly'] == true;
+  }
+
+  final purchased = json['purchasedAllowance'] as Map<String, dynamic>?;
+  final monthlyPurchasedAllowance = switch (purchased) {
+    {
+      'kind': 'monthlyUsage',
+      'id': final String id,
+      'label': final String label,
+    } =>
+      (id: id, label: label),
+    _ => null,
+  };
   return BudgetDeclaration(
     periods: (json['periods'] as List).cast<String>(),
     spendCoverage: BudgetSpendCoverage.values.byName(
@@ -96,6 +172,16 @@ BudgetDeclaration _declarationFromJson(Map<String, dynamic> json) {
     ),
     automaticPollMinimum:
         seconds is int && seconds > 0 ? Duration(seconds: seconds) : null,
+    supportsPlanAllowances: json['supportsPlanAllowances'] == true,
+    supportsPurchasedAllowances:
+        purchased?['kind'] == 'balance' || monthlyPurchasedAllowance != null,
+    monthlyPurchasedAllowance: monthlyPurchasedAllowance,
+    supportsUsageBuckets: hasBuckets('usageBuckets'),
+    supportsBucketCost: hasBuckets('costBuckets'),
+    supportsTokens: json['supportsTokens'] == true,
+    supportsRequests: json['supportsRequests'] == true,
+    supportsUsageModelBreakdown: json['supportsUsageModelBreakdown'] == true,
+    supportsCostModelBreakdown: json['supportsCostModelBreakdown'] == true,
   );
 }
 

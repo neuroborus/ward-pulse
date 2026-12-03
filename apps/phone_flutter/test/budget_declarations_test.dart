@@ -39,6 +39,33 @@ void main() {
         shippedBudgetDeclarations.countsCompletedDays(key),
         reason: key,
       );
+      final actual = loaded.forSource(key)!;
+      final expected = shippedBudgetDeclarations.forSource(key)!;
+      expect(
+        (
+          actual.supportsPlanAllowances,
+          actual.supportsPurchasedAllowances,
+          actual.monthlyPurchasedAllowance,
+          actual.supportsUsageBuckets,
+          actual.supportsBucketCost,
+          actual.supportsTokens,
+          actual.supportsRequests,
+          actual.supportsUsageModelBreakdown,
+          actual.supportsCostModelBreakdown,
+        ),
+        (
+          expected.supportsPlanAllowances,
+          expected.supportsPurchasedAllowances,
+          expected.monthlyPurchasedAllowance,
+          expected.supportsUsageBuckets,
+          expected.supportsBucketCost,
+          expected.supportsTokens,
+          expected.supportsRequests,
+          expected.supportsUsageModelBreakdown,
+          expected.supportsCostModelBreakdown,
+        ),
+        reason: key,
+      );
     }
     final anthropic = ProviderConnections.anthropicPlatform.storageKey;
     expect(loaded.periodsOf(anthropic), ['week', 'month']);

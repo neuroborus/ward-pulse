@@ -487,10 +487,13 @@ final class CodexAccountClient {
   ) {
     // Keep the first valid value per slot and retain every known constraint.
     final evidence = existing['evidence'] as Map<String, dynamic>;
+    final incoming = bucket['evidence'] as Map<String, dynamic>;
     for (final slot in ['primary', 'secondary']) {
-      if (existing[slot] == null && bucket[slot] != null) {
+      if (bucket[slot] != null &&
+          (existing[slot] == null ||
+              (evidence[slot] == 'unavailable' && incoming[slot] == 'valid'))) {
         existing[slot] = bucket[slot];
-        evidence[slot] = 'valid';
+        evidence[slot] = incoming[slot];
       }
     }
     evidence['collision'] = true;
@@ -503,7 +506,8 @@ final class CodexAccountClient {
     String state(String key, Map<String, dynamic>? window) {
       if (raw == null || !raw.containsKey(key)) return 'omitted';
       if (raw[key] == null) return 'null';
-      return window == null ? 'malformed' : 'valid';
+      if (window == null) return 'malformed';
+      return window['usedPercent'] == null ? 'unavailable' : 'valid';
     }
 
     final primaryState = state('primary_window', primary);
@@ -533,12 +537,14 @@ final class CodexAccountClient {
     if (window == null) {
       return null;
     }
-    final usedPercent = switch (window['used_percent']) {
+    final rawPercent = window['used_percent'];
+    final usedPercent = switch (rawPercent) {
       final num value when value.isFinite && value >= 0 => value,
       final String value => double.tryParse(value),
       _ => null,
     };
-    if (usedPercent == null || !usedPercent.isFinite || usedPercent < 0) {
+    if (rawPercent != null &&
+        (usedPercent == null || !usedPercent.isFinite || usedPercent < 0)) {
       return null;
     }
     final durationSeconds = switch (window['limit_window_seconds']) {

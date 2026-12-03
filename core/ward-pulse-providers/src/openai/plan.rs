@@ -13,8 +13,8 @@ use ward_pulse_core::model::{
 };
 use ward_pulse_core::time::DateTimeUtc;
 
-use crate::allowance::worst_status;
-use crate::{BucketCapabilities, BudgetSpendCoverage, ProviderCapabilities};
+use crate::allowance::{percent_status, worst_status};
+use crate::{BucketCapabilities, BudgetSpendCoverage, ProviderCapabilities, PurchasedAllowance};
 
 pub const PROVIDER_NAME: &str = "Codex";
 
@@ -23,6 +23,8 @@ pub(crate) const CAPABILITIES: ProviderCapabilities = ProviderCapabilities {
     supports_tokens: true,
     supports_requests: false,
     supports_credits: true,
+    supports_plan_allowances: true,
+    purchased_allowance: PurchasedAllowance::Balance,
     usage_buckets: BucketCapabilities::DAILY,
     cost_buckets: BucketCapabilities::NONE,
     supports_usage_model_breakdown: false,
@@ -92,11 +94,25 @@ pub fn codex_provider_snapshot_from_report_json(
     let mut allowances = Vec::new();
     for (map_id, rate_limit) in &rate_limits {
         let start = allowances.len();
-        if let Some(window) = &rate_limit.primary {
-            allowances.push(plan_allowance(rate_limit, "primary", window)?);
+        let primary = rate_limit
+            .primary
+            .as_ref()
+            .filter(|window| window.is_reported());
+        let secondary = rate_limit
+            .secondary
+            .as_ref()
+            .filter(|window| window.is_reported());
+        let both_windows = primary.is_some() && secondary.is_some();
+        if let Some(window) = primary {
+            allowances.push(plan_allowance(rate_limit, "primary", window, both_windows)?);
         }
-        if let Some(window) = &rate_limit.secondary {
-            allowances.push(plan_allowance(rate_limit, "secondary", window)?);
+        if let Some(window) = secondary {
+            allowances.push(plan_allowance(
+                rate_limit,
+                "secondary",
+                window,
+                both_windows,
+            )?);
         }
         let ids: Vec<String> = allowances[start..]
             .iter()
@@ -183,8 +199,9 @@ fn qualified_main_bucket(limit: &RawRateLimit) -> bool {
     let slot_matches = |state: SlotState, window: &Option<RawRateLimitWindow>| match (state, window)
     {
         (SlotState::Valid, Some(window)) => {
-            window.used_percent.is_finite()
-                && window.used_percent >= 0.0
+            window
+                .used_percent
+                .is_some_and(|percent| percent.is_finite() && percent >= 0.0)
                 && window
                     .window_duration_mins
                     .is_some_and(|minutes| minutes > 0)
@@ -245,17 +262,12 @@ fn plan_allowance(
     rate_limit: &RawRateLimit,
     window_id: &str,
     window: &RawRateLimitWindow,
+    both_windows: bool,
 ) -> Result<AllowanceState, CodexReportError> {
-    let status = if window.used_percent >= 100.0 {
-        ProviderStatus::RateLimited
-    } else if window.used_percent >= 80.0 {
-        ProviderStatus::Warning
-    } else {
-        ProviderStatus::Ok
-    };
+    let status = percent_status(window.used_percent);
     let duration = window.window_duration_mins;
     let label = match rate_limit.limit_name.as_deref() {
-        Some(name) => named_limit_label(name, rate_limit, duration),
+        Some(name) => named_limit_label(name, both_windows, duration),
         None => window_label(duration),
     };
 
@@ -267,7 +279,7 @@ fn plan_allowance(
         ),
         source: AllowanceSource::Plan,
         label,
-        used_percent: Some(window.used_percent),
+        used_percent: window.used_percent,
         used: None,
         limit: None,
         remaining: None,
@@ -278,8 +290,7 @@ fn plan_allowance(
     })
 }
 
-fn named_limit_label(name: &str, rate_limit: &RawRateLimit, duration: Option<u64>) -> String {
-    let both_windows = rate_limit.primary.is_some() && rate_limit.secondary.is_some();
+fn named_limit_label(name: &str, both_windows: bool, duration: Option<u64>) -> String {
     match duration.filter(|_| both_windows).map(window_token) {
         // A name that already says which window it is does not say it twice.
         Some(token) if !name.contains(&token) => format!("{name} {token}"),
@@ -435,6 +446,7 @@ struct RawRateLimit {
 #[serde(rename_all = "camelCase")]
 enum SlotState {
     Valid,
+    Unavailable,
     Null,
     Omitted,
     Malformed,
@@ -462,9 +474,15 @@ fn deserialize_evidence<'de, D: serde::Deserializer<'de>>(
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawRateLimitWindow {
-    used_percent: f64,
+    used_percent: Option<f64>,
     window_duration_mins: Option<u64>,
     resets_at: Option<i64>,
+}
+
+impl RawRateLimitWindow {
+    fn is_reported(&self) -> bool {
+        self.used_percent.is_some() || self.window_duration_mins.is_some_and(|minutes| minutes > 0)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -556,6 +574,21 @@ mod tests {
                 .allowance_ids,
             ["codex-primary"]
         );
+        let mut missing_reading = singleton.clone();
+        missing_reading["rateLimits"]["rateLimits"]["primary"]["usedPercent"] =
+            serde_json::Value::Null;
+        missing_reading["rateLimits"]["rateLimits"]["evidence"]["primary"] =
+            serde_json::json!("unavailable");
+        let unavailable = &parse(&missing_reading)[0];
+        assert_eq!(unavailable.id, single[0].id);
+        assert_eq!(unavailable.label, single[0].label);
+        assert_eq!(unavailable.used_percent, None);
+        assert_eq!(unavailable.status, ProviderStatus::Unknown);
+        assert!(!unavailable.recovery_requirements.as_ref().unwrap().complete);
+        missing_reading["rateLimits"]["rateLimits"]["primary"] = serde_json::json!({});
+        assert!(parse(&missing_reading)
+            .iter()
+            .all(|allowance| allowance.id != single[0].id));
         for (field, value) in [
             ("secondary", serde_json::json!("omitted")),
             ("secondary", serde_json::json!("malformed")),

@@ -3,21 +3,19 @@ import 'package:flutter/material.dart';
 import '../dashboard/dashboard_models.dart';
 import '../settings/alert_percent_threshold_editor.dart';
 import '../settings/alert_threshold_preferences.dart';
+import 'budget_declarations.dart';
 import 'provider_connection.dart';
 
 /// Edits the alert rules of one connection.
 ///
-/// Which rules apply depends on what the connection reports: a subscription
-/// plan exposes usage windows, and a source that declares budget periods
-/// exposes spend. Pops the edited thresholds, or null when dismissed; rules
-/// for undeclared periods return unchanged.
+/// The source declaration controls which rule editors are available.
 class ConnectionAlertsDialog extends StatefulWidget {
   const ConnectionAlertsDialog({
     super.key,
     required this.connectionTitle,
     required this.connection,
     required this.thresholds,
-    required this.budgetPeriods,
+    required this.declaration,
     this.planWindows = const [],
   });
 
@@ -25,8 +23,7 @@ class ConnectionAlertsDialog extends StatefulWidget {
   final ProviderConnectionId connection;
   final ConnectionAlertThresholds thresholds;
 
-  /// The budget periods this connection's source declares.
-  final List<String> budgetPeriods;
+  final BudgetDeclaration declaration;
   final List<AllowanceState> planWindows;
 
   @override
@@ -92,7 +89,10 @@ class _ConnectionAlertsDialogState extends State<ConnectionAlertsDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final isPlan = widget.connection.kind == ConnectionKind.plan;
+    final declaration = widget.declaration;
+    final hasAllowanceRules =
+        declaration.supportsPlanAllowances ||
+        declaration.supportsPurchasedAllowances;
     return Form(
       key: _formKey,
       child: NotificationListener<ScrollMetricsNotification>(
@@ -100,15 +100,27 @@ class _ConnectionAlertsDialogState extends State<ConnectionAlertsDialog> {
         child: _ConnectionDialog(
           title: 'Alerts · ${widget.connectionTitle}',
           intro:
-              isPlan
+              declaration.supportsPlanAllowances
                   ? 'Opt-in · alert at the chosen % left. Windows without an '
                       'override use Plan. Changing Plan keeps window overrides.'
+                  : hasAllowanceRules
+                  ? 'Opt-in · alert at the chosen % left.'
                   : 'Opt-in · fire when this connection’s remaining budget reaches '
                       'the chosen % left. Other providers do not count.',
           onSave: _save,
           editors: [
-            if (isPlan) ..._planEditors(),
-            if (widget.budgetPeriods.isNotEmpty) ..._budgetEditors(),
+            if (declaration.supportsPlanAllowances) ..._planEditors(),
+            if (declaration.supportsPurchasedAllowances)
+              AlertPercentThresholdEditor(
+                key: _key('purchased'),
+                title: 'Purchased',
+                value: _draft.purchased,
+                onChanged:
+                    (purchased) => setState(
+                      () => _draft = _draft.copyWith(purchased: purchased),
+                    ),
+              ),
+            ..._budgetEditors(),
           ],
         ),
       ),
@@ -126,14 +138,6 @@ class _ConnectionAlertsDialogState extends State<ConnectionAlertsDialog> {
       ),
       for (final id in {..._knownWindows.keys, ..._draft.planWindows.keys})
         _windowEditor(id),
-      AlertPercentThresholdEditor(
-        key: _key('purchased'),
-        title: 'Purchased',
-        value: _draft.purchased,
-        onChanged:
-            (purchased) =>
-                setState(() => _draft = _draft.copyWith(purchased: purchased)),
-      ),
     ];
   }
 
@@ -152,11 +156,12 @@ class _ConnectionAlertsDialogState extends State<ConnectionAlertsDialog> {
       key: ValueKey((widget.connection.storageKey, id, AllowanceSource.plan)),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(
-          available
-              ? 'Plan window'
-              : 'Unavailable window · not reported in the current snapshot.',
-        ),
+        Text(switch ((available, window?.usedPercent)) {
+          (false, _) =>
+            'Unavailable window · not reported in the current snapshot.',
+          (true, null) => 'Plan window · reading unavailable.',
+          (true, _) => 'Plan window',
+        }),
         const SizedBox(height: 8),
         AlertPercentThresholdEditor(
           key: _key('plan/$id'),
@@ -178,7 +183,7 @@ class _ConnectionAlertsDialogState extends State<ConnectionAlertsDialog> {
 
   List<Widget> _budgetEditors() {
     return [
-      for (final period in _BudgetPeriod.declared(widget.budgetPeriods))
+      for (final period in _BudgetPeriod.declared(widget.declaration.periods))
         AlertPercentThresholdEditor(
           key: _key(period.name),
           title: period.label,

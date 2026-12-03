@@ -480,7 +480,11 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
       _showMessage('Could not update alert thresholds');
       return;
     }
-    final periods = _budgetPeriods(connection.id);
+    final declaration = PhoneLiveBindings.budgetDeclarations.forSource(
+      connection.id.storageKey,
+    );
+    if (declaration == null) return;
+    final periods = declaration.periods;
     final windows = ValueNotifier(_planWindows(connection.id));
     _alertConnection = connection.id;
     _alertWindows = windows;
@@ -496,7 +500,7 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
                     connectionTitle: connection.sourceTitle,
                     connection: connection.id,
                     thresholds: thresholds,
-                    budgetPeriods: periods,
+                    declaration: declaration,
                     planWindows: catalogue,
                   ),
             ),
@@ -531,14 +535,21 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
       }
       final latest = current.forConnection(connection.id);
       var next = latest;
-      if (connection.id.kind == ConnectionKind.plan) {
+      if (declaration.supportsPlanAllowances ||
+          declaration.supportsPurchasedAllowances) {
         if (!latest.samePlanAlerts(thresholds)) {
           throw StateError('Plan alerts changed during editing');
         }
         next = next.copyWith(
-          plan: result.plan,
-          planWindows: result.planWindows,
-          purchased: result.purchased,
+          plan: declaration.supportsPlanAllowances ? result.plan : latest.plan,
+          planWindows:
+              declaration.supportsPlanAllowances
+                  ? result.planWindows
+                  : latest.planWindows,
+          purchased:
+              declaration.supportsPurchasedAllowances
+                  ? result.purchased
+                  : latest.purchased,
         );
       }
       // Only declared periods take edits; hidden thresholds keep their rules.
@@ -555,7 +566,8 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
   List<AllowanceState> _planWindows(ProviderConnectionId connection) => [
     for (final account in widget.snapshot?.accounts ?? <ProviderSnapshot>[])
       if (_connectionKey(account) == connection.storageKey)
-        for (final allowance in account.allowances)
+        for (final allowance in PhoneLiveBindings.budgetDeclarations
+            .allowancesOf(account))
           if (allowance.source == AllowanceSource.plan) allowance,
   ];
 
@@ -627,15 +639,27 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
     required Widget status,
     List<Widget> leading = const [],
   }) {
-    final periods = _budgetPeriods(connection.id);
+    final declaration = PhoneLiveBindings.budgetDeclarations.forSource(
+      connection.id.storageKey,
+    );
+    final periods = declaration?.periods ?? const [];
+    final offersPlan = declaration?.supportsPlanAllowances ?? false;
+    final offersPurchased = declaration?.supportsPurchasedAllowances ?? false;
     final saved = widget.alertThresholds?.forConnection(connection.id);
-    // Undeclared periods keep their saved rules but mark nothing.
-    final settings = saved == null ? null : declaredBudgetRules(saved, periods);
+    final settings =
+        saved == null
+            ? null
+            : declaredBudgetRules(saved, periods).copyWith(
+              plan: offersPlan ? saved.plan : const AlertPercentThreshold(),
+              planWindows: offersPlan ? saved.planWindows : const {},
+              purchased:
+                  offersPurchased
+                      ? saved.purchased
+                      : const AlertPercentThreshold(),
+            );
     // Only a source that declares budget periods can be held to a limit.
     final offersBudget = periods.isNotEmpty;
-    // Alerts need a Plan or a declared period; otherwise nothing is editable.
-    final offersAlerts =
-        offersBudget || connection.id.kind == ConnectionKind.plan;
+    final offersAlerts = offersBudget || offersPlan || offersPurchased;
 
     return (
       actions: [

@@ -70,11 +70,9 @@ model breakdown. Codex plan supports credits and daily token activity without Pl
 or requests. Claude and Cursor plans support allowances/credits without reporting buckets,
 tokens, requests or cost. Anthropic reporting supports cost, tokens, daily/hourly usage,
 daily cost, usage model and workspace breakdowns, without credits or requests. Cursor Team
-supports cost, requests and daily usage/cost without plan credits or tokens. Optional missing
-values do not disable supported descriptors. Synthetic Mock capabilities remain separate.
-One adapter registration supplies capabilities and optional polling guidance. FFI exports
-registered adapter declarations plus Mock. Automatic polling uses the effective live
-phone routes and declared floors. The Cursor Team freshness note stays non-clamping.
+supports cost, requests and daily usage/cost without plan credits or tokens. One adapter
+registration supplies capabilities and optional polling guidance. Automatic polling uses
+the effective live phone routes and declared floors. Cursor Team's freshness note stays non-clamping.
 
 Existing normalization and tests live under `openai/{plan,platform}.rs`,
 `anthropic/{plan,platform}.rs` and `cursor/{plan,platform}.rs` in
@@ -177,13 +175,16 @@ unit there.
 
 ## Capability-adaptive presentation
 
-The dashboard renders only the metrics that the currently connected providers can report. The
-per-provider capability tables below are the source of truth for what each connection contributes.
-
-- A metric no connected provider supports is hidden, not rendered as a placeholder. One row keeps a
-  `?` affordance that names the connection to add and deep-links to Providers.
-- `Unknown` is reserved for transient provider state: a connection that has not synced yet or whose
-  last sync failed. It stays on the status indicator rather than on values.
+- The phone uses the registered source declaration for history charts, model panels, purchased
+  balances, budgets and Plan and Purchased alert editors. Supported sections stay visible
+  while readings are unavailable. Unsupported metrics have no editor or active slot.
+  Saved unsupported widget choices remain removable. The `?` affordance opens Providers.
+- Plan adapters declare the applicable window ID and label in the existing allowance row
+  once the account report establishes that window or pool. A missing percentage stays unknown.
+  For Cursor, either pool field establishes the two-pool shape, even with a null reading. Saved
+  selections resume under the same IDs when readings return. Claude scoped windows and Codex
+  additional limits require their own report evidence. Legacy unresolved accounts retain
+  their reported details without obtaining declarations from a sibling.
 - With no connections configured, the dashboard shows a single "Connect a provider" call to action.
   Saved alert rules or local limits leave this deliberately idle dashboard and its watch summary
   healthy. They supply neither reporting data nor evidence of successful sync; genuinely Unknown,
@@ -193,9 +194,9 @@ per-provider capability tables below are the source of truth for what each conne
   declare Today, Week and Month including the current day; Anthropic Organization declares
   Week and Month through the last completed UTC day; Plan sources declare none. A
   completed-day snapshot carries its exclusive coverage end as `budgetCoverageEndExclusive`;
-  current-day snapshots omit it. `ward_pulse_budget_declarations_result_json` exports the
-  declarations by connection storage key, including `mock.plan`, and the Dart bindings read
-  them with `loadBudgetDeclarationsJson`. Undeclared periods are unavailable, never zero.
+  current-day snapshots omit it. `ward_pulse_budget_declarations_result_json` keeps the
+  budget envelope and fields and exports the additional capabilities by storage key, including
+  `mock.plan`. The Dart bindings read it with `loadBudgetDeclarationsJson`.
 - Debug **Mock data** loads a seeded multi-provider demo (OpenAI, Codex, Claude plan + platform,
   Cursor plan + platform) so the full dashboard stays reviewable without live credentials.
   Toggling Mock data or refreshing manually reshuffles utilization. Automatic sync keeps the
@@ -749,7 +750,7 @@ usage bar. Selected known exhausted pools remain on the watch as 0% left with em
 tracks; unknown or unavailable pools are not fabricated as zero.
 
 Recovery descriptors for the qualified two-pool shape each require only that pool. A partial
-split remains incomplete for its reported targets. The combined shape requires its one
+split retains both window IDs and leaves recovery incomplete. The combined shape requires its one
 aggregate allowance; disagreement about exhaustion between its combined percentage and
 amount-derived percentage leaves that target incomplete. Purchased capacity supplies no Plan-recovery permission. These
 relationships are adapter evidence, not provider-name policy in the shared core.

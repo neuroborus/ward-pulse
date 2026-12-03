@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ward_pulse_phone/dashboard/dashboard_models.dart';
 import 'package:ward_pulse_phone/providers/alert_threshold_dialogs.dart';
+import 'package:ward_pulse_phone/providers/budget_declarations.dart';
 import 'package:ward_pulse_phone/providers/claude_account_service.dart';
 import 'package:ward_pulse_phone/providers/codex_account_service.dart';
 import 'package:ward_pulse_phone/providers/provider_connection.dart';
@@ -148,6 +149,25 @@ void main() {
       expect(outcome.rules!.plan.at, isNull);
     },
   );
+
+  testWidgets('a Plan source without Purchased keeps its saved rule hidden', (
+    tester,
+  ) async {
+    final outcome = await _openAlerts(
+      tester,
+      supportsPurchasedAllowances: false,
+      rules: const ConnectionAlertThresholds(
+        purchased: AlertPercentThreshold(at: 60),
+      ),
+    );
+    expect(_editor('Plan'), findsOneWidget);
+    expect(_editor('Purchased'), findsNothing);
+    await _choose(tester, 'Plan', '50% left');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(outcome.rules!.plan.at, 50);
+    expect(outcome.rules!.purchased.at, 60);
+  });
 
   testWidgets('Cancel and barrier dismissal discard custom window drafts', (
     tester,
@@ -618,8 +638,10 @@ Future<_AlertOutcome> _openAlerts(
   ProviderConnectionId connection = ProviderConnections.codexPlan,
   List<String> budgetPeriods = const [],
   List<AllowanceState> windows = const [],
+  bool? supportsPurchasedAllowances,
 }) async {
   final outcome = _AlertOutcome();
+  final source = shippedBudgetDeclarations.forSource(connection.storageKey)!;
   await tester.pumpWidget(
     MaterialApp(
       home: Scaffold(
@@ -634,7 +656,15 @@ Future<_AlertOutcome> _openAlerts(
                           connectionTitle: connectionTitle,
                           connection: connection,
                           thresholds: rules,
-                          budgetPeriods: budgetPeriods,
+                          declaration: BudgetDeclaration(
+                            periods: budgetPeriods,
+                            spendCoverage: source.spendCoverage,
+                            supportsPlanAllowances:
+                                source.supportsPlanAllowances,
+                            supportsPurchasedAllowances:
+                                supportsPurchasedAllowances ??
+                                source.supportsPurchasedAllowances,
+                          ),
                           planWindows: windows,
                         ),
                   );

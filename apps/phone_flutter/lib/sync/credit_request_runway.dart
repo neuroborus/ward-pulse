@@ -1,4 +1,5 @@
 import '../dashboard/dashboard_models.dart';
+import '../providers/budget_declarations.dart';
 import 'selected_data_freshness.dart';
 
 /// Internal credits-per-typical-request estimates for watch-ring **sort only**.
@@ -18,14 +19,20 @@ const Map<String, double> _creditsPerTypicalRequest = {
 /// runway.
 double? creditRequestRunwayForProvider(
   DashboardSnapshot snapshot,
-  String provider,
-) {
+  String provider, {
+  BudgetDeclarations? budgetDeclarations,
+}) {
   final cost = _creditsPerTypicalRequest[provider];
   if (cost == null || !cost.isFinite || cost <= 0) {
     return null;
   }
 
-  final remaining = purchasedCreditsRemainingForProvider(snapshot, provider);
+  final remaining =
+      resolvePurchasedCreditsForProvider(
+        snapshot,
+        provider,
+        budgetDeclarations: budgetDeclarations,
+      )?.remaining;
   if (remaining == null) {
     return null;
   }
@@ -45,8 +52,10 @@ double? purchasedCreditsRemainingForProvider(
 ({double remaining, List<SurfaceDataContributor> contributors})?
 resolvePurchasedCreditsForProvider(
   DashboardSnapshot snapshot,
-  String provider,
-) {
+  String provider, {
+  BudgetDeclarations? budgetDeclarations,
+}) {
+  final declarations = budgetDeclarations ?? BudgetDeclarations.current;
   final contributors = <SurfaceDataContributor>[];
   double total = 0;
   var sawFinite = false;
@@ -55,7 +64,7 @@ resolvePurchasedCreditsForProvider(
     if (account.provider != provider) {
       continue;
     }
-    for (final allowance in account.allowances) {
+    for (final allowance in declarations.allowancesOf(account)) {
       if (allowance.source != AllowanceSource.purchased) {
         continue;
       }

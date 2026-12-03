@@ -9,6 +9,9 @@ class UsageHistoryChart extends StatelessWidget {
     required this.buckets,
     this.title = 'Usage history',
     this.accent,
+    this.showCost = true,
+    this.showTokens = true,
+    this.showRequests = true,
   });
 
   final List<UsageBucket> buckets;
@@ -16,18 +19,22 @@ class UsageHistoryChart extends StatelessWidget {
 
   /// Provider family tint when the series belongs to one account; else theme primary.
   final Color? accent;
+  final bool showCost;
+  final bool showTokens;
+  final bool showRequests;
 
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final totalCost = _totalCost(buckets);
-    final totalTokens = _totalTokens(buckets);
-    final totalRequests = _totalRequests(buckets);
+    final totalCost = showCost ? _totalCost(buckets) : null;
+    final totalTokens = showTokens ? _totalTokens(buckets) : null;
+    final totalRequests = showRequests ? _totalRequests(buckets) : null;
     // Prefer complete money, tokens or requests before partial counts.
     final useTokens =
-        totalTokens != null ||
-        (totalRequests == null &&
-            buckets.any((bucket) => bucket.totalTokens != null));
+        showTokens &&
+        (totalTokens != null ||
+            (totalRequests == null &&
+                buckets.any((bucket) => bucket.totalTokens != null)));
     final values = <int?>[
       for (final bucket in buckets)
         if (totalCost != null)
@@ -35,7 +42,7 @@ class UsageHistoryChart extends StatelessWidget {
         else if (useTokens)
           bucket.totalTokens
         else
-          bucket.requests,
+          showRequests ? bucket.requests : null,
     ];
     final totalLabel =
         totalCost?.label ??

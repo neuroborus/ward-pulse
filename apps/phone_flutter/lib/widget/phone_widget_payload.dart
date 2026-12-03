@@ -83,16 +83,18 @@ PhoneWidgetPayload buildPhoneWidgetPayload(
   int maxSlots = phoneWidgetSlotCount,
   BudgetDeclarations? budgetDeclarations,
 }) {
+  final declarations = budgetDeclarations ?? BudgetDeclarations.current;
   final metrics = orderPhoneWidgetMetrics(
     resolvePhoneWidgetMetrics(
       snapshot,
       preferences,
-      budgetDeclarations: budgetDeclarations,
+      budgetDeclarations: declarations,
     ),
     maxSlots: maxSlots,
   );
   final credits = [
-    for (final metric in metrics) _phoneWidgetCredits(snapshot, metric.id),
+    for (final metric in metrics)
+      _phoneWidgetCredits(snapshot, metric, declarations),
   ];
   return PhoneWidgetPayload(
     stale: selectedDataIsStale(snapshot, [
@@ -102,14 +104,18 @@ PhoneWidgetPayload buildPhoneWidgetPayload(
     ]),
     rows: [
       for (var i = 0; i < metrics.length; i++)
-        _phoneWidgetRow(snapshot, metrics[i], creditsSuffix: credits[i]?.text),
+        _phoneWidgetRow(
+          metrics[i],
+          declarations,
+          creditsSuffix: credits[i]?.text,
+        ),
     ],
   );
 }
 
 PhoneWidgetRow _phoneWidgetRow(
-  DashboardSnapshot snapshot,
-  WatchRingMetric metric, {
+  WatchRingMetric metric,
+  BudgetDeclarations declarations, {
   String? creditsSuffix,
 }) {
   final provider = providerFromRingId(metric.id);
@@ -128,8 +134,15 @@ PhoneWidgetRow _phoneWidgetRow(
       metric.id == cursorOwnPoolId && metric.label == 'Cursor Models'
           ? 'Models'
           : metric.label;
-  final allowance = _phoneWidgetAllowance(snapshot, metric.id);
-  final extra = metric.id == 'allowance.claude.claude-extra-usage';
+  final allowance = metric.allowance;
+  final account = metric.account;
+  final extra =
+      account != null &&
+      allowance?.source == AllowanceSource.purchased &&
+      (allowance?.id ==
+              declarations.forAccount(account)?.monthlyPurchasedAllowance?.id ||
+          (declarations.displaysLegacyReadings(account) &&
+              metric.id == 'allowance.claude.claude-extra-usage'));
   return PhoneWidgetRow(
     label: metric.catalogTitle,
     familyLabel: family,
@@ -154,22 +167,32 @@ PhoneWidgetRow _phoneWidgetRow(
 /// Matches Wear Glance / face strips: append finite purchased `credits` on plan
 /// windows only. Purchased-meter rows (Extra usage, on-demand) already *are* the
 /// credit pool — do not repeat. Budgets and missing/unlimited balances omit.
-String? phoneWidgetCreditsSuffix(DashboardSnapshot snapshot, String metricId) =>
-    _phoneWidgetCredits(snapshot, metricId)?.text;
+String? phoneWidgetCreditsSuffix(DashboardSnapshot snapshot, String metricId) {
+  final declarations = BudgetDeclarations.current;
+  final metric =
+      phoneWidgetCatalog(
+        snapshot,
+        budgetDeclarations: declarations,
+      ).where((metric) => metric.id == metricId).lastOrNull;
+  return metric == null
+      ? null
+      : _phoneWidgetCredits(snapshot, metric, declarations)?.text;
+}
 
 ({String text, List<SurfaceDataContributor> contributors})? _phoneWidgetCredits(
   DashboardSnapshot snapshot,
-  String metricId,
+  WatchRingMetric metric,
+  BudgetDeclarations declarations,
 ) {
-  final provider = providerFromRingId(metricId);
-  if (provider == null) {
+  final provider = metric.account?.provider;
+  if (provider == null || metric.allowance?.source != AllowanceSource.plan) {
     return null;
   }
-  if (_phoneWidgetAllowance(snapshot, metricId)?.source ==
-      AllowanceSource.purchased) {
-    return null;
-  }
-  final credits = resolvePurchasedCreditsForProvider(snapshot, provider);
+  final credits = resolvePurchasedCreditsForProvider(
+    snapshot,
+    provider,
+    budgetDeclarations: declarations,
+  );
   if (credits == null || !credits.remaining.isFinite || credits.remaining < 0) {
     return null;
   }
@@ -177,29 +200,6 @@ String? phoneWidgetCreditsSuffix(DashboardSnapshot snapshot, String metricId) =>
     text: '${compactCreditCount(credits.remaining)} credits',
     contributors: credits.contributors,
   );
-}
-
-AllowanceState? _phoneWidgetAllowance(
-  DashboardSnapshot snapshot,
-  String metricId,
-) {
-  final provider = providerFromRingId(metricId);
-  if (provider == null) {
-    return null;
-  }
-  final stem = 'allowance.$provider.';
-  final allowanceId = metricId.substring(stem.length);
-  for (final account in snapshot.accounts) {
-    if (account.provider != provider) {
-      continue;
-    }
-    for (final allowance in account.allowances) {
-      if (allowance.id == allowanceId) {
-        return allowance;
-      }
-    }
-  }
-  return null;
 }
 
 /// Family accent matching [providerFamilyColor]; neutral grey when no family is

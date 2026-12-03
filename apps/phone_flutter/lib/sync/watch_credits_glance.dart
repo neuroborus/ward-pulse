@@ -1,4 +1,5 @@
 import '../dashboard/dashboard_models.dart';
+import '../providers/budget_declarations.dart';
 import 'selected_data_freshness.dart';
 
 /// Compact remaining purchased credits for the watch-face strip.
@@ -25,8 +26,10 @@ final class WatchCreditsGlance {
 
 /// Remaining purchased credits for the watch-face strip.
 WatchCreditsGlance? resolveWatchCreditsGlance(
-  Iterable<ProviderSnapshot> accounts,
-) {
+  Iterable<ProviderSnapshot> accounts, {
+  BudgetDeclarations? budgetDeclarations,
+}) {
+  final declarations = budgetDeclarations ?? BudgetDeclarations.current;
   String? unit;
   final providers = <String>{};
   final contributors = <SurfaceDataContributor>[];
@@ -34,7 +37,7 @@ WatchCreditsGlance? resolveWatchCreditsGlance(
   var sawFinite = false;
 
   for (final account in accounts) {
-    for (final allowance in account.allowances) {
+    for (final allowance in declarations.allowancesOf(account)) {
       if (allowance.source != AllowanceSource.purchased) {
         continue;
       }
@@ -82,11 +85,13 @@ WatchCreditsGlance? resolveWatchCreditsGlance(
 /// Unlike the widget sum, this channel also displays zero and unparsed values.
 SurfaceDataContributor? watchRingCreditContributor(
   Iterable<ProviderSnapshot> accounts,
-  String provider,
-) {
+  String provider, {
+  BudgetDeclarations? budgetDeclarations,
+}) {
+  final declarations = budgetDeclarations ?? BudgetDeclarations.current;
   for (final account in accounts) {
     if (account.provider != provider) continue;
-    for (final allowance in account.allowances) {
+    for (final allowance in declarations.allowancesOf(account)) {
       if (allowance.source == AllowanceSource.purchased &&
           !allowance.unlimited &&
           allowance.remaining?.unit == 'credits') {

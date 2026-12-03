@@ -744,7 +744,7 @@ void main() {
     );
     final later = freshnessAccount(
       'claude',
-      'anthropic.platform',
+      'historical.claude',
       status: ProviderStatus.stale,
       allowances: [
         freshnessAllowance('later', purchased: true, remaining: '7'),
@@ -763,7 +763,7 @@ void main() {
     ); // Standalone total is hidden by the ring.
     final zero = freshnessAccount(
       'claude',
-      'anthropic.platform',
+      'historical.claude',
       allowances: [
         freshnessAllowance(
           'zero',
@@ -778,6 +778,62 @@ void main() {
       isTrue,
     );
   });
+
+  test(
+    'both Wear projections filter unsupported allowances and their freshness',
+    () {
+      final platform = freshnessAccount(
+        'claude',
+        'anthropic.platform',
+        status: ProviderStatus.stale,
+        allowances: [
+          freshnessAllowance('unsupported-window'),
+          freshnessAllowance(
+            'unsupported-credits',
+            purchased: true,
+            remaining: '99',
+          ),
+        ],
+      );
+      final plan = freshnessAccount(
+        'claude',
+        'anthropic.plan',
+        allowances: [
+          freshnessAllowance('claude-five-hour'),
+          freshnessAllowance('claude-seven-day', usedPercent: null),
+          freshnessAllowance('credits', purchased: true, remaining: '5'),
+        ],
+      );
+      final legacy = freshnessAccount(
+        'cursor',
+        'historical.cursor',
+        allowances: [freshnessAllowance('legacy-window')],
+      );
+      final snapshot = freshnessSnapshot([platform, plan, legacy]);
+      for (final ids in [
+        [claudePlanRingId],
+        [codexPlanRingId],
+      ]) {
+        final payload = WatchDashboardSummaryPayload.fromSnapshot(
+          snapshot,
+          WatchRingPreferences(selectedIds: ids),
+        );
+        for (final json in [payload.encode(), payload.encodeSummary()]) {
+          final body = jsonDecode(json) as Map<String, dynamic>;
+          final rows = body['allowances'] as List;
+          expect(rows.map((row) => row['label']), [
+            'Claude · claude-five-hour',
+            'Claude · claude-seven-day',
+            'Claude · credits',
+            'Cursor · legacy-window',
+          ]);
+          expect(rows[1]['usedPercent'], isNull);
+          expect(body['creditsGlance']['text'], '5');
+          expect(body['isStale'], isFalse);
+        }
+      }
+    },
+  );
 
   test('standalone Watch credits count only displayed contributors', () {
     final credits = freshnessAccount(

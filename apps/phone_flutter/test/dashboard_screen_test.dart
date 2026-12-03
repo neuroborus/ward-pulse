@@ -9,6 +9,7 @@ import 'package:ward_pulse_phone/charts/usage_history_chart.dart';
 import 'package:ward_pulse_phone/dashboard/dashboard_models.dart';
 import 'package:ward_pulse_phone/dashboard/dashboard_screen.dart';
 import 'package:ward_pulse_phone/dashboard/status_pill.dart';
+import 'package:ward_pulse_phone/providers/budget_declarations.dart';
 import 'package:ward_pulse_phone/providers/provider_connection.dart';
 import 'package:ward_pulse_phone/providers/connection_lifecycle.dart';
 import 'package:ward_pulse_phone/providers/connection_rejection_notice.dart';
@@ -886,9 +887,7 @@ void main() {
         );
         if (siblingSource == 'plan') {
           expect(
-            find.text(
-              'Purchased usage: no data reported by other connected plans.',
-            ),
+            find.text('Codex plan · Purchased balance unavailable.'),
             findsOneWidget,
           );
         }
@@ -1381,6 +1380,49 @@ void main() {
       );
     }
 
+    testWidgets(
+      'a Plan source without windows shows its own unavailable state',
+      (tester) async {
+        final emptyPlan =
+            account('codex')
+              ..['connection'] = ProviderConnections.codexPlan.storageKey
+              ..['allowances'] = <Object>[];
+        final sibling = account('cursor')
+          ..['connection'] = ProviderConnections.cursorPlan.storageKey;
+        await show(tester, snapshotOf([emptyPlan, sibling]));
+        expect(
+          find.text('Codex plan · Plan usage unavailable.'),
+          findsOneWidget,
+        );
+        expect(
+          find.text('Codex plan · Purchased balance unavailable.'),
+          findsOneWidget,
+        );
+        expect(find.text('Cursor plan · cursor plan'), findsOneWidget);
+        expect(find.byType(EmptyAllowanceCard), findsNothing);
+      },
+    );
+
+    testWidgets('an unresolved empty Codex record retains its legacy hint', (
+      tester,
+    ) async {
+      final legacy =
+          account('codex')
+            ..['connection'] = ProviderConnections.openAiPlatform.storageKey
+            ..['allowances'] = <Object>[]
+            ..['credits'] = <Object>[];
+      await show(tester, snapshotOf([legacy]));
+      expect(
+        find.text(
+          'No purchased credits were reported for the connected account.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Plan usage'), findsNothing);
+      expect(find.text('Codex plan · Plan usage unavailable.'), findsNothing);
+      expect(find.byType(UsageHistoryChart), findsNothing);
+    });
+
     testWidgets('formats singular, plural and unknown model request counts', (
       tester,
     ) async {
@@ -1452,40 +1494,60 @@ void main() {
       final charts = tester.widgetList<UsageHistoryChart>(
         find.byType(UsageHistoryChart),
       );
-      expect(charts, hasLength(6));
+      expect(charts, hasLength(4));
       // No cross-source buckets, even when both accounts have the same kind.
       expect(charts.map((chart) => chart.buckets.single.requests), [
         13,
-        14,
         15,
-        16,
         11,
         12,
       ]);
-      for (final (index, (_, _, title)) in cases.indexed) {
+      for (final (index, (connection, _, title)) in cases.indexed) {
+        final declaration =
+            shippedBudgetDeclarations.forSource(connection.storageKey)!;
         final caption = find.text(title);
-        final chart = tester.widget<UsageHistoryChart>(
-          find.widgetWithText(UsageHistoryChart, '$title · Usage history'),
+        final chartFinder = find.widgetWithText(
+          UsageHistoryChart,
+          '$title · Usage history',
         );
-        expect(chart.buckets.single.requests, 11 + index);
         final modelTitle = find.text('$title · Model usage');
         final model = find.text('model-$index');
         final history = find.text('${11 + index} requests');
         expect(caption, findsOneWidget);
+        if (declaration.supportsUsageHistory) {
+          expect(
+            tester
+                .widget<UsageHistoryChart>(chartFinder)
+                .buckets
+                .single
+                .requests,
+            11 + index,
+          );
+          expect(
+            tester.getTopLeft(caption).dy,
+            lessThan(tester.getTopLeft(chartFinder).dy),
+          );
+        } else {
+          expect(chartFinder, findsNothing);
+        }
+        expect(
+          history,
+          declaration.supportsRequests ? findsOneWidget : findsNothing,
+        );
+        if (!declaration.supportsModelBreakdown) {
+          expect(model, findsNothing);
+          expect(modelTitle, findsNothing);
+          continue;
+        }
         expect(model, findsOneWidget);
         expect(modelTitle, findsOneWidget);
-        expect(history, findsOneWidget);
         final panel = find.ancestor(of: model, matching: find.byType(Card));
         expect(
           find.descendant(of: panel, matching: find.textContaining('model-')),
           findsOneWidget,
         );
         expect(
-          tester.getTopLeft(caption).dy,
-          lessThan(tester.getTopLeft(history).dy),
-        );
-        expect(
-          tester.getTopLeft(history).dy,
+          tester.getTopLeft(chartFinder).dy,
           lessThan(tester.getTopLeft(modelTitle).dy),
         );
         expect(
@@ -1658,7 +1720,8 @@ void main() {
             expect(inPeriod('month', 'Local cap: USD 500.00'), findsOneWidget);
             expect(
               tester
-                  .widget<UsageHistoryChart>(find.byType(UsageHistoryChart))
+                  .widgetList<UsageHistoryChart>(find.byType(UsageHistoryChart))
+                  .singleWhere((chart) => chart.showCost)
                   .buckets
                   .single
                   .cost
@@ -1846,6 +1909,17 @@ void main() {
     testWidgets('keeps meters and history separate within a connection', (
       tester,
     ) async {
+      BudgetDeclarations.debugOverride = budgetDeclarationsWith({
+        ProviderConnections.claudePlan.storageKey: BudgetDeclaration(
+          periods: const [],
+          spendCoverage: BudgetSpendCoverage.currentDay,
+          supportsPlanAllowances: true,
+          supportsPurchasedAllowances: true,
+          supportsUsageBuckets: true,
+          supportsRequests: true,
+          supportsUsageModelBreakdown: true,
+        ),
+      });
       final accounts = [account('claude'), account('claude')];
       for (final (index, data) in accounts.indexed) {
         data['accountId'] = 'source-$index';
@@ -1920,7 +1994,7 @@ void main() {
       expect(find.byType(Badge), findsNothing);
     });
 
-    testWidgets('retains fallback accounts and omits empty histories', (
+    testWidgets('retains fallback data and shows declared empty histories', (
       tester,
     ) async {
       final mock = account('mock', status: 'stale');
@@ -1935,15 +2009,16 @@ void main() {
 
       expect(find.text('Mock'), findsOneWidget);
       expect(find.text('other'), findsOneWidget);
-      expect(find.text('Mock · mock plan'), findsOneWidget);
+      expect(find.text('Mock · mock plan'), findsNothing);
       expect(find.text('other · Model usage'), findsOneWidget);
       expect(
-        tester.widget<UsageHistoryChart>(find.byType(UsageHistoryChart)).title,
-        'other · Usage history',
+        find.widgetWithText(UsageHistoryChart, 'other · Usage history'),
+        findsOneWidget,
       );
       expect(find.text('fallback-model'), findsOneWidget);
       expect(find.text('Cursor'), findsOneWidget);
-      expect(find.byType(UsageHistoryChart), findsOneWidget);
+      expect(find.byType(UsageHistoryChart), findsNWidgets(2));
+      expect(find.text('No usage history'), findsOneWidget);
       expect(dashboardProblems(snapshotOf([mock, other])).first, 'mock');
     });
 
@@ -2057,7 +2132,7 @@ void main() {
           ),
           findsOneWidget,
         );
-        expect(find.byType(UsageHistoryChart), findsOneWidget);
+        expect(find.byType(UsageHistoryChart), findsNWidgets(2));
         expect(
           find.textContaining('${failure.connectionLabel}: Access denied'),
           findsOneWidget,
@@ -2071,7 +2146,8 @@ void main() {
           snapshotOf([failed]).withReportingOutcomes([failure]),
         );
         expect(find.text('OpenAI'), findsOneWidget);
-        expect(find.byType(UsageHistoryChart), findsNothing);
+        expect(find.byType(UsageHistoryChart), findsOneWidget);
+        expect(find.text('No usage history'), findsOneWidget);
         expect(dashboardProblems(snapshotOf([failed])).sections, 1);
       },
     );

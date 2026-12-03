@@ -357,7 +357,7 @@ String reconcilePlanRecoveriesJson(String snapshotJson, String pendingJson) {
   return _bindings.reconcilePlanRecoveriesJson(snapshotJson, pendingJson);
 }
 
-/// Each source's budget and automatic polling declarations by connection.
+/// Source capabilities, budget periods and automatic polling by connection.
 String loadBudgetDeclarationsJson() {
   return _bindings.loadBudgetDeclarationsJson();
 }

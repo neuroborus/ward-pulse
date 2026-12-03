@@ -43,7 +43,11 @@ void main() {
 
   test('keeps Claude and Cursor plan-only out of spend surfaces', () {
     final claudePlan = ConnectedCapabilities.fromAccounts([
-      _account('claude', allowances: true),
+      _account(
+        'claude',
+        connection: ProviderConnections.claudePlan,
+        buckets: true,
+      ),
     ]);
     expect(claudePlan.showAllowances, isTrue);
     expect(claudePlan.showBudgets, isFalse);
@@ -56,7 +60,7 @@ void main() {
       _account(
         'cursor',
         connection: ProviderConnections.cursorPlatform,
-        buckets: true,
+        allowances: true,
       ),
     ]);
     expect(cursorTeam.showBudgets, isTrue);

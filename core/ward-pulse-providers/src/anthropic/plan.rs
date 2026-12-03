@@ -16,15 +16,23 @@ use ward_pulse_core::model::{
 use ward_pulse_core::time::DateTimeUtc;
 
 use crate::allowance::{credits_from_cents, percent_status, worst_status};
-use crate::{BucketCapabilities, BudgetSpendCoverage, ProviderCapabilities};
+use crate::{BucketCapabilities, BudgetSpendCoverage, ProviderCapabilities, PurchasedAllowance};
 
 pub const PROVIDER_NAME: &str = "Claude";
+
+const EXTRA_USAGE_ID: &str = "claude-extra-usage";
+const EXTRA_USAGE_LABEL: &str = "Extra usage";
 
 pub(crate) const CAPABILITIES: ProviderCapabilities = ProviderCapabilities {
     supports_cost: false,
     supports_tokens: false,
     supports_requests: false,
     supports_credits: true,
+    supports_plan_allowances: true,
+    purchased_allowance: PurchasedAllowance::MonthlyUsage {
+        id: EXTRA_USAGE_ID,
+        label: EXTRA_USAGE_LABEL,
+    },
     usage_buckets: BucketCapabilities::NONE,
     cost_buckets: BucketCapabilities::NONE,
     supports_usage_model_breakdown: false,
@@ -131,9 +139,9 @@ pub fn claude_provider_snapshot_from_report_json(
         };
         allowances.push(AllowanceState {
             recovery_requirements: None,
-            id: "claude-extra-usage".to_string(),
+            id: EXTRA_USAGE_ID.to_string(),
             source: AllowanceSource::Purchased,
-            label: "Extra usage".to_string(),
+            label: EXTRA_USAGE_LABEL.to_string(),
             used_percent: extra.utilization,
             used,
             limit,
@@ -205,7 +213,7 @@ fn plan_window(
         id: id.to_string(),
         source: AllowanceSource::Plan,
         label: label.to_string(),
-        used_percent: Some(window.utilization),
+        used_percent: window.utilization,
         used: None,
         limit: None,
         remaining: None,
@@ -216,7 +224,7 @@ fn plan_window(
             .as_deref()
             .map(parse_timestamp)
             .transpose()?,
-        status: percent_status(Some(window.utilization)),
+        status: percent_status(window.utilization),
     })
 }
 
@@ -414,7 +422,7 @@ struct RawReport {
 
 #[derive(Debug, Deserialize)]
 struct RawWindow {
-    utilization: f64,
+    utilization: Option<f64>,
     #[serde(default)]
     resets_at: Option<String>,
 }
@@ -1151,13 +1159,29 @@ mod tests {
     }
 
     #[test]
+    fn keeps_an_account_window_when_its_utilization_is_missing() {
+        let report = json!({
+            "generated_at": "2026-12-03T00:00:00Z",
+            "five_hour": null,
+            "seven_day": {"utilization": null},
+        });
+        let normalized = claude_provider_snapshot_from_report_json(&report.to_string()).unwrap();
+        let windows = &normalized.provider_snapshot.allowances;
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].id, "claude-seven-day");
+        assert_eq!(windows[0].label, "Weekly plan");
+        assert_eq!(windows[0].used_percent, None);
+        assert_eq!(windows[0].status, ProviderStatus::Unknown);
+    }
+
+    #[test]
     fn propagates_reset_errors_without_exposing_the_input() {
         let error = plan_window(
             "claude-five-hour",
             "5-hour session",
             300,
             RawWindow {
-                utilization: 42.5,
+                utilization: Some(42.5),
                 resets_at: Some("invalid-reset".to_string()),
             },
         )

@@ -19,7 +19,8 @@ pub use mock::{
     DebugDemoDashboardError,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BucketCapabilities {
     pub daily: bool,
     pub hourly: bool,
@@ -50,12 +51,28 @@ pub enum BudgetSpendCoverage {
     CompletedDays,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// How a source presents purchased allowances, if it reports them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PurchasedAllowance {
+    None,
+    Balance,
+    MonthlyUsage {
+        id: &'static str,
+        label: &'static str,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ProviderCapabilities {
     pub supports_cost: bool,
     pub supports_tokens: bool,
     pub supports_requests: bool,
     pub supports_credits: bool,
+    /// The adapter can declare account-scoped Plan windows as allowance rows.
+    pub supports_plan_allowances: bool,
+    pub purchased_allowance: PurchasedAllowance,
     pub usage_buckets: BucketCapabilities,
     pub cost_buckets: BucketCapabilities,
     pub supports_usage_model_breakdown: bool,
@@ -63,7 +80,9 @@ pub struct ProviderCapabilities {
     pub supports_workspace_breakdown: bool,
     pub supports_active_agents: bool,
     /// Budget periods this source can report spend for, in display order.
+    #[serde(rename = "periods")]
     pub budget_periods: &'static [BudgetPeriod],
+    #[serde(rename = "spendCoverage")]
     pub budget_spend_coverage: BudgetSpendCoverage,
 }
 
@@ -358,13 +377,18 @@ mod tests {
         let mock = mock_capabilities();
         assert_eq!(
             (mock.usage_buckets, mock.cost_buckets),
-            (BucketCapabilities::NONE, BucketCapabilities::NONE)
+            (
+                BucketCapabilities::DAILY_AND_HOURLY,
+                BucketCapabilities::DAILY_AND_HOURLY,
+            )
         );
 
         let codex = connection_capabilities(ProviderConnectionId::OpenAiPlan).unwrap();
         assert_eq!(codex.usage_buckets, BucketCapabilities::DAILY);
         assert!(codex.supports_tokens);
         assert!(codex.supports_credits);
+        assert!(codex.supports_plan_allowances);
+        assert_eq!(codex.purchased_allowance, PurchasedAllowance::Balance);
         assert!(!codex.supports_cost);
         assert!(!codex.supports_requests);
         assert_eq!(codex.cost_buckets, BucketCapabilities::NONE);
@@ -382,6 +406,7 @@ mod tests {
         ] {
             let plan = connection_capabilities(id).unwrap();
             assert!(plan.supports_credits);
+            assert!(plan.supports_plan_allowances);
             assert!(!plan.supports_cost);
             assert!(!plan.supports_tokens);
             assert!(!plan.supports_requests);
@@ -397,6 +422,7 @@ mod tests {
         assert!(anthropic.supports_tokens);
         assert!(!anthropic.supports_requests);
         assert!(!anthropic.supports_credits);
+        assert!(!anthropic.supports_plan_allowances);
         assert_eq!(
             anthropic.usage_buckets,
             BucketCapabilities::DAILY_AND_HOURLY

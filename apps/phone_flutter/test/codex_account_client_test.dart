@@ -51,6 +51,13 @@ void main() {
         expect((main['evidence'] as Map)['secondary'], state);
         expect((main['evidence'] as Map)['allowed'], isTrue);
       }
+      root['secondary_window'] = {'limit_window_seconds': 604800};
+      final missing = await _normalizeUsage(raw);
+      final main = (missing['rateLimits'] as Map)['rateLimits'] as Map;
+      expect((main['evidence'] as Map)['secondary'], 'unavailable');
+      expect((main['secondary'] as Map)['usedPercent'], isNull);
+      expect((main['secondary'] as Map)['windowDurationMins'], 10080);
+      root.remove('secondary_window');
       root['allowed'] = 'true';
       final additional = raw['additional_rate_limits'] as List;
       additional.add(additional.first);

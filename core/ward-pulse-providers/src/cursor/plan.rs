@@ -15,7 +15,7 @@ use ward_pulse_core::model::{
 use ward_pulse_core::time::DateTimeUtc;
 
 use crate::allowance::{credits_from_cents, percent_status, worst_status};
-use crate::{BucketCapabilities, BudgetSpendCoverage, ProviderCapabilities};
+use crate::{BucketCapabilities, BudgetSpendCoverage, ProviderCapabilities, PurchasedAllowance};
 
 pub const PROVIDER_NAME: &str = "Cursor";
 
@@ -24,6 +24,8 @@ pub(crate) const CAPABILITIES: ProviderCapabilities = ProviderCapabilities {
     supports_tokens: false,
     supports_requests: false,
     supports_credits: true,
+    supports_plan_allowances: true,
+    purchased_allowance: PurchasedAllowance::Balance,
     usage_buckets: BucketCapabilities::NONE,
     cost_buckets: BucketCapabilities::NONE,
     supports_usage_model_breakdown: false,
@@ -69,9 +71,9 @@ impl StdError for CursorPlanReportError {
 /// Normalizes a sanitized Cursor dashboard usage-summary payload.
 ///
 /// Pro+ / Ultra dashboards expose two included plan pools (`autoPercentUsed` =
-/// Cursor Models, `apiPercentUsed` = Other Models). When either pool percent is
-/// present, emit those as separate plan allowances. Older payloads without pool
-/// percents keep a single combined "Plan usage" bar.
+/// Cursor Models, `apiPercentUsed` = Other Models). Either field identifies a
+/// split report, even when its reading is null. Older payloads without either
+/// field keep a single combined "Plan usage" bar.
 pub fn cursor_plan_snapshot_from_report_json(
     report_json: &str,
 ) -> Result<CursorPlanReportSnapshot, CursorPlanReportError> {
@@ -87,9 +89,11 @@ pub fn cursor_plan_snapshot_from_report_json(
         .and_then(|usage| usage.plan.as_ref())
         .filter(|plan| plan.enabled.unwrap_or(true))
     {
-        let has_pool_percents = plan.auto_percent_used.is_some() || plan.api_percent_used.is_some();
-        let complete = if has_pool_percents {
-            plan.auto_percent_used.is_some() && plan.api_percent_used.is_some()
+        let split = plan.auto_percent_used.is_some() || plan.api_percent_used.is_some();
+        let auto_percent = plan.auto_percent_used.flatten();
+        let api_percent = plan.api_percent_used.flatten();
+        let complete = if split {
+            auto_percent.is_some() && api_percent.is_some()
         } else {
             let measured = percent_of(plan.used, plan.limit);
             let conflict = match (plan.total_percent_used, measured) {
@@ -98,25 +102,21 @@ pub fn cursor_plan_snapshot_from_report_json(
             };
             !conflict && (plan.total_percent_used.is_some() || measured.is_some() || unlimited)
         };
-        if has_pool_percents {
-            if let Some(used_percent) = plan.auto_percent_used {
-                allowances.push(plan_pool_allowance(
-                    "cursor-plan-models",
-                    "Cursor Models",
-                    used_percent,
-                    unlimited,
-                    resets_at.clone(),
-                ));
-            }
-            if let Some(used_percent) = plan.api_percent_used {
-                allowances.push(plan_pool_allowance(
-                    "cursor-plan-other",
-                    "Other Models",
-                    used_percent,
-                    unlimited,
-                    resets_at.clone(),
-                ));
-            }
+        if split {
+            allowances.push(plan_pool_allowance(
+                "cursor-plan-models",
+                "Cursor Models",
+                auto_percent,
+                unlimited,
+                resets_at.clone(),
+            ));
+            allowances.push(plan_pool_allowance(
+                "cursor-plan-other",
+                "Other Models",
+                api_percent,
+                unlimited,
+                resets_at.clone(),
+            ));
         } else {
             let used_percent = plan
                 .total_percent_used
@@ -204,7 +204,7 @@ fn percent_of(used: Option<f64>, limit: Option<f64>) -> Option<f64> {
 fn plan_pool_allowance(
     id: &str,
     label: &str,
-    used_percent: f64,
+    used_percent: Option<f64>,
     unlimited: bool,
     resets_at: Option<DateTimeUtc>,
 ) -> AllowanceState {
@@ -215,14 +215,14 @@ fn plan_pool_allowance(
         id: id.to_string(),
         source: AllowanceSource::Plan,
         label: label.to_string(),
-        used_percent: Some(used_percent),
+        used_percent,
         used: None,
         limit: None,
         remaining: None,
         unlimited,
         window_minutes: None,
         resets_at,
-        status: percent_status(Some(used_percent)),
+        status: percent_status(used_percent),
     }
 }
 
@@ -260,12 +260,19 @@ struct RawMeter {
     limit: Option<f64>,
     #[serde(default)]
     remaining: Option<f64>,
-    #[serde(default)]
-    auto_percent_used: Option<f64>,
-    #[serde(default)]
-    api_percent_used: Option<f64>,
+    #[serde(default, deserialize_with = "present_percent")]
+    auto_percent_used: Option<Option<f64>>,
+    #[serde(default, deserialize_with = "present_percent")]
+    api_percent_used: Option<Option<f64>>,
     #[serde(default)]
     total_percent_used: Option<f64>,
+}
+
+// Serde's default handles an omitted field. A present null still names a pool.
+fn present_percent<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<f64>>, D::Error> {
+    Option::deserialize(deserializer).map(Some)
 }
 
 #[cfg(test)]
@@ -276,6 +283,39 @@ mod tests {
 
     const REPORT_FIXTURE: &str =
         include_str!("../../../../fixtures/providers/cursor/usage_summary.json");
+
+    #[test]
+    fn keeps_split_window_identity_when_both_readings_are_null() {
+        let mut report: serde_json::Value = serde_json::from_str(REPORT_FIXTURE).unwrap();
+        let normalize = |report: &serde_json::Value| {
+            cursor_plan_snapshot_from_report_json(&report.to_string())
+                .unwrap()
+                .provider_snapshot
+                .allowances
+                .into_iter()
+                .filter(|allowance| allowance.source == AllowanceSource::Plan)
+                .collect::<Vec<_>>()
+        };
+        let recovered = normalize(&report);
+        report["individualUsage"]["plan"]["autoPercentUsed"] = serde_json::Value::Null;
+        report["individualUsage"]["plan"]["apiPercentUsed"] = serde_json::Value::Null;
+        let unavailable = normalize(&report);
+        assert_eq!(unavailable.len(), 2);
+        for (window, recovered) in unavailable.iter().zip(&recovered) {
+            assert_eq!(window.id, recovered.id);
+            assert_eq!(window.label, recovered.label);
+            assert_eq!(window.used_percent, None);
+            assert_eq!(window.status, ProviderStatus::Unknown);
+            assert!(!window.recovery_requirements.as_ref().unwrap().complete);
+        }
+        let plan = report["individualUsage"]["plan"].as_object_mut().unwrap();
+        plan.remove("autoPercentUsed");
+        plan.remove("apiPercentUsed");
+        let combined = normalize(&report);
+        assert_eq!(combined.len(), 1);
+        assert_eq!(combined[0].id, "cursor-plan");
+        assert!(combined[0].used_percent.is_some());
+    }
 
     #[test]
     fn split_requirements_are_independent_and_partial_or_conflicting_shapes_are_unknown() {
@@ -297,13 +337,19 @@ mod tests {
         let plan = report["individualUsage"]["plan"].as_object_mut().unwrap();
         plan.remove("apiPercentUsed");
         let partial = cursor_plan_snapshot_from_report_json(&report.to_string()).unwrap();
-        assert!(
-            !partial.provider_snapshot.allowances[0]
-                .recovery_requirements
-                .as_ref()
-                .unwrap()
-                .complete
-        );
+        let partial_windows = &partial.provider_snapshot.allowances[..2];
+        assert!(partial_windows.iter().all(|allowance| !allowance
+            .recovery_requirements
+            .as_ref()
+            .unwrap()
+            .complete));
+        let unavailable = &partial_windows[1];
+        let recovered = &normalized.provider_snapshot.allowances[1];
+        assert_eq!(unavailable.id, recovered.id);
+        assert_eq!(unavailable.label, recovered.label);
+        assert_eq!(unavailable.used_percent, None);
+        assert_eq!(unavailable.status, ProviderStatus::Unknown);
+        assert_eq!(recovered.used_percent, Some(100.0));
         report["individualUsage"]["plan"]
             .as_object_mut()
             .unwrap()

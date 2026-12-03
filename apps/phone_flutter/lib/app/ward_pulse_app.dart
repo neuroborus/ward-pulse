@@ -2879,6 +2879,7 @@ class _DashboardHostState extends State<DashboardHost>
     final reason = watchRingCapacityReason(
       watchRingSelectionIds(snapshot, preferences, claudePlanPaused: paused),
       claudePlanPaused: paused,
+      snapshot: snapshot,
     );
     if (reason == null) return;
     await widget.watchSyncService.resume();

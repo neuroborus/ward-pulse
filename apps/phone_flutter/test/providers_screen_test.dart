@@ -2452,6 +2452,8 @@ void main() {
       ProviderConnections.cursorPlan.storageKey: BudgetDeclaration(
         periods: const ['week'],
         spendCoverage: BudgetSpendCoverage.currentDay,
+        supportsPlanAllowances: true,
+        supportsPurchasedAllowances: true,
       ),
     });
     injectBudgetDeclarations(declarations);

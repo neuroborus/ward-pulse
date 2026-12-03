@@ -221,7 +221,7 @@ void main() {
       bool unlimited = false,
     }) => freshnessAccount(
       'claude',
-      'anthropic.platform',
+      'historical.claude',
       status: ProviderStatus.stale,
       allowances: [
         freshnessAllowance(
@@ -260,6 +260,62 @@ void main() {
       unlimited.stale,
       isFalse,
     ); // Suppressed sums supply no displayed data.
+  });
+
+  test('widget row details and credits exclude an ineligible sibling', () {
+    const window = 'claude-five-hour';
+    const extra = 'claude-extra-usage';
+    final reset = DateTime.utc(2026, 12, 4);
+    AllowanceState detail(
+      String id, {
+      required bool plan,
+      required DateTime at,
+    }) => AllowanceState.fromJson({
+      ...freshnessAllowance(id, purchased: !plan, remaining: '4').toJson(),
+      'resetsAt': at.toIso8601String(),
+      'used': {'value': plan ? '1' : '2', 'unit': 'credits'},
+    });
+    final platform = freshnessAccount(
+      'claude',
+      'anthropic.platform',
+      status: ProviderStatus.stale,
+      allowances: [
+        detail(window, plan: false, at: DateTime.utc(2026, 12, 5)),
+        detail(extra, plan: false, at: DateTime.utc(2026, 12, 6)),
+      ],
+    );
+    final plan = freshnessAccount(
+      'claude',
+      'anthropic.plan',
+      allowances: [
+        detail(window, plan: true, at: reset),
+        AllowanceState.fromJson({
+          ...detail(extra, plan: false, at: reset).toJson(),
+          'used': {'value': '3', 'unit': 'credits'},
+        }),
+      ],
+    );
+    final legacy = freshnessAccount(
+      'claude',
+      'historical.claude',
+      allowances: [
+        freshnessAllowance('legacy-credits', purchased: true, remaining: '5'),
+      ],
+    );
+    final payload = buildPhoneWidgetPayload(
+      freshnessSnapshot([platform, plan, legacy]),
+      const PhoneWidgetPreferences(
+        selectedIds: ['allowance.claude.$window', 'allowance.claude.$extra'],
+      ),
+    );
+    final planRow = payload.rows.singleWhere((row) => row.poolLabel == window);
+    final extraRow = payload.rows.singleWhere((row) => row.poolLabel == extra);
+    expect(planRow.resetsAt, reset);
+    expect(planRow.creditsSuffix, '9 credits');
+    expect(extraRow.resetsAt, reset);
+    expect(extraRow.extraUsed?.value, '3');
+    expect(extraRow.creditsSuffix, isNull);
+    expect(payload.stale, isFalse);
   });
 
   test('consumed stale metrics mark both surfaces despite a healthy owner', () {

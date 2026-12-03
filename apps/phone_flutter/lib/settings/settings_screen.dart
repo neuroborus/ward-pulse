@@ -114,6 +114,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return watchRingCapacityReason(
       watchRingSelectionIds(snapshot, preferences, claudePlanPaused: paused),
       claudePlanPaused: paused,
+      snapshot: snapshot,
     );
   }
 

@@ -64,6 +64,48 @@ void main() {
     expect(watchRingCatalog(null), isEmpty);
   });
 
+  test(
+    'a declared pool keeps its saved identity when its reading recovers',
+    () {
+      final snapshot = _threePairSnapshot();
+      final cursor = snapshot.accounts.singleWhere(
+        (account) => account.source == ProviderConnections.cursorPlan,
+      );
+      final missing = {
+        ...cursor.toJson(),
+        'allowances': [
+          for (final allowance in cursor.allowances)
+            {
+              ...allowance.toJson(),
+              if (allowance.id == 'cursor-plan-other') 'usedPercent': null,
+            },
+        ],
+      };
+      final unavailable = snapshot.withAccounts([
+        ProviderSnapshot.fromJson(missing),
+      ]);
+      const watch = WatchRingPreferences(selectedIds: [cursorOtherPoolId]);
+      const widget = PhoneWidgetPreferences(selectedIds: [cursorOtherPoolId]);
+      final offered = watchRingCatalog(
+        unavailable,
+      ).singleWhere((metric) => metric.id == cursorOtherPoolId);
+      expect(offered.label, 'Other Models');
+      expect(offered.isAvailable, isFalse);
+      expect(watchRingSelectionIds(unavailable, watch), [cursorOtherPoolId]);
+      expect(resolveWatchRings(unavailable, watch), isEmpty);
+      final widgetMetric = phoneWidgetCatalog(
+        unavailable,
+      ).singleWhere((metric) => metric.id == cursorOtherPoolId);
+      expect(widgetMetric.isAvailable, isFalse);
+      expect(resolvePhoneWidgetMetrics(unavailable, widget), isEmpty);
+      expect(resolveWatchRings(snapshot, watch).single.id, cursorOtherPoolId);
+      expect(
+        resolvePhoneWidgetMetrics(snapshot, widget).single.isAvailable,
+        isTrue,
+      );
+    },
+  );
+
   test('offers exactly the declared Anthropic budget periods', () {
     final json = _planAndBudgetSnapshot().toJson();
     final platform = (json['accounts'] as List).last as Map<String, dynamic>;

@@ -1,16 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ward_pulse_phone/providers/budget_declarations.dart';
 
-final _currentDay = BudgetDeclaration(
-  periods: const ['today', 'week', 'month'],
-  spendCoverage: BudgetSpendCoverage.currentDay,
-  automaticPollMinimum: const Duration(minutes: 5),
-);
-final _none = BudgetDeclaration(
-  periods: const [],
-  spendCoverage: BudgetSpendCoverage.currentDay,
-  automaticPollMinimum: const Duration(minutes: 5),
-);
+const _allPeriods = ['today', 'week', 'month'];
 
 /// The declarations the Rust adapters publish, injected so a test does not
 /// load them through FFI.
@@ -21,19 +12,69 @@ BudgetDeclarations budgetDeclarationsWith([
   Map<String, BudgetDeclaration> overrides = const {},
 ]) {
   return BudgetDeclarations({
-    'openai.plan': _none,
-    'openai.platform': _currentDay,
-    'anthropic.plan': _none,
+    'openai.plan': BudgetDeclaration(
+      periods: const [],
+      spendCoverage: BudgetSpendCoverage.currentDay,
+      automaticPollMinimum: const Duration(minutes: 5),
+      supportsPlanAllowances: true,
+      supportsPurchasedAllowances: true,
+      supportsUsageBuckets: true,
+      supportsTokens: true,
+    ),
+    'openai.platform': BudgetDeclaration(
+      periods: _allPeriods,
+      spendCoverage: BudgetSpendCoverage.currentDay,
+      automaticPollMinimum: const Duration(minutes: 5),
+      supportsUsageBuckets: true,
+      supportsBucketCost: true,
+      supportsTokens: true,
+      supportsRequests: true,
+      supportsUsageModelBreakdown: true,
+    ),
+    'anthropic.plan': BudgetDeclaration(
+      periods: const [],
+      spendCoverage: BudgetSpendCoverage.currentDay,
+      automaticPollMinimum: const Duration(minutes: 5),
+      supportsPlanAllowances: true,
+      supportsPurchasedAllowances: true,
+      monthlyPurchasedAllowance: (
+        id: 'claude-extra-usage',
+        label: 'Extra usage',
+      ),
+    ),
     'anthropic.platform': BudgetDeclaration(
       periods: const ['week', 'month'],
       spendCoverage: BudgetSpendCoverage.completedDays,
       automaticPollMinimum: const Duration(minutes: 1),
+      supportsUsageBuckets: true,
+      supportsBucketCost: true,
+      supportsTokens: true,
+      supportsUsageModelBreakdown: true,
     ),
-    'cursor.plan': _none,
-    'cursor.platform': _currentDay,
+    'cursor.plan': BudgetDeclaration(
+      periods: const [],
+      spendCoverage: BudgetSpendCoverage.currentDay,
+      automaticPollMinimum: const Duration(minutes: 5),
+      supportsPlanAllowances: true,
+      supportsPurchasedAllowances: true,
+    ),
+    'cursor.platform': BudgetDeclaration(
+      periods: _allPeriods,
+      spendCoverage: BudgetSpendCoverage.currentDay,
+      automaticPollMinimum: const Duration(minutes: 5),
+      supportsUsageBuckets: true,
+      supportsBucketCost: true,
+      supportsRequests: true,
+    ),
     mockBudgetSourceKey: BudgetDeclaration(
-      periods: _currentDay.periods,
-      spendCoverage: _currentDay.spendCoverage,
+      periods: _allPeriods,
+      spendCoverage: BudgetSpendCoverage.currentDay,
+      supportsUsageBuckets: true,
+      supportsBucketCost: true,
+      supportsTokens: true,
+      supportsRequests: true,
+      supportsUsageModelBreakdown: true,
+      supportsCostModelBreakdown: true,
     ),
     ...overrides,
   });
@@ -42,9 +83,13 @@ BudgetDeclarations budgetDeclarationsWith([
 /// Anthropic Platform declaring Today as well, over completed days.
 final anthropicTodayDeclared = budgetDeclarationsWith({
   'anthropic.platform': BudgetDeclaration(
-    periods: const ['today', 'week', 'month'],
+    periods: _allPeriods,
     spendCoverage: BudgetSpendCoverage.completedDays,
     automaticPollMinimum: const Duration(minutes: 1),
+    supportsUsageBuckets: true,
+    supportsBucketCost: true,
+    supportsTokens: true,
+    supportsUsageModelBreakdown: true,
   ),
 });
 

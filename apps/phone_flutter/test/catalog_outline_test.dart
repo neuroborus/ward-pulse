@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ward_pulse_phone/app/catalog_outline.dart';
 import 'package:ward_pulse_phone/dashboard/dashboard_models.dart';
+import 'package:ward_pulse_phone/providers/budget_declarations.dart';
 import 'package:ward_pulse_phone/providers/provider_connection.dart';
 import 'package:ward_pulse_phone/settings/watch_ring_preferences.dart';
 import 'package:ward_pulse_phone/watchface/watchface_screen.dart';
@@ -9,9 +10,294 @@ import 'package:ward_pulse_phone/widget/phone_widget_preferences.dart';
 import 'package:ward_pulse_phone/widget/widget_screen.dart';
 
 import 'budget_declarations_test_support.dart';
+import 'selected_data_freshness_test_support.dart';
 
 void main() {
   setUp(injectBudgetDeclarations);
+
+  test('known unsupported watch IDs use no band before or after a report', () {
+    final declarations = budgetDeclarationsWith({
+      'openai.plan': BudgetDeclaration(
+        periods: const [],
+        spendCoverage: BudgetSpendCoverage.currentDay,
+      ),
+    });
+    const saved = WatchRingPreferences(
+      selectedIds: [
+        codexPlanRingId,
+        'allowance.codex.historical-window',
+        cursorOtherPoolId,
+      ],
+    );
+    final populated = freshnessSnapshot([
+      freshnessAccount('codex', 'openai.plan'),
+      freshnessAccount(
+        'codex',
+        'historical.codex',
+        allowances: [freshnessAllowance('historical-window')],
+      ),
+      freshnessAccount(
+        'cursor',
+        'cursor.plan',
+        allowances: [
+          freshnessAllowance('cursor-plan-other', usedPercent: null),
+        ],
+      ),
+    ]);
+    for (final snapshot in [null, DashboardSnapshot.empty(), populated]) {
+      final active = watchRingSelectionIds(
+        snapshot,
+        saved,
+        budgetDeclarations: declarations,
+      );
+      expect(active, saved.selectedIds!.skip(1));
+      expect(watchRingSlotCost(active, budgetDeclarations: declarations), 2);
+      expect(watchRingSelectionIds(snapshot, saved), saved.selectedIds);
+    }
+    expect(
+      watchRingSlotCost(saved.migratedIds, budgetDeclarations: declarations),
+      2,
+    );
+  });
+
+  test('an eligible sibling owns the reported window and its slots', () {
+    const window = 'claude-five-hour';
+    const widgetId = 'allowance.claude.$window';
+    final snapshot = freshnessSnapshot([
+      freshnessAccount(
+        'claude',
+        'anthropic.plan',
+        allowances: [freshnessAllowance(window, usedPercent: 90)],
+      ),
+      freshnessAccount(
+        'claude',
+        'anthropic.platform',
+        allowances: [freshnessAllowance(window, usedPercent: 20)],
+      ),
+    ]);
+    final declarations = budgetDeclarationsWith({
+      'anthropic.plan': BudgetDeclaration(
+        periods: const [],
+        spendCoverage: BudgetSpendCoverage.currentDay,
+      ),
+      'anthropic.platform': BudgetDeclaration(
+        periods: const [],
+        spendCoverage: BudgetSpendCoverage.currentDay,
+        supportsPlanAllowances: true,
+      ),
+    });
+    const watch = WatchRingPreferences(selectedIds: [claudePlanRingId]);
+    final rings = resolveWatchRings(
+      snapshot,
+      watch,
+      budgetDeclarations: declarations,
+      claudePlanPaused: false,
+    );
+    expect(rings.single.account?.source, ProviderConnections.anthropicPlatform);
+    expect(rings.single.usedPercent, 20);
+    expect(
+      watchRingSlotCost(
+        watch.migratedIds,
+        snapshot: snapshot,
+        budgetDeclarations: declarations,
+        claudePlanPaused: false,
+      ),
+      1,
+    );
+    expect(
+      watchRingCapacityReason(
+        [...watch.migratedIds, codexPlanRingId],
+        maxSlots: 1,
+        snapshot: snapshot,
+        budgetDeclarations: declarations,
+        claudePlanPaused: false,
+      ),
+      isNotNull,
+    );
+    final rows = resolvePhoneWidgetMetrics(
+      snapshot,
+      const PhoneWidgetPreferences(selectedIds: [widgetId]),
+      budgetDeclarations: declarations,
+    );
+    expect(rows.single.account?.source, ProviderConnections.anthropicPlatform);
+    expect(rows.single.usedPercent, 20);
+  });
+
+  testWidgets(
+    'a saved unsupported watch window frees capacity without being deleted',
+    (tester) async {
+      final snapshot = freshnessSnapshot([
+        freshnessAccount(
+          'cursor',
+          'cursor.plan',
+          allowances: [freshnessAllowance('cursor-plan-other')],
+        ),
+        freshnessAccount(
+          'codex',
+          'openai.plan',
+          allowances: [freshnessAllowance('codex-primary')],
+        ),
+      ]);
+      final declarations = budgetDeclarationsWith({
+        'cursor.plan': BudgetDeclaration(
+          periods: const [],
+          spendCoverage: BudgetSpendCoverage.currentDay,
+        ),
+      });
+      const saved = WatchRingPreferences(
+        selectedIds: [
+          cursorOtherPoolId,
+          'allowance.legacy.first',
+          'allowance.legacy.second',
+        ],
+      );
+      WatchRingPreferences? written;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: WatchfaceScreen(
+              snapshot: snapshot,
+              ringPreferences: saved,
+              budgetDeclarations: declarations,
+              onRefresh: () async {},
+              onRingPreferencesChanged: (
+                update, {
+                required ringId,
+                required selected,
+              }) async {
+                written = update(saved);
+              },
+            ),
+          ),
+        ),
+      );
+      expect(find.textContaining('2 of 3 slots used'), findsOneWidget);
+      expect(find.textContaining(cursorOtherPoolId), findsNothing);
+      final codex = find.widgetWithText(CheckboxListTile, 'Codex plan');
+      expect(tester.widget<CheckboxListTile>(codex).onChanged, isNotNull);
+      await tester.ensureVisible(codex);
+      await tester.tap(codex);
+      await tester.pumpAndSettle();
+      final updated = written!;
+      expect(updated.selectedIds, [...saved.selectedIds!, codexPlanRingId]);
+      expect(
+        watchRingSelectionIds(
+          snapshot,
+          updated,
+          budgetDeclarations: declarations,
+        ),
+        [...saved.selectedIds!.skip(1), codexPlanRingId],
+      );
+      expect(watchRingSelectionIds(snapshot, updated), updated.selectedIds);
+    },
+  );
+
+  testWidgets(
+    'a hidden purchased metric leaves a widget slot and keeps its order',
+    (tester) async {
+      const purchased = 'allowance.codex.codex-purchased-credits';
+      const month = 'budget.openai.platform.month';
+      const saved = PhoneWidgetPreferences(
+        selectedIds: [
+          purchased,
+          'allowance.codex.codex-primary',
+          cursorOwnPoolId,
+          cursorOtherPoolId,
+          'budget.openai.platform.today',
+          'budget.openai.platform.week',
+        ],
+      );
+      final declarations = budgetDeclarationsWith({
+        'openai.plan': BudgetDeclaration(
+          periods: const [],
+          spendCoverage: BudgetSpendCoverage.currentDay,
+          supportsPlanAllowances: true,
+        ),
+      });
+      final snapshot = freshnessSnapshot([
+        freshnessAccount(
+          'codex',
+          'openai.plan',
+          allowances: [
+            freshnessAllowance('codex-primary'),
+            freshnessAllowance('codex-purchased-credits', purchased: true),
+          ],
+        ),
+        freshnessAccount(
+          'cursor',
+          'cursor.plan',
+          allowances: [
+            freshnessAllowance('cursor-plan-models'),
+            freshnessAllowance('cursor-plan-other'),
+          ],
+        ),
+        freshnessAccount('openai', 'openai.platform'),
+      ]);
+      var preferences = saved;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder:
+                  (context, setState) => WidgetScreen(
+                    snapshot: snapshot,
+                    preferences: preferences,
+                    budgetDeclarations: declarations,
+                    onRefresh: () async {},
+                    onPreferencesChanged: (update) async {
+                      setState(() => preferences = update(preferences));
+                    },
+                  ),
+            ),
+          ),
+        ),
+      );
+      expect(
+        saved.slotIds(budgetDeclarations: declarations),
+        saved.selectedIds!.skip(1),
+      );
+      expect(find.textContaining('5 of 6 slots used'), findsOneWidget);
+      expect(
+        find.widgetWithText(CheckboxListTile, 'Saved metric: $purchased'),
+        findsNothing,
+      );
+      final candidate = find.widgetWithText(CheckboxListTile, 'Month');
+      expect(tester.widget<CheckboxListTile>(candidate).onChanged, isNotNull);
+      await tester.ensureVisible(candidate);
+      await tester.tap(candidate);
+      await tester.pumpAndSettle();
+      final updated = preferences;
+      expect(updated.storedIds, [...saved.selectedIds!, month]);
+      expect(
+        resolvePhoneWidgetMetrics(
+          snapshot,
+          updated,
+          budgetDeclarations: declarations,
+        ).map((metric) => metric.id),
+        [...saved.selectedIds!.skip(1), month],
+      );
+      expect(updated.slotIds(), saved.selectedIds);
+      final removalRow = find.widgetWithText(
+        ListTile,
+        'Saved metric: $purchased',
+      );
+      await tester.scrollUntilVisible(
+        removalRow,
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(
+        find.descendant(
+          of: removalRow,
+          matching: find.widgetWithText(TextButton, 'Remove'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(preferences.storedIds, [...saved.selectedIds!.skip(1), month]);
+      expect(removalRow, findsNothing);
+    },
+  );
+
   testWidgets(
     'known uncapped spend can be selected only in the widget picker',
     (tester) async {

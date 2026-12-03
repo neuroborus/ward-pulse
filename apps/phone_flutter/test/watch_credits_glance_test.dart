@@ -2,7 +2,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:ward_pulse_phone/dashboard/dashboard_models.dart';
 import 'package:ward_pulse_phone/sync/watch_credits_glance.dart';
 
+import 'budget_declarations_test_support.dart';
+
 void main() {
+  setUp(injectBudgetDeclarations);
+
   test('compacts credit counts without a TOK suffix', () {
     expect(compactCreditCount(500), '500');
     expect(compactCreditCount(12.5), '12.5');

@@ -176,6 +176,7 @@ class MethodChannelWatchSyncService implements WatchSyncService {
             claudePlanPaused: paused,
           ),
           claudePlanPaused: paused,
+          snapshot: snapshot,
         ) !=
         null) {
       // Pending native work still resumes, though this sync replaces nothing.
@@ -326,6 +327,7 @@ class WatchDashboardSummaryPayload {
       selectionIds,
       claudePlanPaused: claudePlanPaused,
       budgetDeclarations: declarations,
+      snapshot: snapshot,
     );
     if (capacityReason != null) {
       throw StateError(capacityReason);
@@ -338,6 +340,7 @@ class WatchDashboardSummaryPayload {
         budgetDeclarations: declarations,
       ),
       snapshot: snapshot,
+      budgetDeclarations: declarations,
     );
     final watchProviderAccounts = snapshot.accounts.where(
       (account) => _watchSummaryProviderTokens.contains(account.provider),
@@ -345,7 +348,10 @@ class WatchDashboardSummaryPayload {
     final creditsGlance =
         ringPreferences.selectedIds?.isEmpty == true
             ? null
-            : resolveWatchCreditsGlance(watchProviderAccounts);
+            : resolveWatchCreditsGlance(
+              watchProviderAccounts,
+              budgetDeclarations: declarations,
+            );
     final window = ManualRefreshWindow.fromLastSync(
       lastSyncAt: manualRefreshAnchorAt ?? snapshot.generatedAt,
       now: clock,
@@ -387,7 +393,7 @@ class WatchDashboardSummaryPayload {
       'week': _budgetToJson(snapshot.weekTotal),
       'allowances': [
         for (final account in snapshot.accounts)
-          for (final allowance in account.allowances)
+          for (final allowance in declarations.allowancesOf(account))
             if (allowance.source == AllowanceSource.plan ||
                 _watchSummaryProviderTokens.contains(account.provider))
               {
@@ -417,7 +423,11 @@ class WatchDashboardSummaryPayload {
         for (final ring in rings) ...[
           if (ring.contributor case final contributor?) contributor,
           if (providerFromRingId(ring.id) case final provider?)
-            if (watchRingCreditContributor(watchProviderAccounts, provider)
+            if (watchRingCreditContributor(
+                  watchProviderAccounts,
+                  provider,
+                  budgetDeclarations: declarations,
+                )
                 case final contributor?)
               contributor,
         ],

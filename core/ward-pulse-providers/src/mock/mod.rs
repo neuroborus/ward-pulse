@@ -9,7 +9,7 @@ pub use demo::{
     product_demo_dashboard_at, product_demo_dashboard_json_at, DebugDemoDashboardError,
 };
 
-use crate::{BucketCapabilities, BudgetSpendCoverage, ProviderCapabilities};
+use crate::{BucketCapabilities, BudgetSpendCoverage, ProviderCapabilities, PurchasedAllowance};
 use serde::Deserialize;
 use ward_pulse_core::budget::calculate_budget_state;
 use ward_pulse_core::model::{
@@ -23,8 +23,10 @@ pub(crate) const CAPABILITIES: ProviderCapabilities = ProviderCapabilities {
     supports_tokens: true,
     supports_requests: true,
     supports_credits: true,
-    usage_buckets: BucketCapabilities::NONE,
-    cost_buckets: BucketCapabilities::NONE,
+    supports_plan_allowances: false,
+    purchased_allowance: PurchasedAllowance::None,
+    usage_buckets: BucketCapabilities::DAILY_AND_HOURLY,
+    cost_buckets: BucketCapabilities::DAILY_AND_HOURLY,
     supports_usage_model_breakdown: true,
     supports_cost_model_breakdown: true,
     supports_workspace_breakdown: false,

@@ -28,7 +28,7 @@ use ward_pulse_providers::openai::plan::{
     codex_provider_snapshot_from_report_json, CodexReportError,
 };
 use ward_pulse_providers::openai::{openai_provider_snapshot_from_report_json, OpenAiReportError};
-use ward_pulse_providers::{connection_capabilities, mock_capabilities, ProviderCapabilities};
+use ward_pulse_providers::{connection_capabilities, mock_capabilities};
 
 const MOCK_USAGE_TODAY_FIXTURE: &str =
     include_str!("../../../fixtures/providers/mock/usage_today.json");
@@ -276,20 +276,17 @@ fn reconcile_plan_recoveries_json(
         .map_err(DashboardSnapshotJsonError::Serialize)
 }
 
-/// Budget and automatic polling declarations, keyed by connection storage key.
+/// Source capabilities and automatic polling declarations, keyed by storage key.
 fn budget_declarations_json() -> Result<String, DashboardSnapshotJsonError> {
-    let declaration = |capabilities: ProviderCapabilities| {
-        serde_json::json!({
-            "periods": capabilities.budget_periods,
-            "spendCoverage": capabilities.budget_spend_coverage,
-        })
+    let declaration = |capabilities| {
+        serde_json::to_value(capabilities).map_err(DashboardSnapshotJsonError::Serialize)
     };
     let mut declarations = serde_json::Map::new();
     for id in ProviderConnectionId::ALL {
         let Some(capabilities) = connection_capabilities(id) else {
             continue;
         };
-        let mut entry = declaration(capabilities);
+        let mut entry = declaration(capabilities)?;
         if let Some(guidance) = ward_pulse_providers::poll::guidance(id) {
             entry["automaticPollMinimumSeconds"] = guidance.min_interval.as_secs().into();
         }
@@ -297,7 +294,7 @@ fn budget_declarations_json() -> Result<String, DashboardSnapshotJsonError> {
     }
     declarations.insert(
         connection::MOCK_PLAN.to_string(),
-        declaration(mock_capabilities()),
+        declaration(mock_capabilities())?,
     );
     serde_json::to_string(&declarations).map_err(DashboardSnapshotJsonError::Serialize)
 }
@@ -324,7 +321,7 @@ fn result_json(
     serde_json::to_string(&envelope).ok()
 }
 
-/// Returns each adapter's budget periods, spend coverage and optional automatic floor as
+/// Returns each adapter's capabilities, budget periods and optional automatic floor as
 /// `budgetDeclarationsJson` in the result envelope.
 #[no_mangle]
 pub extern "C" fn ward_pulse_budget_declarations_result_json() -> *mut c_char {
@@ -1156,29 +1153,66 @@ mod tests {
         unsafe { ward_pulse_string_free(pointer) };
         let declarations: Value =
             serde_json::from_str(envelope["budgetDeclarationsJson"].as_str().unwrap()).unwrap();
-        let current_day =
-            json!({"periods": ["today", "week", "month"], "spendCoverage": "currentDay"});
-        let with_floor = |mut declaration: Value, seconds| {
-            declaration["automaticPollMinimumSeconds"] = json!(seconds);
-            declaration
-        };
-        let none = with_floor(json!({"periods": [], "spendCoverage": "currentDay"}), 300);
         assert_eq!(
             envelope,
             json!({"status": "success", "budgetDeclarationsJson": envelope["budgetDeclarationsJson"]})
         );
+        assert_eq!(declarations.as_object().unwrap().len(), 7);
+        for (key, periods, coverage, floor) in [
+            ("openai.plan", json!([]), "currentDay", Some(300)),
+            (
+                "openai.platform",
+                json!(["today", "week", "month"]),
+                "currentDay",
+                Some(300),
+            ),
+            ("anthropic.plan", json!([]), "currentDay", Some(300)),
+            (
+                "anthropic.platform",
+                json!(["week", "month"]),
+                "completedDays",
+                Some(60),
+            ),
+            ("cursor.plan", json!([]), "currentDay", Some(300)),
+            (
+                "cursor.platform",
+                json!(["today", "week", "month"]),
+                "currentDay",
+                Some(300),
+            ),
+            (
+                "mock.plan",
+                json!(["today", "week", "month"]),
+                "currentDay",
+                None,
+            ),
+        ] {
+            let entry = &declarations[key];
+            assert_eq!(entry["periods"], periods, "{key}");
+            assert_eq!(entry["spendCoverage"], coverage, "{key}");
+            assert_eq!(
+                entry
+                    .get("automaticPollMinimumSeconds")
+                    .and_then(Value::as_u64),
+                floor,
+                "{key}"
+            );
+        }
+        let claude = &declarations["anthropic.plan"];
+        assert_eq!(claude["supportsPlanAllowances"], true);
         assert_eq!(
-            declarations,
-            json!({
-                "openai.plan": none,
-                "openai.platform": with_floor(current_day.clone(), 300),
-                "anthropic.plan": none,
-                "anthropic.platform": with_floor(json!({"periods": ["week", "month"], "spendCoverage": "completedDays"}), 60),
-                "cursor.plan": none,
-                "cursor.platform": with_floor(current_day.clone(), 300),
-                "mock.plan": current_day,
-            })
+            claude["purchasedAllowance"],
+            json!({"kind": "monthlyUsage", "id": "claude-extra-usage", "label": "Extra usage"})
         );
+        assert_eq!(
+            claude["usageBuckets"],
+            json!({"daily": false, "hourly": false})
+        );
+        let reporting = &declarations["anthropic.platform"];
+        assert_eq!(reporting["supportsPlanAllowances"], false);
+        assert_eq!(reporting["purchasedAllowance"], json!({"kind": "none"}));
+        assert_eq!(reporting["supportsUsageModelBreakdown"], true);
+        assert_eq!(reporting["supportsRequests"], false);
     }
 
     #[test]

@@ -63,25 +63,27 @@ class _WatchfaceScreenState extends State<WatchfaceScreen> {
       await picker.onRingPreferencesChanged(
         (current) {
           final paused = picker.claudePlanPaused;
-          final saved = watchRingSelectionIds(
-            picker.snapshot,
-            current,
-            claudePlanPaused: paused,
-            budgetDeclarations: declarations,
-          );
-          final ids = [...saved];
+          final ids = [
+            if (current.usesDefaults)
+              ...watchRingSelectionIds(
+                picker.snapshot,
+                current,
+                claudePlanPaused: paused,
+                budgetDeclarations: declarations,
+              )
+            else
+              ...current.migratedIds,
+          ];
           if (selected) {
+            if (!metric.isAvailable || ids.contains(metric.id)) return current;
+            ids.add(metric.id);
             final reason = watchRingCapacityReason(
-              [...ids, metric.id],
+              ids,
               claudePlanPaused: paused,
               budgetDeclarations: declarations,
+              snapshot: picker.snapshot,
             );
-            if (!metric.isAvailable ||
-                ids.contains(metric.id) ||
-                reason != null) {
-              return current;
-            }
-            ids.add(metric.id);
+            if (reason != null) return current;
           } else if (!ids.remove(metric.id)) {
             return current;
           }
@@ -146,11 +148,13 @@ class _WatchfaceScreenState extends State<WatchfaceScreen> {
       selectedIds,
       claudePlanPaused: picker.claudePlanPaused,
       budgetDeclarations: declarations,
+      snapshot: snapshot,
     );
     final usedSlots = watchRingSlotCost(
       selectedIds,
       claudePlanPaused: picker.claudePlanPaused,
       budgetDeclarations: declarations,
+      snapshot: snapshot,
     );
 
     return PullToRefreshList(
@@ -210,6 +214,7 @@ class _WatchfaceScreenState extends State<WatchfaceScreen> {
                           [...selectedIds, metric.id],
                           claudePlanPaused: picker.claudePlanPaused,
                           budgetDeclarations: declarations,
+                          snapshot: snapshot,
                         ),
                         onChanged:
                             (value) => _toggleRing(picker, metric, value),
