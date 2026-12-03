@@ -179,12 +179,15 @@ unit there.
   balances, budgets and Plan and Purchased alert editors. Supported sections stay visible
   while readings are unavailable. Unsupported metrics have no editor or active slot.
   Saved unsupported widget choices remain removable. The `?` affordance opens Providers.
-- Plan adapters declare the applicable window ID and label in the existing allowance row
-  once the account report establishes that window or pool. A missing percentage stays unknown.
-  For Cursor, either pool field establishes the two-pool shape, even with a null reading. Saved
-  selections resume under the same IDs when readings return. Claude scoped windows and Codex
-  additional limits require their own report evidence. Legacy unresolved accounts retain
-  their reported details without obtaining declarations from a sibling.
+- Plan reports establish which windows or pools are present. A missing percentage stays
+  unknown. When Cursor reports an enabled included Plan, a reported percentage for either
+  pool establishes both split IDs. If neither pool has a reported percentage, the combined
+  `cursor-plan` meter shows a coherent aggregate when available and stays unknown otherwise.
+  Aggregate usage belongs to the combined meter. Saved selections resume under the same IDs
+  when readings return.
+  Claude scoped windows and Codex additional limits require their own report evidence.
+  Legacy unresolved accounts retain their reported details without obtaining declarations
+  from a sibling.
 - With no connections configured, the dashboard shows a single "Connect a provider" call to action.
   Saved alert rules or local limits leave this deliberately idle dashboard and its watch summary
   healthy. They supply neither reporting data nor evidence of successful sync; genuinely Unknown,
@@ -742,12 +745,15 @@ usage are separate from dashboard plan reporting and Team reporting. Providers o
 WebView to the Cursor dashboard; after sign-in the phone captures the
 `WorkosCursorSessionToken` cookie (Advanced paste remains for the same value), stores it
 securely, and calls `GET /api/usage-summary`, normalizing included plan pools and on-demand
-meters into allowances. When the payload includes `autoPercentUsed` / `apiPercentUsed`, WardPulse
-shows **Cursor Models** and **Other Models** as separate plan bars (same as the Cursor usage UI)
-on the phone and as selectable watch rings. Purchased on-demand usage is phone-only (and may
-alert **only** with a user-configured threshold on Providers); it is not a ring. Older combined-only payloads keep a single Plan
-usage bar. Selected known exhausted pools remain on the watch as 0% left with empty grey
-tracks; unknown or unavailable pools are not fabricated as zero.
+meters into allowances. When the report contains an enabled included Plan, a percentage
+for either `autoPercentUsed` or `apiPercentUsed` establishes the split into **Cursor Models**
+(`cursor-plan-models`) and **Other Models** (`cursor-plan-other`) on the phone and in the
+watch choices. Keep both IDs when one reading is unavailable. If neither pool has a
+reported percentage, keep the combined **Plan usage** meter (`cursor-plan`) with a coherent
+aggregate when available. It stays unknown otherwise. Aggregate usage belongs to the
+combined meter. Purchased on-demand usage stays on the phone and can alert through a
+user-configured threshold on Providers. Selected known exhausted pools keep their watch
+rows with 0% left and empty grey tracks. Unavailable pool readings stay unknown.
 
 Recovery descriptors for the qualified two-pool shape each require only that pool. A partial
 split retains both window IDs and leaves recovery incomplete. The combined shape requires its one

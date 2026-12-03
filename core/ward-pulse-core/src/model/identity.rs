@@ -292,7 +292,7 @@ impl ProviderSource {
         let owner_names_new_source = owner
             .and_then(|owner| ProviderConnectionId::from_storage_key(&owner.connection))
             .is_some_and(|id| !id.uses_legacy_identity());
-        if legacy && !owner_names_new_source {
+        if legacy && !owner_names_new_source && self.alert_connection().is_some() {
             return true;
         }
         matches!((self.origin, owner),

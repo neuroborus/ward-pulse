@@ -1066,6 +1066,84 @@ mod tests {
     }
 
     #[test]
+    fn plan_recovery_ffi_respects_source_and_history_owner() {
+        use serde_json::{json, Value};
+
+        fn call(
+            entry: unsafe extern "C" fn(*const c_char) -> *mut c_char,
+            payload_key: &str,
+            request: &Value,
+        ) -> Value {
+            let request = CString::new(request.to_string()).unwrap();
+            let pointer = unsafe { entry(request.as_ptr()) };
+            assert!(!pointer.is_null());
+            let envelope =
+                serde_json::from_slice::<Value>(unsafe { CStr::from_ptr(pointer) }.to_bytes());
+            unsafe { ward_pulse_string_free(pointer) };
+            let envelope = envelope.unwrap();
+            assert_eq!(envelope["status"], "success");
+            serde_json::from_str(envelope[payload_key].as_str().unwrap()).unwrap()
+        }
+
+        let gemini = "google.gemini-apps.plan";
+        for (provider, connection, owner_connection, eligible) in [
+            ("codex", gemini, None, false),
+            ("codex", gemini, Some(gemini), false),
+            ("codex", "openai.plan", None, true),
+            ("codex", "anthropic.plan", None, true),
+            ("codex", "legacy.plan", None, true),
+            ("google", gemini, None, false),
+            ("google", gemini, Some("google.antigravity.plan"), false),
+            ("google", gemini, Some(gemini), true),
+        ] {
+            let mut snapshot: Value =
+                serde_json::from_str(&snapshot_with_weekly_percent(100.0)).unwrap();
+            let account = &mut snapshot["accounts"][0];
+            account["accountId"] = json!("local-plan");
+            account["provider"] = json!(provider);
+            account["connection"] = json!(connection);
+            let allowances = account["allowances"].as_array_mut().unwrap();
+            allowances.truncate(1);
+            allowances[0]["id"] = json!("weekly");
+            allowances[0]["recoveryRequirements"]["allowanceIds"] = json!(["weekly"]);
+
+            let mut key = json!({"accountId": "local-plan", "allowanceId": "weekly"});
+            if let Some(owner_connection) = owner_connection {
+                let owner = json!({"connection": owner_connection, "identity": "a".repeat(64)});
+                account["historyOwner"] = owner.clone();
+                key["historyOwner"] = owner;
+            }
+            let windows = call(
+                ward_pulse_exhausted_windows_result_json,
+                "windowsJson",
+                &snapshot,
+            );
+            let context = format!("{provider}/{connection}, owner {owner_connection:?}");
+            let expected_windows = if eligible { json!([&key]) } else { json!([]) };
+            assert_eq!(windows, expected_windows, "{context}");
+
+            snapshot["accounts"][0]["allowances"][0]["usedPercent"] = json!(20.0);
+            let recoveries = call(
+                ward_pulse_plan_recoveries_result_json,
+                "recoveriesJson",
+                &json!({"snapshot": snapshot, "exhausted": [key]}),
+            );
+            let recoveries = recoveries.as_array().unwrap();
+            assert_eq!(recoveries.len(), usize::from(eligible), "{context}");
+            if let Some(recovery) = recoveries.first() {
+                assert_eq!(recovery["accountId"], "local-plan", "{context}");
+                assert_eq!(recovery["allowanceId"], "weekly", "{context}");
+                assert_eq!(recovery["provider"], provider, "{context}");
+                assert_eq!(
+                    recovery["historyOwner"]["connection"].as_str(),
+                    owner_connection,
+                    "{context}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn reconciliation_envelope_preserves_requirements_through_merge_and_settings() {
         let normalized = codex_dashboard_snapshot_json(include_str!(
             "../../../fixtures/providers/codex/recovery_report.json"
