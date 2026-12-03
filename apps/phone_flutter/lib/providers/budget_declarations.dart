@@ -34,6 +34,7 @@ final class BudgetDeclaration {
     this.supportsTokens = false,
     this.supportsRequests = false,
     this.supportsUsageModelBreakdown = false,
+    this.supportsDatedModelHistory = false,
     this.supportsCostModelBreakdown = false,
   }) : periods = List.unmodifiable(periods);
 
@@ -51,6 +52,7 @@ final class BudgetDeclaration {
   final bool supportsTokens;
   final bool supportsRequests;
   final bool supportsUsageModelBreakdown;
+  final bool supportsDatedModelHistory;
   final bool supportsCostModelBreakdown;
 
   bool get supportsUsageHistory => supportsUsageBuckets || supportsBucketCost;
@@ -181,6 +183,7 @@ BudgetDeclaration _declarationFromJson(Map<String, dynamic> json) {
     supportsTokens: json['supportsTokens'] == true,
     supportsRequests: json['supportsRequests'] == true,
     supportsUsageModelBreakdown: json['supportsUsageModelBreakdown'] == true,
+    supportsDatedModelHistory: json['supportsDatedModelHistory'] == true,
     supportsCostModelBreakdown: json['supportsCostModelBreakdown'] == true,
   );
 }

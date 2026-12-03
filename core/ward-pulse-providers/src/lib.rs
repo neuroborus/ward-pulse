@@ -4,7 +4,9 @@ pub mod anthropic;
 pub mod cursor;
 pub mod mock;
 pub mod openai;
+pub mod openrouter;
 pub mod poll;
+mod report_time;
 
 /// Legacy Claude entrypoints, backed by the Anthropic family adapters.
 pub use anthropic as claude;
@@ -76,6 +78,8 @@ pub struct ProviderCapabilities {
     pub usage_buckets: BucketCapabilities,
     pub cost_buckets: BucketCapabilities,
     pub supports_usage_model_breakdown: bool,
+    /// Usage buckets carry model-level readings for each reported day.
+    pub supports_dated_model_history: bool,
     pub supports_cost_model_breakdown: bool,
     pub supports_workspace_breakdown: bool,
     pub supports_active_agents: bool,
@@ -127,6 +131,10 @@ const fn adapter(connection: ProviderConnectionId) -> Option<AdapterRegistration
                 freshness_note: Some(CURSOR_USAGE_FRESHNESS_NOTE),
             }),
         ),
+        OpenRouterPlatform => (
+            openrouter::platform::CAPABILITIES,
+            Some(Guidance::with_floor(OPENROUTER_PLATFORM_MIN_POLL)),
+        ),
         _ => return None,
     };
     Some(AdapterRegistration {
@@ -162,7 +170,6 @@ mod tests {
     fn reserved_sources_have_neither_adapter_nor_poll_floor() {
         for key in [
             "openrouter.plan",
-            "openrouter.platform",
             "google.gemini-apps.plan",
             "google.antigravity.plan",
             "google.gemini-api.platform",

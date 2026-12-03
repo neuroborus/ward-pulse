@@ -51,11 +51,6 @@ void main() {
     'automatic cadence requires a registered phone route and a floor',
     () async {
       BudgetDeclarations.debugOverride = budgetDeclarationsWith({
-        'openrouter.platform': BudgetDeclaration(
-          periods: const [],
-          spendCoverage: BudgetSpendCoverage.currentDay,
-          automaticPollMinimum: const Duration(minutes: 5),
-        ),
         'openai.platform': BudgetDeclaration(
           periods: const ['month'],
           spendCoverage: BudgetSpendCoverage.currentDay,

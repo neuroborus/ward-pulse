@@ -11,16 +11,38 @@ The snapshot and account codecs recognize these family tokens. Snapshots must pa
 token with the exact key for source resolution. A source may be recognized before its
 adapter or phone route is available.
 
-| Token | Reserved Plan sources | Reserved Platform source |
+| Token | Plan source keys | Platform source key |
 | --- | --- | --- |
 | `openrouter` | `openrouter.plan` | `openrouter.platform` |
 | `google` | `google.gemini-apps.plan`, `google.antigravity.plan` | `google.gemini-api.platform` |
 | `deepseek` | `deepseek.plan` | `deepseek.platform` |
 
-These sources have no registered adapters, phone routes or automatic cadence yet. Their
-keys identify independent [local lifecycle scopes](SECURITY_MODEL.md#connection-storage-and-recovery).
+OpenRouter Platform has a registered normalization adapter. The other keys are reserved.
+None of these sources has an enabled phone route, so none can poll automatically.
+Their keys identify independent [local lifecycle scopes](SECURITY_MODEL.md#connection-storage-and-recovery).
 The sanitized [Google snapshot](../../fixtures/snapshots/dashboard_google.json) exercises
 the wire contract. The request reading is synthetic.
+
+## OpenRouter workspace activity
+
+The [OpenRouter activity adapter](../../core/ward-pulse-providers/src/openrouter/platform.rs)
+validates every row against the selected workspace in
+`openrouter_platform_snapshot_from_report_json`. It combines endpoint rows by UTC day and
+model and reports requests and prompt plus completion tokens. Cached and reasoning tokens
+are already included in those totals. Spend and budget periods remain unsupported while
+billed credits and mixed BYOK are pending reconciliation.
+
+The FFI input pairs the selected workspace and the activity response with
+`requestedAtMicros` and `retrievedAtMicros` as Unix timestamps in microseconds. The
+coverage interval represents the 30 completed UTC days before the request day. A response
+that crosses UTC midnight has ambiguous coverage and is rejected. Coverage is stored as an
+inclusive start and exclusive end, separately from the successful retrieval time.
+Missing days and counts remain unknown, including for an empty response. Reported zero
+stays zero. The [sanitized OpenRouter snapshot](../../fixtures/snapshots/dashboard_openrouter.json)
+covers reported zero and missing counts within the same interval.
+
+The source declares daily model history and a conservative five-minute reporting floor.
+Phone transport and automatic refresh remain gated until the phone route is registered.
 
 ## Pending acceptance
 

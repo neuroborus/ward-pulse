@@ -15,6 +15,7 @@ void main() {
     final sourceKeys = [
       for (final connection in providerConnectionCatalog())
         connection.id.storageKey,
+      ProviderConnectionId.openRouterPlatform.storageKey,
       mockBudgetSourceKey,
     ];
 
@@ -51,6 +52,7 @@ void main() {
           actual.supportsTokens,
           actual.supportsRequests,
           actual.supportsUsageModelBreakdown,
+          actual.supportsDatedModelHistory,
           actual.supportsCostModelBreakdown,
         ),
         (
@@ -62,6 +64,7 @@ void main() {
           expected.supportsTokens,
           expected.supportsRequests,
           expected.supportsUsageModelBreakdown,
+          expected.supportsDatedModelHistory,
           expected.supportsCostModelBreakdown,
         ),
         reason: key,
@@ -70,5 +73,9 @@ void main() {
     final anthropic = ProviderConnections.anthropicPlatform.storageKey;
     expect(loaded.periodsOf(anthropic), ['week', 'month']);
     expect(loaded.countsCompletedDays(anthropic), isTrue);
+    final openRouter =
+        loaded.forSource(ProviderConnectionId.openRouterPlatform.storageKey)!;
+    expect(openRouter.supportsDatedModelHistory, isTrue);
+    expect(openRouter.supportsModelBreakdown, isFalse);
   });
 }

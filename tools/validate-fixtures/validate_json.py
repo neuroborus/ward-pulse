@@ -29,6 +29,7 @@ ROOT = Path(__file__).resolve().parents[2]
 FIXTURE_SCHEMAS = {
     "snapshots/dashboard_today.json": "dashboard_snapshot.schema.json",
     "snapshots/dashboard_google.json": "dashboard_snapshot.schema.json",
+    "snapshots/dashboard_openrouter.json": "dashboard_snapshot.schema.json",
     "snapshots/dashboard_week.json": "dashboard_snapshot.schema.json",
     "snapshots/dashboard_alerts.json": "dashboard_snapshot.schema.json",
     "snapshots/dashboard_watch_fractional.json": "dashboard_snapshot.schema.json",

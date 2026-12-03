@@ -558,6 +558,28 @@ final class HistoryOwner {
   int get hashCode => Object.hash(connection, identity);
 }
 
+/// The report's UTC interval. A day within it can still have unknown readings.
+class UsageCoverage {
+  const UsageCoverage({required this.startAt, required this.endExclusive});
+
+  final DateTime startAt;
+  final DateTime endExclusive;
+
+  factory UsageCoverage.fromJson(Map<String, dynamic> json) {
+    final startAt = DateTime.parse(json['startAt'] as String).toUtc();
+    final endExclusive = DateTime.parse(json['endExclusive'] as String).toUtc();
+    if (!startAt.isBefore(endExclusive)) {
+      throw const FormatException('Invalid usage coverage interval.');
+    }
+    return UsageCoverage(startAt: startAt, endExclusive: endExclusive);
+  }
+
+  Map<String, dynamic> toJson() => {
+    'startAt': startAt.toUtc().toIso8601String(),
+    'endExclusive': endExclusive.toUtc().toIso8601String(),
+  };
+}
+
 class ProviderSnapshot {
   const ProviderSnapshot({
     required this.accountId,
@@ -569,6 +591,7 @@ class ProviderSnapshot {
     required this.week,
     required this.month,
     this.budgetCoverageEndExclusive,
+    this.usageCoverage,
     required this.credits,
     required this.allowances,
     required this.buckets,
@@ -594,6 +617,7 @@ class ProviderSnapshot {
   /// Exclusive UTC end of reported spend for a source that counts only
   /// completed days; null when spend includes the current day.
   final DateTime? budgetCoverageEndExclusive;
+  final UsageCoverage? usageCoverage;
   final List<CreditState> credits;
   final List<AllowanceState> allowances;
   final List<UsageBucket> buckets;
@@ -617,6 +641,10 @@ class ProviderSnapshot {
       budgetCoverageEndExclusive: _optionalDateTime(
         json['budgetCoverageEndExclusive'],
       ),
+      usageCoverage:
+          json['usageCoverage'] == null
+              ? null
+              : UsageCoverage.fromJson(_jsonMap(json['usageCoverage'])),
       credits: _jsonList(json['credits'], CreditState.fromJson),
       allowances:
           json['allowances'] == null
@@ -644,6 +672,7 @@ class ProviderSnapshot {
     if (budgetCoverageEndExclusive != null)
       'budgetCoverageEndExclusive':
           budgetCoverageEndExclusive!.toUtc().toIso8601String(),
+    if (usageCoverage != null) 'usageCoverage': usageCoverage!.toJson(),
     'credits': credits.map((credit) => credit.toJson()).toList(),
     'allowances': allowances.map((allowance) => allowance.toJson()).toList(),
     'buckets': buckets.map((bucket) => bucket.toJson()).toList(),
@@ -685,6 +714,7 @@ class ProviderSnapshot {
       week: week,
       month: month,
       budgetCoverageEndExclusive: budgetCoverageEndExclusive,
+      usageCoverage: usageCoverage,
       credits: credits,
       allowances: allowances,
       buckets: buckets,
@@ -720,6 +750,7 @@ class UsageBucket {
     required this.outputTokens,
     required this.cachedTokens,
     this.reportedTotalTokens,
+    this.tokenTotalUnavailable = false,
     required this.requests,
     required this.model,
     this.project,
@@ -733,6 +764,7 @@ class UsageBucket {
   final int? outputTokens;
   final int? cachedTokens;
   final int? reportedTotalTokens;
+  final bool tokenTotalUnavailable;
   final int? requests;
   final String? model;
   final String? project;
@@ -747,6 +779,7 @@ class UsageBucket {
       outputTokens: (json['outputTokens'] as num?)?.toInt(),
       cachedTokens: (json['cachedTokens'] as num?)?.toInt(),
       reportedTotalTokens: (json['totalTokens'] as num?)?.toInt(),
+      tokenTotalUnavailable: json['tokenTotalUnavailable'] as bool? ?? false,
       requests: (json['requests'] as num?)?.toInt(),
       model: json['model'] as String?,
       project: json['project'] as String?,
@@ -762,6 +795,7 @@ class UsageBucket {
     'outputTokens': outputTokens,
     'cachedTokens': cachedTokens,
     'totalTokens': reportedTotalTokens,
+    if (tokenTotalUnavailable) 'tokenTotalUnavailable': true,
     'requests': requests,
     'model': model,
     'project': project,
@@ -773,7 +807,8 @@ class UsageBucket {
       return reportedTotalTokens;
     }
 
-    if (inputTokens == null && outputTokens == null) {
+    if (tokenTotalUnavailable ||
+        (inputTokens == null && outputTokens == null)) {
       return null;
     }
 

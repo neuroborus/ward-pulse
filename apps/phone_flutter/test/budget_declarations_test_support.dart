@@ -66,6 +66,15 @@ BudgetDeclarations budgetDeclarationsWith([
       supportsBucketCost: true,
       supportsRequests: true,
     ),
+    'openrouter.platform': BudgetDeclaration(
+      periods: const [],
+      spendCoverage: BudgetSpendCoverage.currentDay,
+      automaticPollMinimum: const Duration(minutes: 5),
+      supportsUsageBuckets: true,
+      supportsTokens: true,
+      supportsRequests: true,
+      supportsDatedModelHistory: true,
+    ),
     mockBudgetSourceKey: BudgetDeclaration(
       periods: _allPeriods,
       spendCoverage: BudgetSpendCoverage.currentDay,

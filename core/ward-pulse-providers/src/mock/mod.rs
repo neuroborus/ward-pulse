@@ -28,6 +28,7 @@ pub(crate) const CAPABILITIES: ProviderCapabilities = ProviderCapabilities {
     usage_buckets: BucketCapabilities::DAILY_AND_HOURLY,
     cost_buckets: BucketCapabilities::DAILY_AND_HOURLY,
     supports_usage_model_breakdown: true,
+    supports_dated_model_history: false,
     supports_cost_model_breakdown: true,
     supports_workspace_breakdown: false,
     supports_active_agents: false,
@@ -81,6 +82,7 @@ pub fn mock_provider_snapshot(account_id: impl Into<String>) -> ProviderSnapshot
         last_successful_sync_at: Some("2026-06-27T18:42:00Z".into()),
         last_error: None,
         budget_coverage_end_exclusive: None,
+        usage_coverage: None,
     }
 }
 
@@ -94,6 +96,7 @@ fn mock_usage_buckets() -> Vec<UsageBucket> {
             output_tokens: Some(9_000),
             cached_tokens: None,
             total_tokens: None,
+            token_total_unavailable: false,
             requests: Some(42),
             model: Some("mock-fast".to_string()),
             project: None,
@@ -107,6 +110,7 @@ fn mock_usage_buckets() -> Vec<UsageBucket> {
             output_tokens: Some(10_000),
             cached_tokens: None,
             total_tokens: None,
+            token_total_unavailable: false,
             requests: Some(48),
             model: Some("mock-fast".to_string()),
             project: None,
@@ -120,6 +124,7 @@ fn mock_usage_buckets() -> Vec<UsageBucket> {
             output_tokens: Some(17_000),
             cached_tokens: None,
             total_tokens: None,
+            token_total_unavailable: false,
             requests: Some(72),
             model: Some("mock-fast".to_string()),
             project: None,
@@ -133,6 +138,7 @@ fn mock_usage_buckets() -> Vec<UsageBucket> {
             output_tokens: Some(6_000),
             cached_tokens: None,
             total_tokens: None,
+            token_total_unavailable: false,
             requests: Some(24),
             model: Some("mock-fast".to_string()),
             project: None,

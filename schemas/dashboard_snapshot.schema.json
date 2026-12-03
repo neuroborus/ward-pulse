@@ -263,6 +263,16 @@
           "type": "string",
           "format": "date-time"
         },
+        "usageCoverage": {
+          "description": "UTC interval covered by a usage report, with an inclusive start and exclusive end. Days and counts can still be unknown within this interval.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["startAt", "endExclusive"],
+          "properties": {
+            "startAt": { "type": "string", "format": "date-time" },
+            "endExclusive": { "type": "string", "format": "date-time" }
+          }
+        },
         "credits": {
           "type": "array",
           "items": { "$ref": "#/$defs/creditState" }

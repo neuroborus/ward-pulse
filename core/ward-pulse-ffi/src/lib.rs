@@ -28,6 +28,9 @@ use ward_pulse_providers::openai::plan::{
     codex_provider_snapshot_from_report_json, CodexReportError,
 };
 use ward_pulse_providers::openai::{openai_provider_snapshot_from_report_json, OpenAiReportError};
+use ward_pulse_providers::openrouter::platform::{
+    openrouter_platform_snapshot_from_report_json, OpenRouterReportError,
+};
 use ward_pulse_providers::{connection_capabilities, mock_capabilities};
 
 const MOCK_USAGE_TODAY_FIXTURE: &str =
@@ -43,6 +46,7 @@ enum DashboardSnapshotJsonError {
     DebugDemo(DebugDemoDashboardError),
     Fixture(MockUsageFixtureError),
     OpenAi(OpenAiReportError),
+    OpenRouter(OpenRouterReportError),
     EmptySnapshots,
     Deserialize(serde_json::Error),
     Serialize(serde_json::Error),
@@ -76,6 +80,9 @@ impl fmt::Display for DashboardSnapshotJsonError {
             Self::OpenAi(error) => {
                 write!(formatter, "failed to normalize OpenAI report: {error}")
             }
+            Self::OpenRouter(error) => {
+                write!(formatter, "failed to normalize OpenRouter report: {error}")
+            }
             Self::EmptySnapshots => formatter.write_str("no dashboard snapshots to merge"),
             Self::Deserialize(error) => {
                 write!(
@@ -107,6 +114,7 @@ impl StdError for DashboardSnapshotJsonError {
             Self::DebugDemo(error) => Some(error),
             Self::Fixture(error) => Some(error),
             Self::OpenAi(error) => Some(error),
+            Self::OpenRouter(error) => Some(error),
             Self::EmptySnapshots => None,
             Self::Deserialize(error)
             | Self::Serialize(error)
@@ -180,6 +188,15 @@ fn cursor_platform_dashboard_snapshot_json(
 ) -> Result<String, DashboardSnapshotJsonError> {
     let report = cursor_platform_snapshot_from_report_json(report_json)
         .map_err(DashboardSnapshotJsonError::CursorPlatform)?;
+
+    dashboard_json(report.generated_at, vec![report.provider_snapshot])
+}
+
+fn openrouter_platform_dashboard_snapshot_json(
+    report_json: &str,
+) -> Result<String, DashboardSnapshotJsonError> {
+    let report = openrouter_platform_snapshot_from_report_json(report_json)
+        .map_err(DashboardSnapshotJsonError::OpenRouter)?;
 
     dashboard_json(report.generated_at, vec![report.provider_snapshot])
 }
@@ -490,6 +507,20 @@ pub unsafe extern "C" fn ward_pulse_cursor_platform_dashboard_snapshot_result_js
     })
 }
 
+/// Normalizes scoped OpenRouter workspace activity and returns a JSON result envelope.
+///
+/// # Safety
+///
+/// `report_json` must be a non-null pointer to a valid, null-terminated UTF-8 string.
+#[no_mangle]
+pub unsafe extern "C" fn ward_pulse_openrouter_platform_dashboard_snapshot_result_json(
+    report_json: *const c_char,
+) -> *mut c_char {
+    transform_report_json(report_json, |json| {
+        snapshot_result_json(openrouter_platform_dashboard_snapshot_json(json))
+    })
+}
+
 /// Lists the plan windows a snapshot reports as spent, for the phone to keep
 /// until its next poll, and returns a JSON result envelope.
 ///
@@ -603,12 +634,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn six_source_c_api_round_trips_preserve_order_and_private_ownership() {
+    fn source_c_api_round_trips_preserve_order_and_private_ownership() {
         use serde_json::{json, Value};
         use ward_pulse_core::model::{ProviderConnectionId, SourceOrigin};
 
         type Normalizer = unsafe extern "C" fn(*const c_char) -> *mut c_char;
-        let cases: [(ProviderConnectionId, &str, &str, Normalizer, Value); 6] = [
+        let cases: [(ProviderConnectionId, &str, &str, Normalizer, Value); 7] = [
             (
                 ProviderConnectionId::OpenAiPlan,
                 "codex",
@@ -676,6 +707,19 @@ mod tests {
                     "billingItemPages": [include_str!("../../../fixtures/providers/cursor/billing_items.json")]
                 }),
             ),
+            (
+                ProviderConnectionId::OpenRouterPlatform,
+                "openrouter",
+                "openrouter-local",
+                ward_pulse_openrouter_platform_dashboard_snapshot_result_json,
+                json!({
+                    "accountId": "openrouter-local",
+                    "workspaceId": "workspace-example",
+                    "requestedAtMicros": 1_709_251_200_000_000_i64,
+                    "retrievedAtMicros": 1_709_251_200_123_456_i64,
+                    "activityJson": include_str!("../../../fixtures/providers/openrouter/activity.json"),
+                }),
+            ),
         ];
         let mut snapshots = Vec::new();
         let mut expected_accounts = Vec::new();
@@ -698,6 +742,13 @@ mod tests {
             assert_eq!(result["status"], "success");
             let mut snapshot: Value =
                 serde_json::from_str(result["dashboardJson"].as_str().unwrap()).unwrap();
+            if id == ProviderConnectionId::OpenRouterPlatform {
+                let expected: Value = serde_json::from_str(include_str!(
+                    "../../../fixtures/snapshots/dashboard_openrouter.json"
+                ))
+                .unwrap();
+                assert_eq!(snapshot, expected);
+            }
             let account = &mut snapshot["accounts"][0];
             assert_eq!(account["accountId"], account_id);
             assert_eq!(account["provider"], tag);
@@ -756,7 +807,7 @@ mod tests {
             serde_json::from_str(result["dashboardJson"].as_str().unwrap()).unwrap();
         assert_eq!(merged["accounts"], json!(expected_accounts));
         let reparsed: DashboardSnapshot = serde_json::from_value(merged.clone()).unwrap();
-        assert_eq!(reparsed.accounts.len(), 6);
+        assert_eq!(reparsed.accounts.len(), snapshots.len());
         assert_eq!(serde_json::to_value(reparsed).unwrap(), merged);
     }
 
@@ -807,6 +858,7 @@ mod tests {
             last_successful_sync_at: Some(generated_at.clone()),
             last_error: None,
             budget_coverage_end_exclusive: None,
+            usage_coverage: None,
         };
         let produced = dashboard_json(generated_at, vec![account]).expect("serialize snapshot");
 
@@ -1157,7 +1209,7 @@ mod tests {
             envelope,
             json!({"status": "success", "budgetDeclarationsJson": envelope["budgetDeclarationsJson"]})
         );
-        assert_eq!(declarations.as_object().unwrap().len(), 7);
+        assert_eq!(declarations.as_object().unwrap().len(), 8);
         for (key, periods, coverage, floor) in [
             ("openai.plan", json!([]), "currentDay", Some(300)),
             (
@@ -1180,6 +1232,7 @@ mod tests {
                 "currentDay",
                 Some(300),
             ),
+            ("openrouter.platform", json!([]), "currentDay", Some(300)),
             (
                 "mock.plan",
                 json!(["today", "week", "month"]),
@@ -1190,6 +1243,11 @@ mod tests {
             let entry = &declarations[key];
             assert_eq!(entry["periods"], periods, "{key}");
             assert_eq!(entry["spendCoverage"], coverage, "{key}");
+            assert_eq!(
+                entry["supportsDatedModelHistory"],
+                key == "openrouter.platform",
+                "{key}"
+            );
             assert_eq!(
                 entry
                     .get("automaticPollMinimumSeconds")
@@ -1207,6 +1265,10 @@ mod tests {
         assert_eq!(
             claude["usageBuckets"],
             json!({"daily": false, "hourly": false})
+        );
+        assert_eq!(
+            declarations["openrouter.platform"]["supportsUsageModelBreakdown"],
+            false
         );
         let reporting = &declarations["anthropic.platform"];
         assert_eq!(reporting["supportsPlanAllowances"], false);

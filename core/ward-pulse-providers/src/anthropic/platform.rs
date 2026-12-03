@@ -27,6 +27,7 @@ pub(crate) const CAPABILITIES: ProviderCapabilities = ProviderCapabilities {
     usage_buckets: BucketCapabilities::DAILY_AND_HOURLY,
     cost_buckets: BucketCapabilities::DAILY,
     supports_usage_model_breakdown: true,
+    supports_dated_model_history: false,
     supports_cost_model_breakdown: false,
     supports_workspace_breakdown: true,
     supports_active_agents: false,
@@ -209,6 +210,7 @@ pub fn anthropic_provider_snapshot_from_report_json(
             week,
             month,
             budget_coverage_end_exclusive: coverage_end,
+            usage_coverage: None,
             credits: Vec::new(),
             allowances: Vec::new(),
             buckets,
@@ -327,6 +329,7 @@ fn merge_buckets(
                         .saturating_add(value.output_tokens)
                         .saturating_add(value.cached_tokens)
                 }),
+                token_total_unavailable: false,
                 requests: None,
                 model: None,
                 project: None,

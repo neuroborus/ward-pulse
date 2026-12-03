@@ -55,6 +55,9 @@ pub const CURSOR_PLAN_MIN_POLL: Duration = Duration::from_secs(5 * 60);
 /// connections. See [`CURSOR_USAGE_FRESHNESS_NOTE`].
 pub const CURSOR_PLATFORM_MIN_POLL: Duration = Duration::from_secs(5 * 60);
 
+/// Conservative floor for OpenRouter workspace activity reporting.
+pub const OPENROUTER_PLATFORM_MIN_POLL: Duration = Duration::from_secs(5 * 60);
+
 /// Visible Settings note for the Cursor Team Admin API row only. Freshness
 /// guidance does not clamp the poll cadence.
 pub const CURSOR_USAGE_FRESHNESS_NOTE: &str =
@@ -96,6 +99,7 @@ mod tests {
             (ProviderConnectionId::AnthropicPlan, 300),
             (ProviderConnectionId::CursorPlan, 300),
             (ProviderConnectionId::CursorPlatform, 300),
+            (ProviderConnectionId::OpenRouterPlatform, 300),
         ] {
             let guidance = guidance(id).unwrap();
             assert_eq!(

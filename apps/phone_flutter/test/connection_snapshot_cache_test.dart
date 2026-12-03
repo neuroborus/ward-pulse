@@ -1997,7 +1997,7 @@ void main() {
   });
 
   test(
-    'six real Rust normalizers retain phone and cache source ownership',
+    'seven real Rust normalizers retain phone and cache source ownership',
     () async {
       String fixture(String path) =>
           File('../../fixtures/providers/$path').readAsStringSync();
@@ -2071,6 +2071,19 @@ void main() {
             'billingItemPages': [fixture('cursor/billing_items.json')],
           }),
         ),
+        (
+          ProviderConnectionId.openRouterPlatform,
+          'openrouter',
+          'openrouter-local',
+          normalizeOpenRouterPlatformReportJson,
+          jsonEncode({
+            'accountId': 'openrouter-local',
+            'workspaceId': 'workspace-example',
+            'requestedAtMicros': 1709251200000000,
+            'retrievedAtMicros': 1709251200123456,
+            'activityJson': fixture('openrouter/activity.json'),
+          }),
+        ),
       ];
       final normalized = <String>[];
       final expectedAccounts = <Map<String, dynamic>>[];
@@ -2097,6 +2110,36 @@ void main() {
         expect(account.provider, tag);
         expect(account.connection, id.storageKey);
         expect(account.accountId, accountId);
+        final hasUsageCoverage = id == ProviderConnectionId.openRouterPlatform;
+        const expectedTokenTotals = [250, null, 0];
+        if (hasUsageCoverage) {
+          expect(account.usageCoverage?.startAt, DateTime.utc(2024, 1, 31));
+          expect(account.usageCoverage?.endExclusive, DateTime.utc(2024, 3));
+          expect(account.buckets.map((bucket) => bucket.requests), [
+            5,
+            null,
+            0,
+          ]);
+          for (final decoded in [snapshot.accounts.single, account]) {
+            expect(
+              decoded.buckets.map((bucket) => bucket.totalTokens),
+              expectedTokenTotals,
+            );
+          }
+          final sparse = account.buckets[1];
+          expect(sparse.inputTokens, 12);
+          final legacy = UsageBucket.fromJson(
+            sparse.toJson()..remove('tokenTotalUnavailable'),
+          );
+          expect(legacy.totalTokens, 12);
+          expect(
+            account.lastSuccessfulSyncAt,
+            DateTime.utc(2024, 3, 1, 0, 0, 0, 123, 456),
+          );
+        } else {
+          expect(rawAccount.containsKey('usageCoverage'), isFalse);
+          expect(account.usageCoverage, isNull);
+        }
         final snapshots = cache('writer', id.storageKey);
         expect(snapshots.owns(roundTrip), isTrue);
         await credentials(
@@ -2117,10 +2160,22 @@ void main() {
           account.allowances.map((value) => value.toJson()),
         );
         for (final readBack in [retained, retained.withStaleStatus()]) {
+          final retainedAccount = readBack.accounts.single;
+          expect(retainedAccount.budgetCoverageEndExclusive, coverageEnd);
           expect(
-            readBack.accounts.single.budgetCoverageEndExclusive,
-            coverageEnd,
+            retainedAccount.usageCoverage?.toJson(),
+            account.usageCoverage?.toJson(),
           );
+          expect(
+            retainedAccount.lastSuccessfulSyncAt,
+            account.lastSuccessfulSyncAt,
+          );
+          if (hasUsageCoverage) {
+            expect(
+              retainedAccount.buckets.map((bucket) => bucket.totalTokens),
+              expectedTokenTotals,
+            );
+          }
         }
         expect(await snapshots.validSnapshot(retained), isTrue);
         normalized.add(retained.toJsonString());

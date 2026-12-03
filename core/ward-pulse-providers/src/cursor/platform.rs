@@ -28,6 +28,7 @@ pub(crate) const CAPABILITIES: ProviderCapabilities = ProviderCapabilities {
     usage_buckets: BucketCapabilities::DAILY,
     cost_buckets: BucketCapabilities::DAILY,
     supports_usage_model_breakdown: false,
+    supports_dated_model_history: false,
     supports_cost_model_breakdown: false,
     supports_workspace_breakdown: false,
     supports_active_agents: false,
@@ -143,6 +144,7 @@ pub fn cursor_platform_snapshot_from_report_json(
                 output_tokens: None,
                 cached_tokens: None,
                 total_tokens: None,
+                token_total_unavailable: false,
                 requests,
                 model: None,
                 project: None,
@@ -168,6 +170,7 @@ pub fn cursor_platform_snapshot_from_report_json(
             last_successful_sync_at: Some(report.generated_at),
             last_error,
             budget_coverage_end_exclusive: None,
+            usage_coverage: None,
         },
     })
 }

@@ -167,6 +167,9 @@ pub struct UsageBucket {
     pub cached_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_tokens: Option<u64>,
+    /// The report cannot establish a total from the available components.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub token_total_unavailable: bool,
     pub requests: Option<u64>,
     pub model: Option<String>,
     pub project: Option<String>,
@@ -299,6 +302,14 @@ pub struct ProviderErrorSummary {
     pub message: String,
 }
 
+/// Interval covered by a usage report. Gaps within it can still be unknown.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageCoverage {
+    pub start_at: DateTimeUtc,
+    pub end_exclusive: DateTimeUtc,
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderSnapshot {
@@ -315,6 +326,8 @@ pub struct ProviderSnapshot {
     /// days; absent when spend includes the current day.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget_coverage_end_exclusive: Option<DateTimeUtc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_coverage: Option<UsageCoverage>,
     pub credits: Vec<CreditState>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowances: Vec<AllowanceState>,

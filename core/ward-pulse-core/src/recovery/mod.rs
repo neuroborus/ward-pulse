@@ -335,6 +335,7 @@ mod tests {
             last_successful_sync_at: None,
             last_error: None,
             budget_coverage_end_exclusive: None,
+            usage_coverage: None,
         }
     }
 

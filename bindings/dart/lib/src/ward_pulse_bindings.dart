@@ -69,6 +69,10 @@ final class _WardPulseBindings {
           .lookupFunction<_NativeJsonTransform, _DartJsonTransform>(
             'ward_pulse_cursor_platform_dashboard_snapshot_result_json',
           ),
+      _openRouterPlatformDashboardSnapshotResultJson = library
+          .lookupFunction<_NativeJsonTransform, _DartJsonTransform>(
+            'ward_pulse_openrouter_platform_dashboard_snapshot_result_json',
+          ),
       _mergeDashboardSnapshotsResultJson = library
           .lookupFunction<_NativeJsonTransform, _DartJsonTransform>(
             'ward_pulse_merge_dashboard_snapshots_result_json',
@@ -111,6 +115,7 @@ final class _WardPulseBindings {
   final _DartJsonTransform _claudeDashboardSnapshotResultJson;
   final _DartJsonTransform _cursorPlanDashboardSnapshotResultJson;
   final _DartJsonTransform _cursorPlatformDashboardSnapshotResultJson;
+  final _DartJsonTransform _openRouterPlatformDashboardSnapshotResultJson;
   final _DartJsonTransform _mergeDashboardSnapshotsResultJson;
   final _DartJsonTransform _applyAlertSettingsResultJson;
   final _DartJsonTransform _exhaustedWindowsResultJson;
@@ -190,6 +195,13 @@ final class _WardPulseBindings {
     return _normalizeReportJson(
       reportJson,
       _cursorPlatformDashboardSnapshotResultJson,
+    );
+  }
+
+  String normalizeOpenRouterPlatformReportJson(String reportJson) {
+    return _normalizeReportJson(
+      reportJson,
+      _openRouterPlatformDashboardSnapshotResultJson,
     );
   }
 
@@ -335,6 +347,10 @@ String normalizeCursorPlanReportJson(String reportJson) {
 
 String normalizeCursorPlatformReportJson(String reportJson) {
   return _bindings.normalizeCursorPlatformReportJson(reportJson);
+}
+
+String normalizeOpenRouterPlatformReportJson(String reportJson) {
+  return _bindings.normalizeOpenRouterPlatformReportJson(reportJson);
 }
 
 String mergeDashboardSnapshotsJson(Iterable<String> snapshotsJson) {
