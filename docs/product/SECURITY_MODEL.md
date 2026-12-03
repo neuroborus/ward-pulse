@@ -223,6 +223,17 @@ transaction over network waits.
   the key's read-only policy requires separate evidence. If that policy remains
   unverified, require [explicit publication acceptance](PROVIDER_REPORTING.md#pending-acceptance).
 
+### OpenRouter Plan probe
+
+- Limit the separately authorized probe to `GET https://openrouter.ai/api/v1/key`
+  on existing test scopes. Check the workspace-scoped **Read only** management key
+  separately from ordinary keys, which can run billable inference. Successful reads
+  establish access only. Use provider permission evidence to establish key policy.
+- Keep probe credentials out of WardPulse. Use existing activity to assess enforcement
+  without sending inference or write requests. Retain only sanitized observations.
+  The Plan route stays unpublished pending the
+  [counter and access checks](PROVIDER_REPORTING.md#openrouter-plan-gate).
+
 ## Gemini API Monitoring
 
 - The staged setup and refresh require a one-use receipt from an explicit Providers
@@ -278,6 +289,17 @@ transaction over network waits.
   shell, raw responses out of diagnostics, and normalized balances on the phone.
   Verify the balance-only read against existing balances with separate authorization.
   See the [wallet setup gate](PROVIDER_REPORTING.md#wallet-setup-gate).
+
+### DeepSeek Chat Plan observation
+
+- Limit separately authorized observation to the first-party signed-in Chat UI.
+  Sign-in and session credentials stay with the first-party client. Keep prompts,
+  account identifiers and raw responses out of diagnostics and Wear output.
+- Manual observation does not authorize automated collection. Establish a
+  provider-permitted path before adding collection. Do not copy session secrets,
+  call undocumented Chat endpoints or bypass access controls. Platform wallet or
+  Harness credentials do not authorize Chat reporting. Keep the route unpublished
+  pending the [Chat Plan gate](PROVIDER_REPORTING.md#deepseek-chat-plan-gate).
 
 ## Phone-to-Watch Sync
 

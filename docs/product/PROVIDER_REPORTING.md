@@ -58,6 +58,27 @@ The UTC-day selector shows requests and tokens for each reported model, includin
 unavailable counts and reported zero. A failed refresh retains the last successful
 report, its coverage and its original retrieval time.
 
+## OpenRouter Plan gate
+
+With separate authorization, compare the daily `free_model_daily_requests.limit`,
+`.used` and `.remaining` values from `GET /api/v1/key` for two existing keys in the
+same account. Compare observations within one workspace and across sibling workspaces
+to establish whether the counter is scoped to a key, workspace or account. Record
+readings on both sides of an observed rollover to establish the daily boundary.
+Check whether a workspace-scoped **Read only** management key can read the counter
+and record its access and permission evidence separately. See the
+[Plan probe access boundary](SECURITY_MODEL.md#openrouter-plan-probe).
+
+Use the documented policy and existing activity to identify which requests count and
+whether exhaustion actually blocks covered requests. Account for exemptions and BYOK
+when comparing counter changes and observed outcomes. An advertised limit alone cannot
+establish that a request is subject to it. Keep the Plan route unpublished while these
+checks are pending. Add the `requests` allowance unit only once the reported quantity
+is verified as an applicable request count. Derive a daily percentage only from a
+verified positive limit and a matching quantity in the same scope and window. Show a
+reset only when the rollover boundary is verified. See the
+[frozen Plan research](PROVIDER_CANDIDATES.md#plan-reporting-and-test-costs).
+
 ## Gemini API request history
 
 The [Gemini API adapter](../../core/ward-pulse-providers/src/google/platform.rs)
@@ -152,6 +173,21 @@ against existing balances. **The key can make billable inference calls.** The
 proposed app setup restricts its use to the balance-only GET. See the
 [credential and request boundary](SECURITY_MODEL.md#deepseek-prepaid-wallet).
 
+## DeepSeek Chat Plan gate
+
+With separate authorization, observe the first-party Chat website or app during normal
+signed-in use. Verify the displayed exhaustion notice and reset, including whether the
+notice applies to the account or the selected model. Keep the route unpublished until
+the signal is verified and a provider-permitted collection path is established. A
+permitted path can support status-only reporting once scope and exhaustion are confirmed.
+Include a reset only when its meaning and time are verified. See the
+[Chat access boundary](SECURITY_MODEL.md#deepseek-chat-plan-observation).
+
+A percentage also requires a verified applicable limit and a reported quantity in the
+same unit, scope and window. The prepaid API wallet and Harness API charges remain
+separate from Chat Plan evidence. See the
+[frozen Chat research](PROVIDER_CANDIDATES.md#usage-consumer-app-and-coding).
+
 ## Google Plan allowances
 
 Gemini Apps and Antigravity have separate allowance declarations and no automatic
@@ -205,15 +241,16 @@ and the [frozen Plan research](PROVIDER_CANDIDATES.md#consumer-and-coding-plans)
   require explicit publication acceptance before public activation. Enable spend and
   budgets only after reconciling billed credits and mixed BYOK by workspace and day.
   Attribute costs to the actual biller and count only OpenRouter-billed usage as
-  OpenRouter spend. The Plan counter's scope, enforcement and rollover remain separate
-  gates. [OpenRouter research](PROVIDER_CANDIDATES.md#openrouter)
+  OpenRouter spend. Complete the separate [OpenRouter Plan gate](#openrouter-plan-gate).
+  [OpenRouter research](PROVIDER_CANDIDATES.md#openrouter)
 - **Google.** Complete the [Android authorization gate](#android-authorization-gate) for
   Gemini API and the independent [Google Plan gates](#google-plan-allowances) for
   Gemini Apps and Antigravity. [Google Gemini research](PROVIDER_CANDIDATES.md#google-gemini)
 - **DeepSeek.** Complete the [wallet setup gate](#wallet-setup-gate) and verify the
-  balance-only GET against existing balances. Establish the consumer Plan signal and
-  permitted access separately. [DeepSeek research](PROVIDER_CANDIDATES.md#deepseek)
+  balance-only GET against existing balances. Complete the separate
+  [DeepSeek Chat Plan gate](#deepseek-chat-plan-gate).
+  [DeepSeek research](PROVIDER_CANDIDATES.md#deepseek)
 
-Android, paired Wear and active-artifact acceptance remain pending with HOST after the
-implementation run and controller retirement. Live provider reads, billing tests and
-publication require separate authorization.
+Android, paired Wear and active-artifact acceptance remain pending. HOST owns that work
+after the full run reaches DONE, the controller exits and its owned processes retire.
+Live provider reads, billing tests and publication require separate authorization.
