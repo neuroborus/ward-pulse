@@ -82,6 +82,7 @@ final class PhoneLiveBindings {
     AnthropicReportingClient? anthropicClient,
     CursorPlanClient? cursorClient,
     CursorPlatformClient? cursorReportingClient,
+    OpenRouterReportingClient? openRouterClient,
     DateTime Function()? clock,
   }) {
     final platform =
@@ -159,6 +160,7 @@ final class PhoneLiveBindings {
         anthropicReportingClient: anthropicClient,
         cursorSessionClient: cursorClient,
         cursorReportingClient: cursorReportingClient,
+        openRouterReportingClient: openRouterClient,
         credentialStore: credentialStore,
         claudeAccountService: claudeAccountService,
         enabledConnections: routes,

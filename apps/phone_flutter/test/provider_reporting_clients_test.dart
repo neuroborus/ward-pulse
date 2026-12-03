@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ward_pulse_phone/dashboard/dashboard_models.dart';
 import 'package:ward_pulse_phone/providers/provider_connection.dart';
+import 'package:ward_pulse_phone/providers/scoped_reporting_credential.dart';
 import 'package:ward_pulse_phone/sync/data_mode.dart';
 import 'package:ward_pulse_phone/sync/provider_reporting.dart';
 import 'package:ward_pulse_phone/sync/provider_reporting_clients.dart';
@@ -15,6 +16,77 @@ import 'package:ward_pulse_phone/sync/report_period.dart';
 import 'cursor_billing_test_support.dart';
 
 void main() {
+  test(
+    'workspace activity retries only the scoped GET with bounded waits',
+    () async {
+      const limited = ProviderHttpResponse(
+        statusCode: HttpStatus.tooManyRequests,
+        headers: {
+          'retry-after': '1',
+          'x-request-id': 'synthetic-management-key',
+        },
+        body: '',
+      );
+      final transport = _FakeTransport({
+        '/api/v1/activity': [
+          limited,
+          limited,
+          limited,
+          _response('{"data":[]}'),
+        ],
+      });
+      final waits = <Duration>[];
+      var confirmations = 0;
+      final client = OpenRouterReportingClient(
+        http: ProviderReportingHttp(
+          transport: transport,
+          delay: (wait) async => waits.add(wait),
+        ),
+      );
+      const credential = ScopedReportingCredential(
+        scope: 'workspace&example',
+        secret: 'synthetic-management-key',
+      );
+      await expectLater(
+        client.fetchActivity(
+          credential,
+          confirmCurrent: () async {
+            confirmations++;
+          },
+        ),
+        throwsA(
+          isA<ProviderReportingException>()
+              .having(
+                (error) => error.failure,
+                'failure',
+                ProviderReportingFailure.rateLimited,
+              )
+              .having(
+                (error) => error.details,
+                'details',
+                'OpenRouter activity · HTTP 429',
+              ),
+        ),
+      );
+      expect(waits, [const Duration(seconds: 1), const Duration(seconds: 1)]);
+      expect(transport.requests, hasLength(3));
+      expect(confirmations, transport.requests.length);
+      for (final request in transport.requests) {
+        expect(request.method, 'GET');
+        expect(request.uri.scheme, 'https');
+        expect(request.uri.host, 'openrouter.ai');
+        expect(request.uri.path, '/api/v1/activity');
+        expect(request.uri.queryParameters, {
+          'workspace_id': 'workspace&example',
+          'group_by': 'workspace',
+        });
+        expect(request.headers, {
+          'Authorization': 'Bearer synthetic-management-key',
+        });
+      }
+    },
+  );
+
   group('AnthropicReportingClient', () {
     test(
       'Admin marker rejection is local and sends no HTTP requests',
@@ -481,6 +553,69 @@ void main() {
         expect(admission.exits, held == 'admission' ? ['test-lease'] : []);
       });
     }
+
+    testWidgets('deadline releases the mode lease with a held pre-send check', (
+      tester,
+    ) async {
+      final clock = tester.binding.clock;
+      final started = clock.now();
+      const setupTime = Duration(seconds: 4);
+      final open = Completer<void>();
+      final check = Completer<void>();
+      var checking = false;
+      final authority = MemoryDataModeAuthority();
+      final operation = await authority.begin();
+      final transport = _StreamingTransport(
+        (_) async => throw StateError('Unexpected send.'),
+        beforeOpen: () => open.future,
+      );
+      final pending = operation.run(
+        () => ProviderReportingHttp(transport: transport).getBounded(
+          uri,
+          headers: const {},
+          label: 'Synthetic activity',
+          maxBytes: 64,
+          elapsed: () => clock.now().difference(started),
+          deadline: deadline,
+          beforeDispatch: () {
+            checking = true;
+            return check.future;
+          },
+        ),
+      );
+      final finished = expectLater(
+        pending,
+        completion(ReportingReadLimit.deadline),
+      );
+      Future<DataModeSwitch>? switching;
+      try {
+        await tester.pump(setupTime);
+        open.complete();
+        await tester.pump();
+        expect(checking, isTrue);
+        expect(authority.openLeases, 1);
+        switching = authority.switchTo(DataMode.demo);
+        await tester.pump();
+        expect(authority.state.mode, DataMode.live);
+
+        await tester.pump(deadline - setupTime);
+        await finished;
+        expect(authority.openLeases, 0);
+        expect(authority.state.mode, DataMode.demo);
+        expect((await switching).state.mode, DataMode.demo);
+        expect(check.isCompleted, isFalse);
+      } finally {
+        final remaining = deadline - clock.now().difference(started);
+        if (remaining > Duration.zero) await tester.pump(remaining);
+        if (!open.isCompleted) open.complete();
+        check.complete();
+        await tester.pump();
+        await switching;
+        await finished;
+      }
+      expect(transport.aborts, 1);
+      expect(transport.sends, 0);
+    });
 
     for (final (seconds, status, expected) in [
       (10, HttpStatus.ok, ReportingReadLimit.deadline),

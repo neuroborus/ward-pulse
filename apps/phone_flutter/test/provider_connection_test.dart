@@ -23,6 +23,7 @@ void main() {
       'anthropic.platform',
       'cursor.plan',
       'cursor.platform',
+      'openrouter.platform',
     ]);
     expect(catalog[1].listTitle, 'Work org key');
     expect(
@@ -61,7 +62,6 @@ void main() {
   test('reserved keys decode independently without appearing in Providers', () {
     const keys = {
       'openrouter.plan': 'openrouter',
-      'openrouter.platform': 'openrouter',
       'google.gemini-apps.plan': 'google',
       'google.antigravity.plan': 'google',
       'google.gemini-api.platform': 'google',
@@ -174,9 +174,9 @@ void main() {
 
   test('legacy catalog keeps the Rust storage keys', () {
     final catalogKeys =
-        providerConnectionCatalog()
-            .map((connection) => connection.id.storageKey)
-            .toSet();
+        providerConnectionCatalog(
+          debugMode: false,
+        ).map((connection) => connection.id.storageKey).toSet();
 
     // Mock is debug-only data and has no connection row to configure.
     final rustKeys = _rustConnectionStorageKeys().where(
@@ -184,6 +184,18 @@ void main() {
     );
 
     expect(catalogKeys, unorderedEquals(rustKeys));
+  });
+
+  test('workspace reporting follows the Debug registration gate', () {
+    const source = ProviderConnections.openRouterPlatform;
+    for (final debugMode in [false, true]) {
+      final rows = providerConnectionCatalog(debugMode: debugMode);
+      expect(rows.any((row) => row.id == source), debugMode);
+      expect(
+        livePhoneConnections(debugMode: debugMode).contains(source),
+        debugMode,
+      );
+    }
   });
 }
 

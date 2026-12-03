@@ -35,7 +35,7 @@ DashboardRepository openAiDashboardRepository({
     logger: logger,
     normalizeReport: normalizeReport,
     mapError: (error) => mapReportingError(error, logger),
-    loadCredentialReport: (adminApiKey) async {
+    loadCredentialReport: (adminApiKey, _) async {
       final period = ReportPeriodBounds.utc(now());
       final reports = await reporting.fetchDailyReports(
         adminApiKey: adminApiKey,

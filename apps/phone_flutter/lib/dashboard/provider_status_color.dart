@@ -7,6 +7,7 @@ const _familyCodex = Color(0xFF65D78A);
 const _familyClaude = Color(0xFFE8915A);
 const _familyCursor = Color(0xFF67E8D4);
 const _familyOpenAi = Color(0xFF65D78A);
+const _familyOpenRouter = Color(0xFFDC4AA7);
 
 /// The Cursor plan's own models — the one pool that leaves the family colour
 /// (`WATCH_RING_DESIGN.md`, Split band).
@@ -70,13 +71,14 @@ Color providerStatusColor(ColorScheme colors, ProviderStatus status) {
   };
 }
 
-/// Accent for a provider family (matches `WATCH_RING_DESIGN.md`).
+/// Accent for a provider family (see `PHONE_DASHBOARD_DESIGN.md`).
 Color providerFamilyColor(String provider) {
   return switch (provider) {
     'openai' => _familyOpenAi,
     'codex' => _familyCodex,
     'claude' => _familyClaude,
     'cursor' => _familyCursor,
+    'openrouter' => _familyOpenRouter,
     'mock' => _familyMock,
     _ => familyFallbackColor,
   };

@@ -18,6 +18,11 @@ import 'dashboard_repository.dart';
 typedef ReportNormalizer = String Function(String reportJson);
 typedef DashboardSnapshotMerger = String Function(Iterable<String> snapshots);
 typedef ConnectionReportLoader = Future<String?> Function();
+typedef CredentialReportLoader =
+    Future<String> Function(
+      String credential,
+      Future<void> Function() confirmCurrent,
+    );
 typedef _ConnectionResult =
     ({
       DashboardSnapshot? snapshot,
@@ -77,7 +82,7 @@ final class MergingConnectionRepository extends DashboardRepository {
   final ConnectionReportLoader? _loadReport;
   final ProviderConnectionId? connection;
   final ProviderCredentialStore? credentialStore;
-  final Future<String> Function(String credential)? loadCredentialReport;
+  final CredentialReportLoader? loadCredentialReport;
   final ReportNormalizer _normalizeReport;
   final DashboardLoadException Function(Object error) _mapError;
   final ProviderSyncLogger _logger;
@@ -221,7 +226,11 @@ final class MergingConnectionRepository extends DashboardRepository {
             ),
           );
           try {
-            return await loadCredentialReport!(secret!);
+            return await loadCredentialReport!(secret!, () async {
+              if (!await _current(id, revision, version, access)) {
+                throw ConnectionFetchRetired(id.storageKey);
+              }
+            });
           } on ProviderReportingException catch (error) {
             if (error.failure == ProviderReportingFailure.authentication &&
                 version != null) {

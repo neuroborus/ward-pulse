@@ -58,15 +58,60 @@ void main() {
       });
       final poll = AutomaticPollContext(
         readInterval: () async => const Duration(minutes: 15),
+        enabledConnections: livePhoneConnections(debugMode: false),
       );
       expect(await poll.interval('openrouter.platform'), isNull);
       expect(await poll.interval('openai.platform'), isNull);
       expect(AutomaticPollContext.resetInterval('openai.platform'), isNull);
-      expect(AutomaticPollContext.resetInterval('openrouter.platform'), isNull);
+      expect(
+        AutomaticPollContext.resetInterval(
+          'openrouter.platform',
+          enabledConnections: livePhoneConnections(debugMode: false),
+        ),
+        isNull,
+      );
       expect(
         await poll.interval('cursor.platform'),
         const Duration(minutes: 15),
       );
+    },
+  );
+
+  test(
+    'registered workspace activity uses its floor and respects foreground-only routes',
+    () async {
+      const openRouter = ProviderConnections.openRouterPlatform;
+      const foreground = ProviderConnectionId.googleGeminiApiPlatform;
+      const reserved = ProviderConnectionId.deepSeekPlan;
+      BudgetDeclarations.debugOverride = budgetDeclarationsWith({
+        foreground.storageKey: BudgetDeclaration(
+          periods: const [],
+          spendCoverage: BudgetSpendCoverage.currentDay,
+          supportsRequests: true,
+          supportsUsageBuckets: true,
+        ),
+      });
+      final live = PhoneLiveBindings.create();
+      expect(live.enabledConnections, contains(openRouter));
+      final admittedRoutes = {...live.enabledConnections, foreground};
+      final poll = AutomaticPollContext(
+        readInterval: () async => const Duration(minutes: 1),
+        enabledConnections: admittedRoutes,
+      );
+      expect(
+        await poll.interval(openRouter.storageKey),
+        const Duration(minutes: 5),
+      );
+      for (final source in [foreground, reserved]) {
+        expect(await poll.interval(source.storageKey), isNull);
+        expect(
+          AutomaticPollContext.resetInterval(
+            source.storageKey,
+            enabledConnections: admittedRoutes,
+          ),
+          isNull,
+        );
+      }
     },
   );
 

@@ -113,7 +113,7 @@ void main() {
     ),
     cache: cache(owner, id, platform: cachePlatform),
     fallback: fallback,
-    loadCredentialReport: load,
+    loadCredentialReport: (key, _) => load(key),
     normalizeReport: (value) => value,
     mergeSnapshots: _merge,
     logger: const _SilentLogger(),
@@ -2680,7 +2680,7 @@ void main() {
             credentialStore: keys('c'),
             cache: cache('c', c.storageKey),
             fallback: fallback,
-            loadCredentialReport: (_) async {
+            loadCredentialReport: (_, _) async {
               if (path == 'failure')
                 throw StateError('Synthetic reporting failure.');
               return _snapshot('cursor', c.storageKey, at, 100).toJsonString();
@@ -4354,7 +4354,7 @@ void main() {
       credentialStore: store('ui', platform: platform),
       cache: cache('ui', id.storageKey, platform: platform),
       fallback: fallback,
-      loadCredentialReport: fetch,
+      loadCredentialReport: (key, _) => fetch(key),
       normalizeReport: (value) => value,
       mergeSnapshots: _merge,
       logger: const _SilentLogger(),

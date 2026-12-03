@@ -1766,7 +1766,7 @@ void main() {
       credentialStore: siblingStore,
       fallback: const NoProvidersDashboardRepository(),
       loadCredentialReport:
-          (_) async => fail('The reporting key is unreadable.'),
+          (_, _) async => fail('The reporting key is unreadable.'),
       normalizeReport: (report) => report,
       mapError: (_) => const DashboardLoadException(),
       logger: const NullProviderSyncLogger(),

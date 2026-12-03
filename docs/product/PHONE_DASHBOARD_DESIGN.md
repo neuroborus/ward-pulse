@@ -375,6 +375,14 @@ which is no help when the tail is not zeros.
    `value` and `unit` into the payload, and each watch surface compacts for itself. A balance
    rounded twice would round differently.
 
+## Revision 2026-12-03 — OpenRouter identity accent
+
+Use the approved OpenRouter family accent `#DC4AA7` for the section accent and
+its eligible family-colored metrics. Status uses the existing indicator rules
+in [Rules](#rules). The [frozen CIE76 desk check](PROVIDER_CANDIDATES.md#provider-and-metric-accents)
+records a closest new pair of ΔE 26.2 across this palette. Native verification
+of identity and status readability on `wardpulse_phone_play_api36` is pending.
+
 ## Out of scope
 
 - **Settings diagnostics rows** keep their pill: a row that states one thing's state is not a

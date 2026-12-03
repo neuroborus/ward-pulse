@@ -284,7 +284,7 @@ class ConnectProviderPrompt extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             Text(
-              'Add an OpenAI, Anthropic, or Cursor connection on the Providers tab.',
+              'Add a connection on the Providers tab.',
               textAlign: TextAlign.center,
               style: TextStyle(
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
@@ -1217,6 +1217,8 @@ class _ProviderDashboardSourceView extends StatelessWidget {
     final showModels =
         source?.supportsModelBreakdown ??
         (legacy && account.modelBreakdown.isNotEmpty);
+    final showDatedModels = source?.supportsDatedModelHistory ?? false;
+    final coverage = account.usageCoverage;
     final showUsageMetrics = source?.supportsUsageBuckets ?? legacy;
     final showModelMetrics = source?.supportsUsageModelBreakdown ?? legacy;
     final showTokens = source?.supportsTokens ?? legacy;
@@ -1272,7 +1274,7 @@ class _ProviderDashboardSourceView extends StatelessWidget {
       children: [
         if (!showExpenses && caption != null) ...[
           Text(caption!, style: Theme.of(context).textTheme.titleSmall),
-          if (cards.isNotEmpty || showHistory || showModels)
+          if (cards.isNotEmpty || showHistory || showModels || showDatedModels)
             const SizedBox(height: 8),
         ],
         if (showExpenses) ...[
@@ -1313,12 +1315,15 @@ class _ProviderDashboardSourceView extends StatelessWidget {
           if (showExpenses || cards.isNotEmpty) const SizedBox(height: 12),
           UsageHistoryChart(
             buckets: account.buckets,
+            coverage: coverage,
             title: '$sourceTitle · Usage history',
             accent: accent,
             showCost: source?.supportsBucketCost ?? legacy,
             showTokens: showUsageMetrics && showTokens,
             showRequests: showUsageMetrics && showRequests,
           ),
+          if (coverage != null || showDatedModels)
+            _UsageReportFreshness(account: account, showStatus: !showExpenses),
         ],
         if (showModels) ...[
           if (showExpenses || cards.isNotEmpty || showHistory)
@@ -1326,19 +1331,163 @@ class _ProviderDashboardSourceView extends StatelessWidget {
           _SectionHeader(title: '$sourceTitle · Model usage'),
           const SizedBox(height: 8),
           _ModelUsagePanel(
-            models: account.modelBreakdown,
+            models: [
+              for (final model in account.modelBreakdown)
+                (
+                  name: model.model,
+                  cost: model.cost,
+                  tokens: model.totalTokens,
+                  requests: model.requests,
+                ),
+            ],
             accent: accent,
             showCost: source?.supportsCostModelBreakdown ?? legacy,
             showTokens: showModelMetrics && showTokens,
             showRequests: showModelMetrics && showRequests,
           ),
         ],
-        if (!showExpenses && cards.isEmpty && !showHistory && !showModels)
+        if (showDatedModels) ...[
+          const SizedBox(height: 12),
+          _SectionHeader(title: '$sourceTitle · Model usage by day'),
+          _DatedModelUsage(
+            key: ValueKey((
+              account.source,
+              account.accountId,
+              account.historyOwner,
+            )),
+            buckets: account.buckets,
+            coverage: coverage,
+            accent: accent,
+            showTokens: showTokens,
+            showRequests: showRequests,
+          ),
+        ],
+        if (!showExpenses &&
+            cards.isEmpty &&
+            !showHistory &&
+            !showModels &&
+            !showDatedModels)
           Text(
             account.status == ProviderStatus.ok
                 ? 'No usage details.'
                 : account.status.label,
           ),
+      ],
+    );
+  }
+}
+
+class _UsageReportFreshness extends StatelessWidget {
+  const _UsageReportFreshness({
+    required this.account,
+    required this.showStatus,
+  });
+
+  final ProviderSnapshot account;
+  final bool showStatus;
+
+  @override
+  Widget build(BuildContext context) {
+    final at = account.lastSuccessfulSyncAt;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+      child: Wrap(
+        spacing: 8,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          if (showStatus && account.status != ProviderStatus.ok)
+            StatusPill(status: account.status),
+          if (at == null)
+            const Text('Last successful report unavailable')
+          else
+            Tooltip(
+              message: formatUtc(at),
+              child: Text(
+                'As of ${formatLocal(at)}'
+                '${account.status == ProviderStatus.stale ? ' · ${_age(at)} old' : ''}',
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  static String _age(DateTime timestamp) {
+    final age = DateTime.now().difference(timestamp);
+    if (age.inDays >= 1) return '${age.inDays}d ${age.inHours % 24}h';
+    if (age.inHours >= 1) return '${age.inHours}h ${age.inMinutes % 60}m';
+    if (age.inMinutes >= 1) return '${age.inMinutes}m';
+    return '<1m';
+  }
+}
+
+class _DatedModelUsage extends StatefulWidget {
+  const _DatedModelUsage({
+    super.key,
+    required this.buckets,
+    required this.coverage,
+    required this.accent,
+    required this.showTokens,
+    required this.showRequests,
+  });
+
+  final List<UsageBucket> buckets;
+  final UsageCoverage? coverage;
+  final Color accent;
+  final bool showTokens;
+  final bool showRequests;
+
+  @override
+  State<_DatedModelUsage> createState() => _DatedModelUsageState();
+}
+
+class _DatedModelUsageState extends State<_DatedModelUsage> {
+  DateTime? _selectedDay;
+
+  @override
+  Widget build(BuildContext context) {
+    final days =
+        widget.coverage?.utcDays.toList().reversed.toList() ??
+        const <DateTime>[];
+    final day = days.contains(_selectedDay) ? _selectedDay : days.firstOrNull;
+    final models = [
+      for (final bucket in widget.buckets)
+        if (bucket.model case final model? when bucket.startAt.toUtc() == day)
+          (
+            name: model,
+            cost: null,
+            tokens: bucket.totalTokens,
+            requests: bucket.requests,
+          ),
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        DropdownButton<DateTime>(
+          key: const ValueKey('model-usage-day'),
+          isExpanded: true,
+          value: day,
+          hint: const Text('UTC day unavailable'),
+          items: [
+            for (final date in days)
+              DropdownMenuItem(
+                value: date,
+                child: Text('${formatUtcDay(date)} UTC'),
+              ),
+          ],
+          onChanged:
+              days.isEmpty
+                  ? null
+                  : (value) => setState(() => _selectedDay = value),
+        ),
+        _ModelUsagePanel(
+          models: models,
+          accent: widget.accent,
+          showCost: false,
+          showTokens: widget.showTokens,
+          showRequests: widget.showRequests,
+          emptyLabel: 'Model data unavailable for this day',
+        ),
       ],
     );
   }
@@ -1355,6 +1504,9 @@ class _SectionHeader extends StatelessWidget {
   }
 }
 
+typedef _ModelReading =
+    ({String name, Money? cost, int? tokens, int? requests});
+
 class _ModelUsagePanel extends StatelessWidget {
   const _ModelUsagePanel({
     required this.models,
@@ -1362,21 +1514,23 @@ class _ModelUsagePanel extends StatelessWidget {
     required this.showTokens,
     required this.showRequests,
     this.accent,
+    this.emptyLabel = 'No model data',
   });
 
-  final List<ModelUsage> models;
+  final List<_ModelReading> models;
   final Color? accent;
   final bool showCost;
   final bool showTokens;
   final bool showRequests;
+  final String emptyLabel;
 
   @override
   Widget build(BuildContext context) {
     if (models.isEmpty) {
       return Card(
-        child: const Padding(
-          padding: EdgeInsets.all(16),
-          child: Text('No model data'),
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Text(emptyLabel),
         ),
       );
     }
@@ -1394,7 +1548,7 @@ class _ModelUsagePanel extends StatelessWidget {
         padding: const EdgeInsets.all(16),
         child: Column(
           children: [
-            for (final model in models) ...[
+            for (final (index, model) in models.indexed) ...[
               _ModelUsageRow(
                 model: model,
                 maxRequests: maxRequests,
@@ -1403,7 +1557,7 @@ class _ModelUsagePanel extends StatelessWidget {
                 showTokens: showTokens,
                 showRequests: showRequests,
               ),
-              if (model != models.last) const Divider(height: 24),
+              if (index < models.length - 1) const Divider(height: 24),
             ],
           ],
         ),
@@ -1422,7 +1576,7 @@ class _ModelUsageRow extends StatelessWidget {
     this.accent,
   });
 
-  final ModelUsage model;
+  final _ModelReading model;
   final int maxRequests;
   final Color? accent;
   final bool showCost;
@@ -1444,7 +1598,7 @@ class _ModelUsageRow extends StatelessWidget {
           children: [
             Expanded(
               child: Text(
-                model.model,
+                model.name,
                 style: Theme.of(context).textTheme.titleSmall,
               ),
             ),
@@ -1473,7 +1627,7 @@ class _ModelUsageRow extends StatelessWidget {
                 Text(
                   '${formatCount(model.requests)} ${model.requests == 1 ? 'request' : 'requests'}',
                 ),
-              if (showTokens) Text('${formatCount(model.totalTokens)} tokens'),
+              if (showTokens) Text('${formatCount(model.tokens)} tokens'),
             ],
           ),
         ],

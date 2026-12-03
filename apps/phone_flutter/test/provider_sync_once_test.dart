@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -8,6 +9,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:ward_pulse_phone/dashboard/phone_live_bindings.dart';
 import 'package:ward_pulse_phone/providers/provider_connection.dart';
 import 'package:ward_pulse_phone/providers/provider_credential_store.dart';
+import 'package:ward_pulse_phone/providers/scoped_reporting_credential.dart';
 import 'package:ward_pulse_phone/providers/claude_account_store.dart';
 import 'package:ward_pulse_phone/providers/codex_account_store.dart';
 import 'package:ward_pulse_phone/providers/connection_rejection_notice.dart';
@@ -41,6 +43,7 @@ import 'package:ward_pulse_phone/widget/phone_widget_sync.dart';
 
 import 'budget_declarations_test_support.dart';
 import 'connection_cache_test_support.dart';
+import 'cursor_billing_test_support.dart';
 
 void main() {
   setUp(injectBudgetDeclarations);
@@ -2218,6 +2221,150 @@ void main() {
         expect(headless.staleWrites, change == 'kept' ? 1 : 0);
       });
     }
+    test('a workspace replacement retires a waiting automatic retry', () async {
+      const source = ProviderConnections.openRouterPlatform;
+      const original = ScopedReportingCredential(
+        scope: 'workspace-original',
+        secret: 'synthetic-original',
+      );
+      const replacement = ScopedReportingCredential(
+        scope: 'workspace-replacement',
+        secret: 'synthetic-replacement',
+      );
+      final retryWaiting = Completer<void>();
+      final resumeRetry = Completer<void>();
+      final transport =
+          _StubReportingTransport()
+            ..response = const ProviderHttpResponse(
+              statusCode: HttpStatus.tooManyRequests,
+              headers: {'retry-after': '0'},
+              body: '',
+            );
+      final platform = ObservingCachePlatform(
+        bridge.platform('workspace-poll'),
+      );
+      var claims = 0;
+      platform.beforeInvoke = (method, arguments) {
+        if (method == 'claimAutomatic' &&
+            arguments['connection'] == source.storageKey) {
+          claims++;
+        }
+      };
+      final storage = FakeSecureStorage();
+      final settings = SecureProviderCredentialStore(
+        platform: bridge.platform('workspace-settings'),
+        storage: storage,
+      );
+      await settings.writeSecret(source, original.encode());
+      final live = PhoneLiveBindings.create(
+        cachePlatform: platform,
+        secureStorage: storage,
+        openRouterClient: OpenRouterReportingClient(
+          http: ProviderReportingHttp(
+            transport: transport,
+            delay: (_) {
+              if (!retryWaiting.isCompleted) retryWaiting.complete();
+              return resumeRetry.future;
+            },
+          ),
+        ),
+      );
+      final operation =
+          await MethodChannelDataModeAuthority(platform: platform).begin();
+      final poll = AutomaticPollContext(
+        readInterval: () async => const Duration(minutes: 5),
+      );
+      final load = operation.run(
+        () => poll.run(
+          live.repository.load,
+          enabledConnections: live.enabledConnections,
+        ),
+      );
+      final retired = expectLater(load, throwsA(isA<DashboardLoadException>()));
+      try {
+        await Future.any([retryWaiting.future, retired]);
+        expect(retryWaiting.isCompleted, isTrue);
+        expect(transport.calls, 1);
+        await settings.writeSecret(source, replacement.encode());
+      } finally {
+        resumeRetry.complete();
+        await retired;
+      }
+      expect(await settings.readSecret(source), replacement.encode());
+      expect(transport.calls, 1);
+      expect(claims, 1);
+    });
+
+    test(
+      'workspace polling retains the original report on access failure',
+      () async {
+        const source = ProviderConnections.openRouterPlatform;
+        final transport =
+            _StubReportingTransport()
+              ..response = ProviderHttpResponse(
+                statusCode: HttpStatus.ok,
+                headers: const {},
+                body:
+                    File(
+                      '../../fixtures/providers/openrouter/activity.json',
+                    ).readAsStringSync(),
+              );
+        final storage = FakeSecureStorage();
+        var now = DateTime.utc(2024, 3, 1, 1);
+        PhoneLiveBindings createLive(String owner) => PhoneLiveBindings.create(
+          secureStorage: storage,
+          cachePlatform: bridge.platform(owner),
+          clock: () => now,
+          openRouterClient: OpenRouterReportingClient(
+            http: ProviderReportingHttp(transport: transport),
+          ),
+        );
+        final live = createLive('workspace-initial');
+        await live.credentialStore.writeSecret(
+          source,
+          const ScopedReportingCredential(
+            scope: 'workspace-example',
+            secret: 'synthetic-management-key',
+          ).encode(),
+        );
+        final poll = AutomaticPollContext(
+          readInterval: () async => const Duration(minutes: 5),
+        );
+        final first = await poll.run(
+          live.repository.load,
+          enabledConnections: live.enabledConnections,
+        );
+        final account = first.accounts.single;
+        expect(poll.attempted, {source.storageKey});
+        expect(account.lastSuccessfulSyncAt, now);
+        expect(account.buckets.map((bucket) => bucket.requests), [5, null, 0]);
+
+        now = now.add(const Duration(days: 1));
+        transport.response = const ProviderHttpResponse(
+          statusCode: HttpStatus.forbidden,
+          headers: {},
+          body: '{}',
+        );
+        final freshEngine = createLive('workspace-recovery');
+        final retained = await freshEngine.repository.load();
+        expect(retained.syncIssue, DashboardSyncIssue.permissionDenied);
+        expect(retained.accounts.single.status, ProviderStatus.stale);
+        expect(
+          retained.accounts.single.lastSuccessfulSyncAt,
+          account.lastSuccessfulSyncAt,
+        );
+        expect(
+          retained.accounts.single.usageCoverage?.toJson(),
+          account.usageCoverage?.toJson(),
+        );
+        expect(
+          retained.accounts.single.buckets.map((bucket) => bucket.requests),
+          [5, null, 0],
+        );
+        expect(transport.calls, 2);
+      },
+    );
+
     final catalogue = providerConnectionCatalog();
     for (final (row, credential) in [
       for (final row in catalogue)
@@ -2263,9 +2410,17 @@ void main() {
             await SecureProviderCredentialStore(
               storage: secure,
               platform: platform,
-            ).writeSecret(row.id, credential);
+            ).writeSecret(
+              row.id,
+              row.credentialScopeLabel == null
+                  ? credential
+                  : ScopedReportingCredential(
+                    scope: 'workspace-example',
+                    secret: credential,
+                  ).encode(),
+            );
           }
-          final reporting = _RejectedReportingTransport();
+          final reporting = _StubReportingTransport();
           PhoneLiveBindings createLive() {
             final http = ProviderReportingHttp(transport: reporting);
             return PhoneLiveBindings.create(
@@ -2283,6 +2438,7 @@ void main() {
               anthropicClient: AnthropicReportingClient(http: http),
               cursorClient: CursorPlanClient(http: http),
               cursorReportingClient: CursorPlatformClient(http: http),
+              openRouterClient: OpenRouterReportingClient(http: http),
             );
           }
 
@@ -3694,15 +3850,20 @@ final class _CursorPlanTransport implements ProviderHttpTransport {
   }) async => throw StateError('Unexpected synthetic Cursor request.');
 }
 
-final class _RejectedReportingTransport implements ProviderHttpTransport {
+final class _StubReportingTransport with BufferedReportingTestTransport {
   int calls = 0;
+  ProviderHttpResponse response = const ProviderHttpResponse(
+    statusCode: 401,
+    headers: {},
+    body: '{}',
+  );
   @override
   Future<ProviderHttpResponse> get(
     Uri uri, {
     required Map<String, String> headers,
   }) async {
     calls++;
-    return const ProviderHttpResponse(statusCode: 401, headers: {}, body: '{}');
+    return response;
   }
 
   @override

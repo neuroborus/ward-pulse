@@ -205,6 +205,24 @@ transaction over network waits.
 - Treat the adapter as experimental, keep failures isolated, and do not extend it to prompts,
   agent execution, or arbitrary Cursor dashboard scraping.
 
+## OpenRouter Workspace Reporting
+
+- Debug builds expose Workspace reporting. Use an expiring workspace-scoped **Read only**
+  management key from the workspace's **Keys → Management keys**. The app commits the
+  selected workspace ID and key in one encrypted value behind the existing reconnect
+  and cache fence. Replacing the scope requires saving the credential pair again.
+- The phone sends the key as a Bearer credential only to
+  `GET https://openrouter.ai/api/v1/activity` with that `workspace_id` and
+  `group_by=workspace`. The client disables redirects and bounds reads and retries.
+  Each dispatch checks the captured credential generation.
+  The workspace and response reach the Rust adapter for row validation. The key stays
+  in the phone shell. The normalized snapshot carries usage and UTC coverage.
+- A read-only management key can read other authorized metadata within its scope.
+  Keep secure credential values, workspace IDs, headers and raw responses out of logs
+  and watch output. Verify workspace access before public activation. Any claim about
+  the key's read-only policy requires separate evidence. If that policy remains
+  unverified, require [explicit publication acceptance](PROVIDER_REPORTING.md#pending-acceptance).
+
 ## Phone-to-Watch Sync
 
 - The Data Layer payload follows `schemas/watch_dashboard_summary.schema.json`, which owns its

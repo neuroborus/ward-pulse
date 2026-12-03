@@ -14195,7 +14195,7 @@ MergingConnectionRepository _reportingRepository(
 }) => MergingConnectionRepository(
   connection: connection,
   credentialStore: store,
-  loadCredentialReport: fetch,
+  loadCredentialReport: (key, _) => fetch(key),
   normalizeReport: (value) => value,
   fallback: fallback,
   logger: const NullProviderSyncLogger(),

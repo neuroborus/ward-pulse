@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart' show kDebugMode;
+
 import '../sync/poll_cadence.dart';
 import 'claude_plan_policy.dart';
 
@@ -155,6 +157,7 @@ abstract final class ProviderConnections {
   static const anthropicPlatform = ProviderConnectionId.anthropicPlatform;
   static const cursorPlan = ProviderConnectionId.cursorPlan;
   static const cursorPlatform = ProviderConnectionId.cursorPlatform;
+  static const openRouterPlatform = ProviderConnectionId.openRouterPlatform;
 }
 
 final class ProviderConnection {
@@ -165,6 +168,9 @@ final class ProviderConnection {
     this.secretHint,
     this.displayName,
     this.freshnessNote,
+    this.credentialGuidance,
+    this.secretValidator,
+    this.credentialScopeLabel,
   });
 
   final ProviderConnectionId id;
@@ -182,6 +188,10 @@ final class ProviderConnection {
 
   /// Non-clamping provider freshness guidance shown on the Settings row.
   final String? freshnessNote;
+
+  final String? credentialGuidance;
+  final String? Function(String)? secretValidator;
+  final String? credentialScopeLabel;
 
   /// Canonical source identity, independent of a saved display name.
   String get sourceTitle =>
@@ -212,6 +222,7 @@ final class ProviderConnection {
 /// [ProviderConnectionId.storageKey].
 List<ProviderConnection> providerConnectionCatalog({
   Map<String, String?> platformLabels = const {},
+  bool debugMode = kDebugMode,
 }) {
   return [
     const ProviderConnection(
@@ -240,6 +251,10 @@ List<ProviderConnection> providerConnectionCatalog({
       secretHint: 'API key',
       displayName:
           platformLabels[ProviderConnections.anthropicPlatform.storageKey],
+      credentialGuidance:
+          '$anthropicReportingKeyGuidance '
+          'The key is encrypted on this phone and sent only to Anthropic.',
+      secretValidator: validateAnthropicReportingKey,
     ),
     const ProviderConnection(
       id: ProviderConnections.cursorPlan,
@@ -255,12 +270,28 @@ List<ProviderConnection> providerConnectionCatalog({
           platformLabels[ProviderConnections.cursorPlatform.storageKey],
       freshnessNote: PollCadence.cursorFreshnessNote,
     ),
+    if (debugMode)
+      ProviderConnection(
+        id: ProviderConnections.openRouterPlatform,
+        title: 'Workspace reporting',
+        subtitle: 'Experimental · workspace activity',
+        secretHint: 'Management key',
+        displayName:
+            platformLabels[ProviderConnections.openRouterPlatform.storageKey],
+        credentialScopeLabel: 'Workspace ID',
+        credentialGuidance:
+            'In your OpenRouter workspace, open Keys → Management keys. '
+            'Create an expiring workspace-scoped Read only management key '
+            'and enter it with that workspace’s ID. The key is encrypted on '
+            'this phone and sent only to OpenRouter.',
+      ),
   ];
 }
 
 /// Effective registrations shared by repository wiring and automatic polling.
 Set<ProviderConnectionId> livePhoneConnections({
   bool claudePlanPaused = claudePlanPausedInBuild,
+  bool debugMode = kDebugMode,
 }) => Set.unmodifiable([
   ProviderConnections.codexPlan,
   ProviderConnections.openAiPlatform,
@@ -268,6 +299,7 @@ Set<ProviderConnectionId> livePhoneConnections({
   ProviderConnections.anthropicPlatform,
   ProviderConnections.cursorPlan,
   ProviderConnections.cursorPlatform,
+  if (debugMode) ProviderConnections.openRouterPlatform,
 ]);
 
 /// The family a snapshot's provider belongs to, or `null` for one this build

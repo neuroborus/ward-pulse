@@ -7,6 +7,7 @@ class UsageHistoryChart extends StatelessWidget {
   const UsageHistoryChart({
     super.key,
     required this.buckets,
+    this.coverage,
     this.title = 'Usage history',
     this.accent,
     this.showCost = true,
@@ -15,6 +16,7 @@ class UsageHistoryChart extends StatelessWidget {
   });
 
   final List<UsageBucket> buckets;
+  final UsageCoverage? coverage;
   final String title;
 
   /// Provider family tint when the series belongs to one account; else theme primary.
@@ -26,17 +28,26 @@ class UsageHistoryChart extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final totalCost = showCost ? _totalCost(buckets) : null;
-    final totalTokens = showTokens ? _totalTokens(buckets) : null;
-    final totalRequests = showRequests ? _totalRequests(buckets) : null;
+    final coverage = this.coverage;
+    final series = coverage == null ? buckets : _dailySeries(coverage, buckets);
+    final totalCost = showCost ? _totalCost(series) : null;
+    final totalTokens =
+        showTokens
+            ? _sumReportedCounts(series.map((day) => day.totalTokens))
+            : null;
+    final totalRequests =
+        showRequests
+            ? _sumReportedCounts(series.map((day) => day.requests))
+            : null;
     // Prefer complete money, tokens or requests before partial counts.
     final useTokens =
         showTokens &&
-        (totalTokens != null ||
+        (!showRequests ||
+            totalTokens != null ||
             (totalRequests == null &&
-                buckets.any((bucket) => bucket.totalTokens != null)));
+                series.any((bucket) => bucket.totalTokens != null)));
     final values = <int?>[
-      for (final bucket in buckets)
+      for (final bucket in series)
         if (totalCost != null)
           bucket.cost!.minorUnits
         else if (useTokens)
@@ -67,13 +78,24 @@ class UsageHistoryChart extends StatelessWidget {
                     style: Theme.of(context).textTheme.titleMedium,
                   ),
                 ),
-                const SizedBox(width: 8),
-                Text(_bucketCountLabel(buckets.length)),
+                if (coverage == null) ...[
+                  const SizedBox(width: 8),
+                  Text(_bucketCountLabel(buckets.length)),
+                ],
               ],
             ),
+            if (coverage != null && series.isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Text(
+                'Coverage ${formatUtcDay(series.first.startAt)} – '
+                '${formatUtcDay(series.last.startAt)} UTC',
+              ),
+            ],
             const SizedBox(height: 14),
             if (buckets.isEmpty)
-              const Text('No usage history')
+              Text(
+                coverage == null ? 'No usage history' : 'No reported activity',
+              )
             else ...[
               SizedBox(
                 height: 112,
@@ -84,15 +106,25 @@ class UsageHistoryChart extends StatelessWidget {
                     values: values,
                     color: accent ?? colors.primary,
                     baselineColor: colors.outlineVariant,
+                    showReportedZero: coverage != null,
                   ),
                 ),
               ),
               const SizedBox(height: 10),
-              _UsageHistoryFooter(
-                startLabel: _rangeLabel(buckets.first.startAt, showDates),
-                endLabel: _rangeLabel(buckets.last.endAt, showDates),
-                totalLabel: totalLabel,
-              ),
+              if (coverage == null)
+                _UsageHistoryFooter(
+                  startLabel: _rangeLabel(buckets.first.startAt, showDates),
+                  endLabel: _rangeLabel(buckets.last.endAt, showDates),
+                  totalLabel: totalLabel,
+                )
+              else ...[
+                Text(totalLabel),
+                if (values.any((value) => value == null))
+                  Text(
+                    '${useTokens ? 'Tokens' : 'Requests'} by UTC day · '
+                    'Gaps indicate unavailable data.',
+                  ),
+              ],
             ],
           ],
         ),
@@ -179,11 +211,13 @@ class _UsageHistoryPainter extends CustomPainter {
     required this.values,
     required this.color,
     required this.baselineColor,
+    required this.showReportedZero,
   });
 
   final List<int?> values;
   final Color color;
   final Color baselineColor;
+  final bool showReportedZero;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -217,18 +251,21 @@ class _UsageHistoryPainter extends CustomPainter {
       baselinePaint,
     );
 
-    if (barWidth <= 0 || maxValue <= 0) {
+    if (barWidth <= 0) {
       return;
     }
 
     for (var index = 0; index < values.length; index += 1) {
       final value = values[index];
-      if (value == null || value <= 0) {
+      if (value == null || value < 0 || (value == 0 && !showReportedZero)) {
         continue;
       }
-      final fraction = value / maxValue;
       final height =
-          (size.height * fraction).clamp(2.0, size.height).toDouble();
+          value == 0
+              ? 2.0
+              : (size.height * value / maxValue)
+                  .clamp(2.0, size.height)
+                  .toDouble();
       final left = index * (barWidth + barGap);
       final rect = Rect.fromLTWH(left, size.height - height, barWidth, height);
 
@@ -240,7 +277,8 @@ class _UsageHistoryPainter extends CustomPainter {
   bool shouldRepaint(_UsageHistoryPainter oldDelegate) {
     return !listEquals(oldDelegate.values, values) ||
         oldDelegate.color != color ||
-        oldDelegate.baselineColor != baselineColor;
+        oldDelegate.baselineColor != baselineColor ||
+        oldDelegate.showReportedZero != showReportedZero;
   }
 }
 
@@ -268,20 +306,45 @@ Money? _totalCost(List<UsageBucket> buckets) {
   );
 }
 
-int? _totalTokens(List<UsageBucket> buckets) {
-  if (buckets.isEmpty || buckets.any((bucket) => bucket.totalTokens == null)) {
-    return null;
+List<UsageBucket> _dailySeries(
+  UsageCoverage coverage,
+  List<UsageBucket> buckets,
+) {
+  const dayLength = Duration(days: 1);
+  final byDay = <DateTime, List<UsageBucket>>{};
+  for (final bucket in buckets) {
+    byDay.putIfAbsent(bucket.startAt.toUtc(), () => []).add(bucket);
   }
-
-  return buckets.fold<int>(0, (total, bucket) => total + bucket.totalTokens!);
+  return [
+    for (final day in coverage.utcDays)
+      _aggregateDay(day, day.add(dayLength), byDay[day] ?? const []),
+  ];
 }
 
-int? _totalRequests(List<UsageBucket> buckets) {
-  if (buckets.isEmpty || buckets.any((bucket) => bucket.requests == null)) {
-    return null;
-  }
+UsageBucket _aggregateDay(
+  DateTime start,
+  DateTime end,
+  List<UsageBucket> rows,
+) => UsageBucket(
+  startAt: start,
+  endAt: end,
+  cost: _totalCost(rows),
+  inputTokens: null,
+  outputTokens: null,
+  cachedTokens: null,
+  reportedTotalTokens: _sumReportedCounts(rows.map((row) => row.totalTokens)),
+  requests: _sumReportedCounts(rows.map((row) => row.requests)),
+  model: null,
+);
 
-  return buckets.fold<int>(0, (total, bucket) => total + bucket.requests!);
+int? _sumReportedCounts(Iterable<int?> counts) {
+  if (counts.isEmpty) return null;
+  var total = 0;
+  for (final count in counts) {
+    if (count == null || count > 0x7fffffffffffffff - total) return null;
+    total += count;
+  }
+  return total;
 }
 
 bool _spansMultipleUtcDays(List<UsageBucket> buckets) {

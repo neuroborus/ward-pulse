@@ -384,41 +384,27 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
       final connection = providerConnectionCatalog(
         platformLabels: _labels,
       ).firstWhere((entry) => entry.id == id);
-      _editSecret(
-        id,
-        allowLabel: true,
-        title: '${providerFamilyLabel(id.provider)} · ${connection.title}',
-        hint: connection.secretHint!,
-      );
+      _editSecret(connection);
     });
   }
 
-  Future<void> _editSecret(
-    ProviderConnectionId id, {
-    required bool allowLabel,
-    required String title,
-    required String hint,
-  }) async {
+  Future<void> _editSecret(ProviderConnection connection) async {
+    final id = connection.id;
+    final allowLabel = id.kind == ConnectionKind.platform;
     final key = id.storageKey;
     final change = await showDialog<CredentialChange>(
       context: context,
       builder:
           (context) => CredentialDialog(
-            title: title,
-            hint: hint,
+            title: '${providerFamilyLabel(id.provider)} · ${connection.title}',
+            hint: connection.secretHint!,
             allowLabel: allowLabel,
             hasCredential:
                 (_hasSecret[key] ?? false) || _readFailures.contains(key),
             initialLabel: _labels[key],
-            guidance:
-                id == ProviderConnections.anthropicPlatform
-                    ? '$anthropicReportingKeyGuidance '
-                        'The key is encrypted on this phone and sent only to Anthropic.'
-                    : null,
-            valueValidator:
-                id == ProviderConnections.anthropicPlatform
-                    ? validateAnthropicReportingKey
-                    : null,
+            guidance: connection.credentialGuidance,
+            valueValidator: connection.secretValidator,
+            scopeLabel: connection.credentialScopeLabel,
           ),
     );
     if (change == null) {
@@ -799,14 +785,7 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
                   _saving.contains(connection.id) ||
                   widget.savingConnections.contains(connection.id)
               ? null
-              : () => _editSecret(
-                connection.id,
-                allowLabel: connection.id.kind == ConnectionKind.platform,
-                title:
-                    '${providerFamilyLabel(connection.id.provider)} · '
-                    '${connection.title}',
-                hint: hint,
-              ),
+              : () => _editSecret(connection),
     );
   }
 

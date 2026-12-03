@@ -203,16 +203,20 @@ final class DataModeOperation {
     }
   }
 
-  /// Holds a dispatch lease until [send] has initiated its request.
+  /// Holds a dispatch lease through [beforeSend] and until [send] initiates its request.
   ///
   /// Inside [settle] the lease is held until the rotation is stored. Outside
   /// an operation (explicit account actions) the send is unchanged.
   static Future<T> dispatch<T>(
     Future<T> Function() send, {
+    Future<void> Function()? beforeSend,
     void Function()? abort,
   }) async {
     final operation = current;
-    if (operation == null) return send();
+    if (operation == null) {
+      if (beforeSend != null) await beforeSend();
+      return send();
+    }
     final inherited = Zone.current[_settlementKey] as _Settlement?;
     final settlement = inherited?.operation == operation ? inherited : null;
     final held = settlement?.lease;
@@ -234,6 +238,10 @@ final class DataModeOperation {
         throw DataModeRetired();
       }
       lease = admitted;
+      if (beforeSend != null) {
+        await beforeSend();
+        if (settlement?.closed == true) throw DataModeRetired();
+      }
     } catch (_) {
       try {
         abort?.call();

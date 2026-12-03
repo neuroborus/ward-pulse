@@ -565,6 +565,16 @@ class UsageCoverage {
   final DateTime startAt;
   final DateTime endExclusive;
 
+  Iterable<DateTime> get utcDays sync* {
+    for (
+      var day = startAt.toUtc();
+      day.isBefore(endExclusive);
+      day = day.add(const Duration(days: 1))
+    ) {
+      yield day;
+    }
+  }
+
   factory UsageCoverage.fromJson(Map<String, dynamic> json) {
     final startAt = DateTime.parse(json['startAt'] as String).toUtc();
     final endExclusive = DateTime.parse(json['endExclusive'] as String).toUtc();
@@ -1430,6 +1440,9 @@ String formatUtc(DateTime value) {
   final date = utc.toIso8601String().split('.').first.replaceFirst('T', ' ');
   return '$date UTC';
 }
+
+String formatUtcDay(DateTime value) =>
+    value.toUtc().toIso8601String().split('T').first;
 
 /// A reported count, grouped exactly as a balance is — one rule, one
 /// implementation (`_groupDigits`).

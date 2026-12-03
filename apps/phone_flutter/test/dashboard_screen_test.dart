@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -18,6 +19,48 @@ import 'budget_declarations_test_support.dart';
 
 void main() {
   setUp(injectBudgetDeclarations);
+
+  testWidgets(
+    'workspace model history preserves unknown counts and shows missing UTC days',
+    (tester) async {
+      final json =
+          jsonDecode(
+                File(
+                  '../../fixtures/snapshots/dashboard_openrouter.json',
+                ).readAsStringSync(),
+              )
+              as Map<String, dynamic>;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: DashboardScreen(
+              snapshot: DashboardSnapshot.fromJson(json),
+              onRefresh: () async {},
+            ),
+          ),
+        ),
+      );
+      final selector = find.byKey(const ValueKey('model-usage-day'));
+      await tester.scrollUntilVisible(selector, 200);
+      await tester.pumpAndSettle();
+      final dropdown = tester.widget<DropdownButton<DateTime>>(selector);
+      expect(dropdown.value, DateTime.utc(2024, 2, 29));
+      expect(find.text('Unknown requests'), findsOneWidget);
+      expect(find.text('Unknown tokens'), findsOneWidget);
+      expect(find.text('0 requests'), findsOneWidget);
+      expect(find.text('0 tokens'), findsOneWidget);
+      expect(find.text('12 tokens'), findsNothing);
+
+      dropdown.onChanged!(DateTime.utc(2024, 2, 28));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<DropdownButton<DateTime>>(selector).value,
+        DateTime.utc(2024, 2, 28),
+      );
+      expect(find.text('Model data unavailable for this day'), findsOneWidget);
+      expect(find.text('example/model-a'), findsNothing);
+    },
+  );
 
   for (final independent in [false, true]) {
     testWidgets(

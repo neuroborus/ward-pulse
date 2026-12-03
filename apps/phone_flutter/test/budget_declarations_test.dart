@@ -13,7 +13,7 @@ void main() {
     final json = loadBudgetDeclarationsJson();
     final loaded = BudgetDeclarations.fromJson(json);
     final sourceKeys = [
-      for (final connection in providerConnectionCatalog())
+      for (final connection in providerConnectionCatalog(debugMode: false))
         connection.id.storageKey,
       ProviderConnectionId.openRouterPlatform.storageKey,
       mockBudgetSourceKey,

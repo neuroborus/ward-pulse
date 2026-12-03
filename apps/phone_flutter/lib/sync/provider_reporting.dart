@@ -197,7 +197,9 @@ final class ProviderReportingHttp {
   final double Function() _random;
   final DateTime Function() _clock;
 
-  /// Makes one attempt. [deadline] is absolute on the [elapsed] clock.
+  /// [deadline] is absolute on the [elapsed] clock, including any retry waits.
+  /// [beforeDispatch] runs under dispatch admission immediately before each send.
+  /// By default the caller owns retry and pagination decisions.
   Future<BoundedReportingResult> getBounded(
     Uri uri, {
     required Map<String, String> headers,
@@ -205,23 +207,44 @@ final class ProviderReportingHttp {
     required int maxBytes,
     required Duration Function() elapsed,
     required Duration deadline,
-    required void Function(Duration) onDispatch,
+    Future<void> Function()? beforeDispatch,
+    void Function(Duration)? onDispatch,
     ProviderReportingFailure Function(String)? classifyUnauthorized,
+    bool retryRateLimits = false,
+    bool statusOnlyErrors = false,
   }) async {
     final transport = _transport;
     if (transport is! ProviderStreamingHttpTransport) {
       throw StateError('Bounded reporting requires a streaming transport.');
     }
-    final result = await _BoundedGet(
-      elapsed: elapsed,
-      deadline: deadline,
-      maxBytes: maxBytes,
-      label: label,
-    ).read(transport, uri, headers, onDispatch);
-    if (result case BoundedReportingResponse(:final response)) {
-      _requireOk(response, label, classifyUnauthorized: classifyUnauthorized);
+    for (var attempt = 0; ; attempt += 1) {
+      final result = await _BoundedGet(
+        elapsed: elapsed,
+        deadline: deadline,
+        maxBytes: maxBytes,
+        label: label,
+        readUnauthorizedBody: !statusOnlyErrors,
+      ).read(transport, uri, headers, beforeDispatch, onDispatch);
+      if (result is! BoundedReportingResponse) return result;
+      final response = result.response;
+      final wait = retryRateLimits ? _rateLimitWait(response, attempt) : null;
+      if (wait != null && wait < deadline - elapsed()) {
+        await _delay(wait);
+        if (elapsed() < deadline) continue;
+      }
+      _requireOk(
+        statusOnlyErrors
+            ? ProviderHttpResponse(
+              statusCode: response.statusCode,
+              headers: const {},
+              body: '',
+            )
+            : response,
+        label,
+        classifyUnauthorized: classifyUnauthorized,
+      );
+      return result;
     }
-    return result;
   }
 
   Future<ProviderHttpResponse> get(
@@ -267,13 +290,9 @@ final class ProviderReportingHttp {
         );
       }
 
-      if (response.statusCode == HttpStatus.tooManyRequests &&
-          attempt < _maxRetries) {
-        final wait = _retryDelay(response, attempt);
-        if (wait <= _maxRetryDelay) {
-          await _delay(wait);
-          continue;
-        }
+      if (_rateLimitWait(response, attempt) case final wait?) {
+        await _delay(wait);
+        continue;
       }
 
       return _requireOk(
@@ -313,6 +332,15 @@ final class ProviderReportingHttp {
       ),
   };
 
+  Duration? _rateLimitWait(ProviderHttpResponse response, int attempt) {
+    if (response.statusCode != HttpStatus.tooManyRequests ||
+        attempt >= _maxRetries) {
+      return null;
+    }
+    final wait = _retryDelay(response, attempt);
+    return wait <= _maxRetryDelay ? wait : null;
+  }
+
   Duration _retryDelay(ProviderHttpResponse response, int attempt) {
     final retryAfter = response.headers['retry-after']?.trim();
     final seconds = int.tryParse(retryAfter ?? '');
@@ -343,12 +371,14 @@ final class _BoundedGet {
     required this.deadline,
     required this.maxBytes,
     required this.label,
+    required this.readUnauthorizedBody,
   });
 
   final Duration Function() elapsed;
   final Duration deadline;
   final int maxBytes;
   final String label;
+  final bool readUnauthorizedBody;
   final _phaseExpired = Completer<BoundedReportingResponse>();
   Timer? _phaseTimer;
   bool _finished = false;
@@ -360,13 +390,14 @@ final class _BoundedGet {
     ProviderStreamingHttpTransport transport,
     Uri uri,
     Map<String, String> headers,
-    void Function(Duration) onDispatch,
+    Future<void> Function()? beforeDispatch,
+    void Function(Duration)? onDispatch,
   ) async {
     DataModeOperation.admitTransport();
     try {
       final remaining = deadline - _checkDeadline();
       final response = Future.any([
-        _read(transport, uri, headers, onDispatch),
+        _read(transport, uri, headers, beforeDispatch, onDispatch),
         _phaseExpired.future,
       ]);
       return await response.timeout(
@@ -401,7 +432,8 @@ final class _BoundedGet {
     ProviderStreamingHttpTransport transport,
     Uri uri,
     Map<String, String> headers,
-    void Function(Duration) onDispatch,
+    Future<void> Function()? beforeDispatch,
+    void Function(Duration)? onDispatch,
   ) async {
     final request = await _phase(() async {
       final opened = await transport.openGet(uri);
@@ -413,23 +445,38 @@ final class _BoundedGet {
       return opened;
     });
     _checkDeadline();
-    final response = await DataModeOperation.dispatch(() {
-      return _phase(() async {
-        onDispatch(_checkDeadline());
-        final response = await request.send(headers);
-        if (_finished) {
-          _discard(response.body);
-          throw ReportingReadLimit.deadline;
-        }
-        _request = null;
-        _headers = response;
-        return response;
-      });
-    }, abort: _abortRequest);
+    final response = await DataModeOperation.dispatch(
+      () {
+        return _phase(() async {
+          final dispatchAt = _checkDeadline();
+          onDispatch?.call(dispatchAt);
+          final response = await request.send(headers);
+          if (_finished) {
+            _discard(response.body);
+            throw ReportingReadLimit.deadline;
+          }
+          _request = null;
+          _headers = response;
+          return response;
+        });
+      },
+      beforeSend:
+          beforeDispatch == null
+              ? null
+              : () {
+                final remaining = deadline - _checkDeadline();
+                return beforeDispatch().timeout(
+                  remaining,
+                  onTimeout: () => throw ReportingReadLimit.deadline,
+                );
+              },
+      abort: _abortRequest,
+    );
     _checkDeadline();
 
     final status = response.statusCode;
-    if (status != HttpStatus.ok && status != HttpStatus.unauthorized) {
+    if (status != HttpStatus.ok &&
+        (status != HttpStatus.unauthorized || !readUnauthorizedBody)) {
       return _result(response, '', 0);
     }
     final iterator = _body = StreamIterator(response.body);
@@ -495,6 +542,11 @@ final class _BoundedGet {
     return switch (response.statusCode) {
       HttpStatus.forbidden ||
       HttpStatus.tooManyRequests => _result(response, '', 0),
+      HttpStatus.unauthorized when !readUnauthorizedBody => _result(
+        response,
+        '',
+        0,
+      ),
       _ => null,
     };
   }

@@ -7,6 +7,44 @@ import 'package:ward_pulse_phone/charts/usage_history_chart.dart';
 import 'package:ward_pulse_phone/dashboard/dashboard_models.dart';
 
 void main() {
+  testWidgets(
+    'covered chart combines model rows and keeps gaps distinct from zero',
+    (tester) async {
+      final first = DateTime.utc(2026, 7, 18);
+      final middle = DateTime.utc(2026, 7, 19);
+      final last = DateTime.utc(2026, 7, 20);
+      final coverage = UsageCoverage(
+        startAt: first,
+        endExclusive: DateTime.utc(2026, 7, 21),
+      );
+      final rows = [
+        _tokenBucket(first, 7),
+        _tokenBucket(first, 2),
+        _tokenBucket(last, 0),
+      ];
+      final painter = await _pumpChart(tester, rows, coverage: coverage);
+      expect(_painterValues(painter), [9, null, 0]);
+      expect(find.text('No totals'), findsOneWidget);
+      expect(find.text('Coverage 2026-07-18 – 2026-07-20 UTC'), findsOneWidget);
+      await _pumpChart(tester, [
+        ...rows,
+        _tokenBucket(middle, 4),
+      ], coverage: coverage);
+      expect(find.text('13 tokens'), findsOneWidget);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: UsageHistoryChart(buckets: const [], coverage: coverage),
+          ),
+        ),
+      );
+      expect(find.text('No reported activity'), findsOneWidget);
+      expect(find.text('0 tokens'), findsNothing);
+      expect(find.byKey(const ValueKey('usage-history-bars')), findsNothing);
+    },
+  );
+
   testWidgets('shows the total and dates for daily buckets', (tester) async {
     final buckets = [
       _bucket(DateTime.utc(2026, 7, 12), 120),
@@ -436,8 +474,9 @@ void main() {
 
 Future<CustomPainter> _pumpChart(
   WidgetTester tester,
-  List<UsageBucket> buckets,
-) async {
+  List<UsageBucket> buckets, {
+  UsageCoverage? coverage,
+}) async {
   final colors = ColorScheme.fromSeed(seedColor: Colors.red).copyWith(
     primary: const Color(0xFFFF0000),
     outlineVariant: const Color(0xFF0000FF),
@@ -445,7 +484,9 @@ Future<CustomPainter> _pumpChart(
   await tester.pumpWidget(
     MaterialApp(
       theme: ThemeData(colorScheme: colors),
-      home: Scaffold(body: UsageHistoryChart(buckets: buckets)),
+      home: Scaffold(
+        body: UsageHistoryChart(buckets: buckets, coverage: coverage),
+      ),
     ),
   );
   return tester

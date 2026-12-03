@@ -4,10 +4,42 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:ward_pulse_phone/app/ward_pulse_theme.dart';
 import 'package:ward_pulse_phone/providers/credential_dialog.dart';
 import 'package:ward_pulse_phone/providers/provider_connection.dart';
+import 'package:ward_pulse_phone/providers/scoped_reporting_credential.dart';
 
 const _keyboardTop = 640.0 - 280.0;
 
 void main() {
+  testWidgets(
+    'a workspace change requires its management key in the same save',
+    (tester) async {
+      final outcome = await _openCredential(
+        tester,
+        hasCredential: true,
+        scopeLabel: 'Workspace ID',
+      );
+      final scope = find.widgetWithText(TextFormField, 'Workspace ID');
+      final key = find.widgetWithText(
+        TextFormField,
+        'Value (leave blank to keep)',
+      );
+      await tester.ensureVisible(scope);
+      await tester.enterText(scope, ' workspace-example ');
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(outcome.completed, isFalse);
+      expect(find.text('Enter a value'), findsOneWidget);
+
+      await tester.ensureVisible(key);
+      await tester.enterText(key, ' synthetic-management-key ');
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(outcome.completed, isTrue);
+      final saved = ScopedReportingCredential.decode(outcome.change!.value!);
+      expect(saved.scope, 'workspace-example');
+      expect(saved.secret, 'synthetic-management-key');
+    },
+  );
+
   for (final installed in [false, true]) {
     testWidgets(
       'Anthropic validates ${installed ? 'replacement' : 'new'} values before Save',
@@ -299,6 +331,7 @@ Future<_CredentialOutcome> _openCredential(
   bool autofocus = true,
   bool allowLabel = true,
   bool hasCredential = false,
+  String? scopeLabel,
   String? Function(String)? valueValidator,
   FakeViewPadding initialViewInsets = const FakeViewPadding(bottom: 280),
 }) async {
@@ -335,6 +368,7 @@ Future<_CredentialOutcome> _openCredential(
                           hasCredential: hasCredential,
                           valueValidator: valueValidator,
                           guidance: guidance,
+                          scopeLabel: scopeLabel,
                           autofocus: autofocus,
                         ),
                   );
