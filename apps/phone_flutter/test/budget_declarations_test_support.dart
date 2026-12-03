@@ -75,6 +75,12 @@ BudgetDeclarations budgetDeclarationsWith([
       supportsRequests: true,
       supportsDatedModelHistory: true,
     ),
+    'google.gemini-api.platform': BudgetDeclaration(
+      periods: const [],
+      spendCoverage: BudgetSpendCoverage.currentDay,
+      supportsUsageBuckets: true,
+      supportsRequests: true,
+    ),
     mockBudgetSourceKey: BudgetDeclaration(
       periods: _allPeriods,
       spendCoverage: BudgetSpendCoverage.currentDay,

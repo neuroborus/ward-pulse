@@ -2,6 +2,7 @@ mod allowance;
 pub mod anthropic;
 
 pub mod cursor;
+pub mod google;
 pub mod mock;
 pub mod openai;
 pub mod openrouter;
@@ -135,6 +136,7 @@ const fn adapter(connection: ProviderConnectionId) -> Option<AdapterRegistration
             openrouter::platform::CAPABILITIES,
             Some(Guidance::with_floor(OPENROUTER_PLATFORM_MIN_POLL)),
         ),
+        GoogleGeminiApiPlatform => (google::platform::CAPABILITIES, None),
         _ => return None,
     };
     Some(AdapterRegistration {
@@ -172,7 +174,6 @@ mod tests {
             "openrouter.plan",
             "google.gemini-apps.plan",
             "google.antigravity.plan",
-            "google.gemini-api.platform",
             "deepseek.plan",
             "deepseek.platform",
         ] {

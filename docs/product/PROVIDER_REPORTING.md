@@ -18,7 +18,8 @@ adapter or phone route is available.
 | `deepseek` | `deepseek.plan` | `deepseek.platform` |
 
 OpenRouter Platform has a registered adapter and a Debug phone route for manual and
-automatic refresh in Live mode. The other keys remain reserved.
+automatic refresh in Live mode. Gemini API Platform has a registered request-history
+adapter with the phone route still gated. The other keys remain reserved.
 Their keys identify independent [local lifecycle scopes](SECURITY_MODEL.md#connection-storage-and-recovery).
 The sanitized [Google snapshot](../../fixtures/snapshots/dashboard_google.json) exercises
 the wire contract. The request reading is synthetic.
@@ -52,6 +53,36 @@ incomplete totals stay unavailable. An empty response shows no reported activity
 The UTC-day selector shows requests and tokens for each reported model, including
 unavailable counts and reported zero. A failed refresh retains the last successful
 report, its coverage and its original retrieval time.
+
+## Gemini API request history
+
+The [Gemini API adapter](../../core/ward-pulse-providers/src/google/platform.rs)
+normalizes a complete Cloud Monitoring page chain in
+`gemini_api_platform_snapshot_from_report_json`. It validates each `consumed_api`
+series against the exact selected `project_id` and `generativelanguage.googleapis.com`
+service. It sums daily INT64 DELTA points for
+`serviceruntime.googleapis.com/api/request_count` across method, status and other
+series labels. Each series and day can contribute once. A point ending at UTC
+midnight covers the day that just closed. Foreign series, duplicate points,
+partial reads and bins outside the requested daily boundaries reject the report.
+
+The FFI input carries the local `accountId`, selected `projectId`, request and
+retrieval timestamps (`requestedAtMicros` and `retrievedAtMicros`), and the ordered
+`pages`. Each page carries its Monitoring body as `responseJson`. Later pages
+also carry the `pageToken` used for that request. Each token must match the preceding
+response, and the final page must complete the chain without execution errors.
+The [sanitized first page](../../fixtures/providers/google/gemini_monitoring_page_1.json)
+and [continuation](../../fixtures/providers/google/gemini_monitoring_page_2.json)
+include both a missing day and a reported zero.
+
+Coverage spans the 30 completed UTC days at the request time. The adapter emits
+one bucket per day. Missing or incomplete counts stay unavailable, as does the
+latest closed day if the request fell within the three-minute visibility delay.
+The Dashboard leaves those gaps visible and shows a range total only when every
+day has a reported count. The declaration supports daily requests. Cost, tokens,
+model breakdown, budgets, credits and automatic polling are outside this contract.
+Live project scope, method and status coverage, visibility delay and Android
+authorization remain pending.
 
 ## Pending acceptance
 

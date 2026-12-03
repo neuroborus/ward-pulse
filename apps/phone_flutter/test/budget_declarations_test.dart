@@ -16,6 +16,7 @@ void main() {
       for (final connection in providerConnectionCatalog(debugMode: false))
         connection.id.storageKey,
       ProviderConnectionId.openRouterPlatform.storageKey,
+      ProviderConnectionId.googleGeminiApiPlatform.storageKey,
       mockBudgetSourceKey,
     ];
 

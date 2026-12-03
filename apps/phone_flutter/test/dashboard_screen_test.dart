@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ward_pulse_bindings/ward_pulse_bindings.dart'
+    show normalizeGeminiApiPlatformReportJson;
 import 'package:ward_pulse_phone/app/surface_order.dart';
 import 'package:ward_pulse_phone/app/ward_pulse_theme.dart';
 import 'package:ward_pulse_phone/charts/usage_history_chart.dart';
@@ -19,6 +21,77 @@ import 'budget_declarations_test_support.dart';
 
 void main() {
   setUp(injectBudgetDeclarations);
+
+  testWidgets('Gemini requests require a complete UTC range for a total', (
+    tester,
+  ) async {
+    const fixtures = '../../fixtures/providers/google';
+    final firstPage =
+        File('$fixtures/gemini_monitoring_page_1.json').readAsStringSync();
+    final secondPage =
+        File('$fixtures/gemini_monitoring_page_2.json').readAsStringSync();
+    final refreshedAt = DateTime.utc(2024, 3, 1, 0, 3);
+
+    Future<UsageHistoryChart> showReport(String page) async {
+      final snapshot = DashboardSnapshot.fromJsonString(
+        normalizeGeminiApiPlatformReportJson(
+          jsonEncode({
+            'accountId': 'google-project-local',
+            'projectId': 'project-example',
+            'requestedAtMicros': refreshedAt.microsecondsSinceEpoch,
+            'retrievedAtMicros': refreshedAt.microsecondsSinceEpoch,
+            'pages': [
+              {'responseJson': firstPage},
+              {'pageToken': 'synthetic-page-2', 'responseJson': page},
+            ],
+          }),
+        ),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: DashboardScreen(snapshot: snapshot, onRefresh: () async {}),
+          ),
+        ),
+      );
+      return tester.widget<UsageHistoryChart>(find.byType(UsageHistoryChart));
+    }
+
+    final chart = await showReport(secondPage);
+    expect(chart.buckets, hasLength(30));
+    expect(chart.buckets.first.requests, 11);
+    expect(chart.buckets[1].requests, isNull);
+    expect(chart.buckets.last.requests, 0);
+    expect(chart.showRequests, isTrue);
+    expect(chart.showTokens, isFalse);
+    expect(chart.showCost, isFalse);
+    expect(find.text('No totals'), findsOneWidget);
+    final gapLabel = find.text(
+      'Requests by UTC day · Gaps indicate unavailable data.',
+    );
+    expect(gapLabel, findsOneWidget);
+    expect(find.text('Coverage 2024-01-31 – 2024-02-29 UTC'), findsOneWidget);
+    expect(find.byKey(const ValueKey('model-usage-day')), findsNothing);
+
+    final complete = jsonDecode(secondPage) as Map<String, dynamic>;
+    final series =
+        (complete['timeSeries'] as List<dynamic>).first as Map<String, dynamic>;
+    final points = series['points'] as List<dynamic>;
+    for (final bucket in chart.buckets.where((day) => day.requests == null)) {
+      points.add({
+        'interval': {
+          'startTime': '${formatUtcDay(bucket.startAt)}T00:00:00Z',
+          'endTime': '${formatUtcDay(bucket.endAt)}T00:00:00Z',
+        },
+        'value': {'int64Value': '1'},
+      });
+    }
+    final completeChart = await showReport(jsonEncode(complete));
+    expect(completeChart.buckets.last.requests, 0);
+    expect(find.text('42 requests'), findsOneWidget);
+    expect(find.text('No totals'), findsNothing);
+    expect(gapLabel, findsNothing);
+  });
 
   testWidgets(
     'workspace model history preserves unknown counts and shows missing UTC days',

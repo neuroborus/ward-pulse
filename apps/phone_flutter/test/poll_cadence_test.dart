@@ -83,16 +83,9 @@ void main() {
       const openRouter = ProviderConnections.openRouterPlatform;
       const foreground = ProviderConnectionId.googleGeminiApiPlatform;
       const reserved = ProviderConnectionId.deepSeekPlan;
-      BudgetDeclarations.debugOverride = budgetDeclarationsWith({
-        foreground.storageKey: BudgetDeclaration(
-          periods: const [],
-          spendCoverage: BudgetSpendCoverage.currentDay,
-          supportsRequests: true,
-          supportsUsageBuckets: true,
-        ),
-      });
       final live = PhoneLiveBindings.create();
       expect(live.enabledConnections, contains(openRouter));
+      expect(live.enabledConnections, isNot(contains(foreground)));
       final admittedRoutes = {...live.enabledConnections, foreground};
       final poll = AutomaticPollContext(
         readInterval: () async => const Duration(minutes: 1),

@@ -19,6 +19,9 @@ use ward_pulse_providers::cursor::{
     cursor_plan_snapshot_from_report_json, cursor_platform_snapshot_from_report_json,
     CursorPlanReportError, CursorPlatformReportError,
 };
+use ward_pulse_providers::google::platform::{
+    gemini_api_platform_snapshot_from_report_json, GeminiApiReportError,
+};
 use ward_pulse_providers::mock::{
     debug_multi_provider_dashboard_json, debug_multi_provider_dashboard_json_at,
     mock_provider_snapshot_from_usage_fixture, product_demo_dashboard_json_at,
@@ -45,6 +48,7 @@ enum DashboardSnapshotJsonError {
     CursorPlatform(CursorPlatformReportError),
     DebugDemo(DebugDemoDashboardError),
     Fixture(MockUsageFixtureError),
+    GeminiApi(GeminiApiReportError),
     OpenAi(OpenAiReportError),
     OpenRouter(OpenRouterReportError),
     EmptySnapshots,
@@ -76,6 +80,9 @@ impl fmt::Display for DashboardSnapshotJsonError {
             Self::DebugDemo(error) => write!(formatter, "{error}"),
             Self::Fixture(error) => {
                 write!(formatter, "failed to build dashboard snapshot: {error}")
+            }
+            Self::GeminiApi(error) => {
+                write!(formatter, "failed to normalize Gemini API report: {error}")
             }
             Self::OpenAi(error) => {
                 write!(formatter, "failed to normalize OpenAI report: {error}")
@@ -113,6 +120,7 @@ impl StdError for DashboardSnapshotJsonError {
             Self::CursorPlatform(error) => Some(error),
             Self::DebugDemo(error) => Some(error),
             Self::Fixture(error) => Some(error),
+            Self::GeminiApi(error) => Some(error),
             Self::OpenAi(error) => Some(error),
             Self::OpenRouter(error) => Some(error),
             Self::EmptySnapshots => None,
@@ -197,6 +205,15 @@ fn openrouter_platform_dashboard_snapshot_json(
 ) -> Result<String, DashboardSnapshotJsonError> {
     let report = openrouter_platform_snapshot_from_report_json(report_json)
         .map_err(DashboardSnapshotJsonError::OpenRouter)?;
+
+    dashboard_json(report.generated_at, vec![report.provider_snapshot])
+}
+
+fn gemini_api_platform_dashboard_snapshot_json(
+    report_json: &str,
+) -> Result<String, DashboardSnapshotJsonError> {
+    let report = gemini_api_platform_snapshot_from_report_json(report_json)
+        .map_err(DashboardSnapshotJsonError::GeminiApi)?;
 
     dashboard_json(report.generated_at, vec![report.provider_snapshot])
 }
@@ -521,6 +538,20 @@ pub unsafe extern "C" fn ward_pulse_openrouter_platform_dashboard_snapshot_resul
     })
 }
 
+/// Normalizes scoped Gemini API Monitoring pages and returns a JSON result envelope.
+///
+/// # Safety
+///
+/// `report_json` must be a non-null pointer to a valid, null-terminated UTF-8 string.
+#[no_mangle]
+pub unsafe extern "C" fn ward_pulse_gemini_api_platform_dashboard_snapshot_result_json(
+    report_json: *const c_char,
+) -> *mut c_char {
+    transform_report_json(report_json, |json| {
+        snapshot_result_json(gemini_api_platform_dashboard_snapshot_json(json))
+    })
+}
+
 /// Lists the plan windows a snapshot reports as spent, for the phone to keep
 /// until its next poll, and returns a JSON result envelope.
 ///
@@ -639,7 +670,7 @@ mod tests {
         use ward_pulse_core::model::{ProviderConnectionId, SourceOrigin};
 
         type Normalizer = unsafe extern "C" fn(*const c_char) -> *mut c_char;
-        let cases: [(ProviderConnectionId, &str, &str, Normalizer, Value); 7] = [
+        let cases: [(ProviderConnectionId, &str, &str, Normalizer, Value); 8] = [
             (
                 ProviderConnectionId::OpenAiPlan,
                 "codex",
@@ -718,6 +749,25 @@ mod tests {
                     "requestedAtMicros": 1_709_251_200_000_000_i64,
                     "retrievedAtMicros": 1_709_251_200_123_456_i64,
                     "activityJson": include_str!("../../../fixtures/providers/openrouter/activity.json"),
+                }),
+            ),
+            (
+                ProviderConnectionId::GoogleGeminiApiPlatform,
+                "google",
+                "google-project-local",
+                ward_pulse_gemini_api_platform_dashboard_snapshot_result_json,
+                json!({
+                    "accountId": "google-project-local",
+                    "projectId": "project-example",
+                    "requestedAtMicros": 1_709_251_380_000_000_i64,
+                    "retrievedAtMicros": 1_709_251_380_123_456_i64,
+                    "pages": [
+                        {"responseJson": include_str!("../../../fixtures/providers/google/gemini_monitoring_page_1.json")},
+                        {
+                            "pageToken": "synthetic-page-2",
+                            "responseJson": include_str!("../../../fixtures/providers/google/gemini_monitoring_page_2.json"),
+                        },
+                    ],
                 }),
             ),
         ];
@@ -1209,7 +1259,7 @@ mod tests {
             envelope,
             json!({"status": "success", "budgetDeclarationsJson": envelope["budgetDeclarationsJson"]})
         );
-        assert_eq!(declarations.as_object().unwrap().len(), 8);
+        assert_eq!(declarations.as_object().unwrap().len(), 9);
         for (key, periods, coverage, floor) in [
             ("openai.plan", json!([]), "currentDay", Some(300)),
             (
@@ -1233,6 +1283,7 @@ mod tests {
                 Some(300),
             ),
             ("openrouter.platform", json!([]), "currentDay", Some(300)),
+            ("google.gemini-api.platform", json!([]), "currentDay", None),
             (
                 "mock.plan",
                 json!(["today", "week", "month"]),
