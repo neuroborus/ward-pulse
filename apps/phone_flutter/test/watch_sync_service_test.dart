@@ -1703,6 +1703,57 @@ void main() {
     expect((payload['allowances'] as List).first['unlimited'], isTrue);
   });
 
+  test('both Wear projections use the earlier eligible report time', () {
+    final oldAt = DateTime.utc(2026, 12, 3, 10);
+    final walletAt = oldAt.add(const Duration(hours: 2, minutes: 1));
+    final plan = freshnessAccount(
+      'cursor',
+      'cursor.plan',
+      at: oldAt,
+      allowances: [freshnessAllowance('cursor-plan-models')],
+    );
+    final previous = freshnessSnapshot([plan], at: oldAt);
+    final mixed = withWalletReport(previous, walletAt);
+    final undatedPlan = ProviderSnapshot.fromJson({
+      ...plan.toJson(),
+      'lastSuccessfulSyncAt': null,
+      'today': const BudgetState.unknownPeriod('today').toJson(),
+    });
+    final undated = withWalletReport(
+      freshnessSnapshot([undatedPlan]),
+      walletAt,
+    );
+    final walletOnly = withWalletReport(DashboardSnapshot.empty(), walletAt);
+    final now = walletAt.add(const Duration(seconds: 30));
+
+    for (final (snapshot, anchor, displayAt, hasRing, stale) in [
+      (mixed, null, oldAt, true, false),
+      (mixed, walletAt, oldAt, true, false),
+      (undated, null, now, true, true),
+      (undated, null, now, false, true),
+      (walletOnly, null, now, false, false),
+    ]) {
+      final payload = WatchDashboardSummaryPayload.fromSnapshot(
+        snapshot,
+        WatchRingPreferences(selectedIds: [if (hasRing) cursorOwnPoolId]),
+        manualRefreshAnchorAt: anchor,
+        clock: now,
+      );
+      for (final encoded in [payload.encode(), payload.encodeSummary()]) {
+        final body = jsonDecode(encoded) as Map<String, dynamic>;
+        expect(body['generatedAt'], displayAt.toIso8601String());
+        expect(body['rings'], hasLength(hasRing ? 1 : 0));
+        expect(body['allowances'], hasLength(snapshot == walletOnly ? 0 : 1));
+        expect(body['isStale'], stale);
+        expect(body['manualRefreshAllowed'], anchor == null);
+        expect(
+          body['manualRefreshAvailableAt'],
+          anchor?.add(ManualRefreshWindow.floor).toIso8601String(),
+        );
+      }
+    }
+  });
+
   test('embeds PollCadence floor window for Wear refresh chrome', () {
     final dashboard = DashboardSnapshot.fromJsonString(
       File('../../fixtures/snapshots/dashboard_today.json').readAsStringSync(),

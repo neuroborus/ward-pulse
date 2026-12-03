@@ -81,6 +81,11 @@ BudgetDeclarations budgetDeclarationsWith([
       supportsUsageBuckets: true,
       supportsRequests: true,
     ),
+    'deepseek.platform': BudgetDeclaration(
+      periods: const [],
+      spendCoverage: BudgetSpendCoverage.currentDay,
+      supportsPrepaidWallet: true,
+    ),
     mockBudgetSourceKey: BudgetDeclaration(
       periods: _allPeriods,
       spendCoverage: BudgetSpendCoverage.currentDay,

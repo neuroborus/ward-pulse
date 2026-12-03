@@ -19,6 +19,9 @@ use ward_pulse_providers::cursor::{
     cursor_plan_snapshot_from_report_json, cursor_platform_snapshot_from_report_json,
     CursorPlanReportError, CursorPlatformReportError,
 };
+use ward_pulse_providers::deepseek::platform::{
+    deepseek_platform_snapshot_from_report_json, DeepSeekReportError,
+};
 use ward_pulse_providers::google::platform::{
     gemini_api_platform_snapshot_from_report_json, GeminiApiReportError,
 };
@@ -47,6 +50,7 @@ enum DashboardSnapshotJsonError {
     CursorPlan(CursorPlanReportError),
     CursorPlatform(CursorPlatformReportError),
     DebugDemo(DebugDemoDashboardError),
+    DeepSeek(DeepSeekReportError),
     Fixture(MockUsageFixtureError),
     GeminiApi(GeminiApiReportError),
     OpenAi(OpenAiReportError),
@@ -78,6 +82,12 @@ impl fmt::Display for DashboardSnapshotJsonError {
                 "failed to normalize Cursor platform report: {error}"
             ),
             Self::DebugDemo(error) => write!(formatter, "{error}"),
+            Self::DeepSeek(error) => {
+                write!(
+                    formatter,
+                    "failed to normalize DeepSeek balance report: {error}"
+                )
+            }
             Self::Fixture(error) => {
                 write!(formatter, "failed to build dashboard snapshot: {error}")
             }
@@ -119,6 +129,7 @@ impl StdError for DashboardSnapshotJsonError {
             Self::CursorPlan(error) => Some(error),
             Self::CursorPlatform(error) => Some(error),
             Self::DebugDemo(error) => Some(error),
+            Self::DeepSeek(error) => Some(error),
             Self::Fixture(error) => Some(error),
             Self::GeminiApi(error) => Some(error),
             Self::OpenAi(error) => Some(error),
@@ -214,6 +225,15 @@ fn gemini_api_platform_dashboard_snapshot_json(
 ) -> Result<String, DashboardSnapshotJsonError> {
     let report = gemini_api_platform_snapshot_from_report_json(report_json)
         .map_err(DashboardSnapshotJsonError::GeminiApi)?;
+
+    dashboard_json(report.generated_at, vec![report.provider_snapshot])
+}
+
+fn deepseek_platform_dashboard_snapshot_json(
+    report_json: &str,
+) -> Result<String, DashboardSnapshotJsonError> {
+    let report = deepseek_platform_snapshot_from_report_json(report_json)
+        .map_err(DashboardSnapshotJsonError::DeepSeek)?;
 
     dashboard_json(report.generated_at, vec![report.provider_snapshot])
 }
@@ -552,6 +572,20 @@ pub unsafe extern "C" fn ward_pulse_gemini_api_platform_dashboard_snapshot_resul
     })
 }
 
+/// Normalizes an account-wide prepaid wallet report and returns a JSON result envelope.
+///
+/// # Safety
+///
+/// `report_json` must be a non-null pointer to a valid, null-terminated UTF-8 string.
+#[no_mangle]
+pub unsafe extern "C" fn ward_pulse_deepseek_platform_dashboard_snapshot_result_json(
+    report_json: *const c_char,
+) -> *mut c_char {
+    transform_report_json(report_json, |json| {
+        snapshot_result_json(deepseek_platform_dashboard_snapshot_json(json))
+    })
+}
+
 /// Lists the plan windows a snapshot reports as spent, for the phone to keep
 /// until its next poll, and returns a JSON result envelope.
 ///
@@ -670,7 +704,7 @@ mod tests {
         use ward_pulse_core::model::{ProviderConnectionId, SourceOrigin};
 
         type Normalizer = unsafe extern "C" fn(*const c_char) -> *mut c_char;
-        let cases: [(ProviderConnectionId, &str, &str, Normalizer, Value); 8] = [
+        let cases: [(ProviderConnectionId, &str, &str, Normalizer, Value); 9] = [
             (
                 ProviderConnectionId::OpenAiPlan,
                 "codex",
@@ -770,6 +804,17 @@ mod tests {
                     ],
                 }),
             ),
+            (
+                ProviderConnectionId::DeepSeekPlatform,
+                "deepseek",
+                "deepseek-local",
+                ward_pulse_deepseek_platform_dashboard_snapshot_result_json,
+                json!({
+                    "accountId": "deepseek-local",
+                    "retrievedAtMicros": 1_709_251_200_123_456_i64,
+                    "balanceJson": include_str!("../../../fixtures/providers/deepseek/balance_subcent.json"),
+                }),
+            ),
         ];
         let mut snapshots = Vec::new();
         let mut expected_accounts = Vec::new();
@@ -792,11 +837,17 @@ mod tests {
             assert_eq!(result["status"], "success");
             let mut snapshot: Value =
                 serde_json::from_str(result["dashboardJson"].as_str().unwrap()).unwrap();
-            if id == ProviderConnectionId::OpenRouterPlatform {
-                let expected: Value = serde_json::from_str(include_str!(
+            let golden = match id {
+                ProviderConnectionId::OpenRouterPlatform => Some(include_str!(
                     "../../../fixtures/snapshots/dashboard_openrouter.json"
-                ))
-                .unwrap();
+                )),
+                ProviderConnectionId::DeepSeekPlatform => Some(include_str!(
+                    "../../../fixtures/snapshots/dashboard_deepseek.json"
+                )),
+                _ => None,
+            };
+            if let Some(golden) = golden {
+                let expected: Value = serde_json::from_str(golden).unwrap();
                 assert_eq!(snapshot, expected);
             }
             let account = &mut snapshot["accounts"][0];
@@ -901,6 +952,7 @@ mod tests {
             today,
             week: calculate_budget_state(BudgetPeriod::Week, None, None, None),
             month: calculate_budget_state(BudgetPeriod::Month, None, None, None),
+            api_funds_available: None,
             credits: Vec::new(),
             allowances: Vec::new(),
             buckets: Vec::new(),
@@ -1259,7 +1311,7 @@ mod tests {
             envelope,
             json!({"status": "success", "budgetDeclarationsJson": envelope["budgetDeclarationsJson"]})
         );
-        assert_eq!(declarations.as_object().unwrap().len(), 9);
+        assert_eq!(declarations.as_object().unwrap().len(), 10);
         for (key, periods, coverage, floor) in [
             ("openai.plan", json!([]), "currentDay", Some(300)),
             (
@@ -1284,6 +1336,7 @@ mod tests {
             ),
             ("openrouter.platform", json!([]), "currentDay", Some(300)),
             ("google.gemini-api.platform", json!([]), "currentDay", None),
+            ("deepseek.platform", json!([]), "currentDay", None),
             (
                 "mock.plan",
                 json!(["today", "week", "month"]),
@@ -1326,6 +1379,9 @@ mod tests {
         assert_eq!(reporting["purchasedAllowance"], json!({"kind": "none"}));
         assert_eq!(reporting["supportsUsageModelBreakdown"], true);
         assert_eq!(reporting["supportsRequests"], false);
+        let wallet = &declarations["deepseek.platform"];
+        assert_eq!(wallet["supportsPrepaidWallet"], true);
+        assert_eq!(wallet["purchasedAllowance"], json!({"kind": "none"}));
     }
 
     #[test]

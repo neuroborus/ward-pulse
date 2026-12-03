@@ -28,6 +28,7 @@ final class BudgetDeclaration {
     this.automaticPollMinimum,
     this.supportsPlanAllowances = false,
     this.supportsPurchasedAllowances = false,
+    this.supportsPrepaidWallet = false,
     this.monthlyPurchasedAllowance,
     this.supportsUsageBuckets = false,
     this.supportsBucketCost = false,
@@ -46,6 +47,7 @@ final class BudgetDeclaration {
   final Duration? automaticPollMinimum;
   final bool supportsPlanAllowances;
   final bool supportsPurchasedAllowances;
+  final bool supportsPrepaidWallet;
   final ({String id, String label})? monthlyPurchasedAllowance;
   final bool supportsUsageBuckets;
   final bool supportsBucketCost;
@@ -98,6 +100,9 @@ final class BudgetDeclarations {
 
   BudgetDeclaration? forAccount(ProviderSnapshot account) =>
       forSource(sourceKeyOf(account));
+
+  bool isPhoneOnlyWallet(ProviderSnapshot account) =>
+      forAccount(account)?.supportsPrepaidWallet == true;
 
   /// Older unresolved accounts and historical unknown tokens can still show
   /// the data they carried, without receiving a source declaration or route.
@@ -177,6 +182,7 @@ BudgetDeclaration _declarationFromJson(Map<String, dynamic> json) {
     supportsPlanAllowances: json['supportsPlanAllowances'] == true,
     supportsPurchasedAllowances:
         purchased?['kind'] == 'balance' || monthlyPurchasedAllowance != null,
+    supportsPrepaidWallet: json['supportsPrepaidWallet'] == true,
     monthlyPurchasedAllowance: monthlyPurchasedAllowance,
     supportsUsageBuckets: hasBuckets('usageBuckets'),
     supportsBucketCost: hasBuckets('costBuckets'),

@@ -328,6 +328,7 @@ mod tests {
             today: budget(BudgetPeriod::Today),
             week: budget(BudgetPeriod::Week),
             month: budget(BudgetPeriod::Month),
+            api_funds_available: None,
             credits: Vec::new(),
             allowances,
             buckets: Vec::new(),

@@ -602,6 +602,7 @@ class ProviderSnapshot {
     required this.month,
     this.budgetCoverageEndExclusive,
     this.usageCoverage,
+    this.apiFundsAvailable,
     required this.credits,
     required this.allowances,
     required this.buckets,
@@ -628,6 +629,7 @@ class ProviderSnapshot {
   /// completed days; null when spend includes the current day.
   final DateTime? budgetCoverageEndExclusive;
   final UsageCoverage? usageCoverage;
+  final bool? apiFundsAvailable;
   final List<CreditState> credits;
   final List<AllowanceState> allowances;
   final List<UsageBucket> buckets;
@@ -655,6 +657,7 @@ class ProviderSnapshot {
           json['usageCoverage'] == null
               ? null
               : UsageCoverage.fromJson(_jsonMap(json['usageCoverage'])),
+      apiFundsAvailable: json['apiFundsAvailable'] as bool?,
       credits: _jsonList(json['credits'], CreditState.fromJson),
       allowances:
           json['allowances'] == null
@@ -683,6 +686,7 @@ class ProviderSnapshot {
       'budgetCoverageEndExclusive':
           budgetCoverageEndExclusive!.toUtc().toIso8601String(),
     if (usageCoverage != null) 'usageCoverage': usageCoverage!.toJson(),
+    if (apiFundsAvailable != null) 'apiFundsAvailable': apiFundsAvailable,
     'credits': credits.map((credit) => credit.toJson()).toList(),
     'allowances': allowances.map((allowance) => allowance.toJson()).toList(),
     'buckets': buckets.map((bucket) => bucket.toJson()).toList(),
@@ -725,6 +729,7 @@ class ProviderSnapshot {
       month: month,
       budgetCoverageEndExclusive: budgetCoverageEndExclusive,
       usageCoverage: usageCoverage,
+      apiFundsAvailable: apiFundsAvailable,
       credits: credits,
       allowances: allowances,
       buckets: buckets,
@@ -1132,14 +1137,15 @@ class Money {
     'currency': currency,
   };
 
-  String get label {
-    final sign = minorUnits < 0 ? '-' : '';
-    final absolute = minorUnits.abs();
-    final major = absolute ~/ 100;
-    final minor = (absolute % 100).toString().padLeft(2, '0');
+  String get _sign => minorUnits < 0 ? '-' : '';
 
-    return '$sign$currency $major.$minor';
+  String get _absoluteAmount {
+    final major = (minorUnits ~/ 100).abs();
+    final minor = minorUnits.remainder(100).abs().toString().padLeft(2, '0');
+    return '$major.$minor';
   }
+
+  String get label => '$_sign$currency $_absoluteAmount';
 }
 
 class CreditState {
@@ -1148,16 +1154,51 @@ class CreditState {
     required this.granted,
     required this.expiresAt,
     required this.source,
+  }) : walletCurrency = null,
+       remainingExact = null;
+
+  const CreditState._({
+    required this.remaining,
+    required this.granted,
+    required this.expiresAt,
+    required this.source,
+    this.walletCurrency,
+    this.remainingExact,
   });
 
+  static final _subMinorAmount = RegExp(
+    r'^-?[0-9]+\.[0-9]{2}[0-9]*[1-9][0-9]*(?![\s\S])',
+  );
+
   final Money? remaining;
+  final String? remainingExact;
+  final String? walletCurrency;
   final Money? granted;
   final DateTime? expiresAt;
   final String source;
 
   factory CreditState.fromJson(Map<String, dynamic> json) {
-    return CreditState(
-      remaining: Money.maybeFromJson(json['remaining']),
+    final walletCurrency = json['walletCurrency'] as String?;
+    final exact = json['remainingExact'] as String?;
+    final remaining = json['remaining'];
+    if (walletCurrency != null &&
+        (!const {'USD', 'CNY'}.contains(walletCurrency) ||
+            (remaining != null &&
+                (remaining is! Map ||
+                    remaining['currency'] != walletCurrency ||
+                    remaining['minorUnits'] is! int)))) {
+      throw const FormatException('Invalid wallet balance.');
+    }
+    if (exact != null &&
+        (walletCurrency == null ||
+            remaining != null ||
+            !_subMinorAmount.hasMatch(exact))) {
+      throw const FormatException('Invalid exact wallet balance.');
+    }
+    return CreditState._(
+      remaining: Money.maybeFromJson(remaining),
+      remainingExact: exact,
+      walletCurrency: walletCurrency,
       granted: Money.maybeFromJson(json['granted']),
       expiresAt: _optionalDateTime(json['expiresAt']),
       source: json['source'] as String,
@@ -1166,10 +1207,24 @@ class CreditState {
 
   Map<String, dynamic> toJson() => {
     'remaining': remaining?.toJson(),
+    if (remainingExact != null) 'remainingExact': remainingExact,
+    if (walletCurrency != null) 'walletCurrency': walletCurrency,
     'granted': granted?.toJson(),
     'expiresAt': expiresAt?.toUtc().toIso8601String(),
     'source': source,
   };
+
+  String? get walletBalanceLabel {
+    final currency = walletCurrency;
+    if (currency == null) return null;
+    final money = remaining;
+    final amount =
+        remainingExact ??
+        (money == null ? null : '${money._sign}${money._absoluteAmount}');
+    return amount == null
+        ? '$currency · Balance unavailable'
+        : '$currency ${_groupDigits(amount)}';
+  }
 }
 
 class ModelUsage {

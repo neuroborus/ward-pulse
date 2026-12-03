@@ -20,7 +20,8 @@ adapter or phone route is available.
 OpenRouter Platform has a registered adapter and a Debug phone route for manual and
 automatic refresh in Live mode. Gemini API Platform has a registered request-history
 adapter and reads its phone cache. Its foreground authorization route remains gated.
-The other keys remain reserved.
+DeepSeek Platform has a registered wallet adapter without a phone credential route
+or automatic polling. The other keys remain reserved.
 Their keys identify independent [local lifecycle scopes](SECURITY_MODEL.md#connection-storage-and-recovery).
 The sanitized [Google snapshot](../../fixtures/snapshots/dashboard_google.json) exercises
 the wire contract. The request reading is synthetic.
@@ -119,6 +120,36 @@ Developer API traffic and confirm exclusion of the second project's traffic from
 metrics scope. Verify paging, method and status coverage, and the visibility delay. Complete
 any applicable OAuth production approval before enabling the route.
 
+## DeepSeek prepaid wallet
+
+The [wallet adapter](../../core/ward-pulse-providers/src/deepseek/platform.rs) stages
+account-wide `GET /user/balance` reporting from sanitized fixtures. It carries
+`is_available` as `apiFundsAvailable`, independently of the reported balances. A
+successful response with insufficient funds retains every supplied currency row.
+
+Each `CreditState` carries its reported `walletCurrency` (USD or CNY), including an
+unavailable amount. Exactly representable minor-unit amounts, including zero, use
+matching-currency `remaining`. Finer amounts use the original fixed-point decimal
+`remainingExact`. Only one amount can be present. The phone cache retains the
+currency and precision, and the Dashboard displays each currency separately. The
+adapter leaves grant and top-up components out until their remaining-balance
+semantics have been verified for display.
+
+The wallet supplies neither spend nor usage history. Changes in funds can also
+reflect top-ups, grants and expirations. Wallets have no budget, allowance percentage,
+home widget or Wear output. A newer wallet report does not change Wear reading age
+or start a report-based Wear refresh cooldown. If no eligible report time is
+available, Wear treats any readings in the projection as stale.
+
+### Wallet setup gate
+
+Credential entry and live transport stay unregistered until DeepSeek confirms
+user-entered Android secure storage, direct balance reads and the intended naming.
+For separately authorized verification, use a dedicated revocable Platform API key
+against existing balances. **The key can make billable inference calls.** The
+proposed app setup restricts its use to the balance-only GET. See the
+[credential and request boundary](SECURITY_MODEL.md#deepseek-prepaid-wallet).
+
 ## Pending acceptance
 
 - **OpenRouter.** With separate authorization, compare known completed UTC days in the
@@ -133,9 +164,9 @@ any applicable OAuth production approval before enabling the route.
 - **Google.** Complete the [Android authorization gate](#android-authorization-gate) for
   Gemini API. Verify account binding, supported collection paths and applicable windows
   independently for Gemini Apps and Antigravity. [Google Gemini research](PROVIDER_CANDIDATES.md#google-gemini)
-- **DeepSeek.** Obtain provider confirmation of the wallet credential and naming model,
-  then verify the balance-only read. Establish the consumer Plan signal and permitted
-  access separately. [DeepSeek research](PROVIDER_CANDIDATES.md#deepseek)
+- **DeepSeek.** Complete the [wallet setup gate](#wallet-setup-gate) and verify the
+  balance-only GET against existing balances. Establish the consumer Plan signal and
+  permitted access separately. [DeepSeek research](PROVIDER_CANDIDATES.md#deepseek)
 
 Android, paired Wear and active-artifact acceptance remain pending with HOST after the
 implementation run and controller retirement. Live provider reads, billing tests and

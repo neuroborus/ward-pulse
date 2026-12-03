@@ -28,6 +28,7 @@ pub(crate) const CAPABILITIES: ProviderCapabilities = ProviderCapabilities {
     supports_tokens: false,
     supports_requests: false,
     supports_credits: true,
+    supports_prepaid_wallet: false,
     supports_plan_allowances: true,
     purchased_allowance: PurchasedAllowance::MonthlyUsage {
         id: EXTRA_USAGE_ID,
@@ -192,6 +193,7 @@ pub fn claude_provider_snapshot_from_report_json(
             today: unknown_budget(BudgetPeriod::Today),
             week: unknown_budget(BudgetPeriod::Week),
             month: unknown_budget(BudgetPeriod::Month),
+            api_funds_available: None,
             credits: Vec::new(),
             allowances,
             buckets: Vec::new(),

@@ -300,7 +300,7 @@ Future<ProviderSyncWork?> loadProviderSyncWork(
       // is the owned attempt; a retained report's time may predate the
       // rollback.
       final anchorAt = ManualRefreshWindow.anchorAt(
-        reportAt: owned.isEmpty ? snapshot.generatedAt : null,
+        reportAt: owned.isEmpty ? wearReportAt(snapshot) : null,
         attempts: owned,
       );
       // The ring choice was read after this load began, so a later save that

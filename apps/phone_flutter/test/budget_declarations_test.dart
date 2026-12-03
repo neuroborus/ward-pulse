@@ -17,6 +17,7 @@ void main() {
         connection.id.storageKey,
       ProviderConnectionId.openRouterPlatform.storageKey,
       ProviderConnectionId.googleGeminiApiPlatform.storageKey,
+      ProviderConnectionId.deepSeekPlatform.storageKey,
       mockBudgetSourceKey,
     ];
 
@@ -47,6 +48,7 @@ void main() {
         (
           actual.supportsPlanAllowances,
           actual.supportsPurchasedAllowances,
+          actual.supportsPrepaidWallet,
           actual.monthlyPurchasedAllowance,
           actual.supportsUsageBuckets,
           actual.supportsBucketCost,
@@ -59,6 +61,7 @@ void main() {
         (
           expected.supportsPlanAllowances,
           expected.supportsPurchasedAllowances,
+          expected.supportsPrepaidWallet,
           expected.monthlyPurchasedAllowance,
           expected.supportsUsageBuckets,
           expected.supportsBucketCost,
@@ -78,5 +81,11 @@ void main() {
         loaded.forSource(ProviderConnectionId.openRouterPlatform.storageKey)!;
     expect(openRouter.supportsDatedModelHistory, isTrue);
     expect(openRouter.supportsModelBreakdown, isFalse);
+    expect(
+      providerConnectionCatalog(
+        debugMode: true,
+      ).map((connection) => connection.id),
+      isNot(contains(ProviderConnectionId.deepSeekPlatform)),
+    );
   });
 }

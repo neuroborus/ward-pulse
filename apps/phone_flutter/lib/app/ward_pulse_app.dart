@@ -701,7 +701,7 @@ class _DashboardHostState extends State<DashboardHost>
   /// floor for the attempts behind a rolled-back report.
   DateTime _refreshFloorAt(DashboardSnapshot? report) {
     final now = _now();
-    final reportAt = report?.generatedAt.toUtc();
+    final reportAt = report == null ? null : wearReportAt(report)?.toUtc();
     if (reportAt != null && reportAt.isAfter(now)) {
       _rolledBackReportTimes.add(reportAt);
     }

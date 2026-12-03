@@ -44,6 +44,7 @@ import 'package:ward_pulse_phone/widget/phone_widget_sync.dart';
 import 'budget_declarations_test_support.dart';
 import 'connection_cache_test_support.dart';
 import 'cursor_billing_test_support.dart';
+import 'selected_data_freshness_test_support.dart';
 
 void main() {
   setUp(injectBudgetDeclarations);
@@ -3205,6 +3206,33 @@ void main() {
         _expectWidgetRows(capture);
       },
     );
+
+    test('headless Wear cooldown ignores a newer wallet report', () async {
+      final walletAt = DateTime.now().toUtc().subtract(
+        const Duration(seconds: 30),
+      );
+      final planAt = walletAt.subtract(const Duration(hours: 3));
+      final plan = freshnessSnapshot([
+        freshnessAccount(
+          'cursor',
+          'cursor.plan',
+          at: planAt,
+          allowances: [freshnessAllowance('cursor-plan-models')],
+        ),
+      ], at: planAt);
+      final capture = _SurfaceCapture();
+      _bindSurfaces(capture: capture);
+      final live = _LiveFixture(snapshot: withWalletReport(plan, walletAt));
+      live.release.complete();
+      final headless = _HeadlessRun();
+      await headless.sync(live.create);
+
+      expect(headless.failures, isNot(contains('watch')));
+      final published = capture.watchSummaries.single;
+      expect(published['generatedAt'], plan.generatedAt.toIso8601String());
+      expect(published['manualRefreshAllowed'], isTrue);
+      expect(published['manualRefreshAvailableAt'], isNull);
+    });
 
     for (final crossed in [false, true]) {
       test(

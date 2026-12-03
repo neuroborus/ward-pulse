@@ -357,6 +357,49 @@ void main() {
     expect(payload.stale, isTrue);
   });
 
+  test('phone-only wallet health stays out of both shared surfaces', () {
+    final wallet =
+        DashboardSnapshot.fromJsonString(
+          File(
+            '../../fixtures/snapshots/dashboard_deepseek.json',
+          ).readAsStringSync(),
+        ).accounts.single;
+    final plan = freshnessAccount(
+      'cursor',
+      'cursor.plan',
+      allowances: [freshnessAllowance('cursor-plan-models')],
+    );
+    final mixed = freshnessSnapshot([
+      ProviderSnapshot.fromJson({...wallet.toJson(), 'status': 'rateLimited'}),
+      plan,
+    ], overall: ProviderStatus.rateLimited);
+    final walletOnly = freshnessSnapshot([wallet]).withStaleStatus();
+
+    for (final (snapshot, status, ringIds) in [
+      (mixed, 'ok', [cursorOwnPoolId]),
+      (walletOnly, 'unknown', const <String>[]),
+    ]) {
+      final watch = WatchDashboardSummaryPayload.fromSnapshot(
+        snapshot,
+        WatchRingPreferences(selectedIds: ringIds),
+        clock: snapshot.generatedAt,
+      );
+      for (final encoded in [watch.encode(), watch.encodeSummary()]) {
+        final payload = jsonDecode(encoded) as Map<String, dynamic>;
+        expect(payload['overallStatus'], status);
+        expect(payload['isStale'], isFalse);
+        expect((payload['rings'] as List).map((ring) => ring['id']), ringIds);
+      }
+
+      final widget = buildPhoneWidgetPayload(
+        snapshot,
+        PhoneWidgetPreferences(selectedIds: ringIds),
+      );
+      expect(widget.rows, hasLength(ringIds.length));
+      expect(widget.stale, isFalse);
+    }
+  });
+
   test('empty selection yields empty payload', () {
     final payload = buildPhoneWidgetPayload(
       snapshot,

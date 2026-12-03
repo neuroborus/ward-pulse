@@ -261,6 +261,26 @@ class MethodChannelWatchSyncService implements WatchSyncService {
   }
 }
 
+/// The report time Wear can use for display age and as evidence of a refresh.
+/// A merged Dashboard time may describe a newer phone-only wallet report.
+DateTime? wearReportAt(
+  DashboardSnapshot snapshot, {
+  BudgetDeclarations? budgetDeclarations,
+}) {
+  final declarations =
+      budgetDeclarations ?? PhoneLiveBindings.budgetDeclarations;
+  var hasWallet = false;
+  DateTime? latest;
+  for (final account in snapshot.accounts) {
+    if (declarations.isPhoneOnlyWallet(account)) {
+      hasWallet = true;
+    } else if (account.lastSuccessfulSyncAt case final at?) {
+      if (latest == null || at.isAfter(latest)) latest = at;
+    }
+  }
+  return hasWallet ? latest : snapshot.generatedAt;
+}
+
 class WatchDashboardSummaryPayload {
   const WatchDashboardSummaryPayload._(this._value);
 
@@ -345,6 +365,13 @@ class WatchDashboardSummaryPayload {
     final watchProviderAccounts = snapshot.accounts.where(
       (account) => _watchSummaryProviderTokens.contains(account.provider),
     );
+    final watchAllowances = [
+      for (final account in snapshot.accounts)
+        for (final allowance in declarations.allowancesOf(account))
+          if (allowance.source == AllowanceSource.plan ||
+              _watchSummaryProviderTokens.contains(account.provider))
+            (account, allowance),
+    ];
     final creditsGlance =
         ringPreferences.selectedIds?.isEmpty == true
             ? null
@@ -352,13 +379,32 @@ class WatchDashboardSummaryPayload {
               watchProviderAccounts,
               budgetDeclarations: declarations,
             );
+    final now = (clock ?? DateTime.now()).toUtc();
+    final reportAt = wearReportAt(snapshot, budgetDeclarations: declarations);
+    final undatedReadings =
+        reportAt == null &&
+        (rings.isNotEmpty ||
+            creditsGlance != null ||
+            snapshot.todayTotal.spent != null ||
+            snapshot.weekTotal.spent != null ||
+            watchProviderAccounts.any(
+              (account) => account.today.spent != null,
+            ) ||
+            watchAllowances.any((row) {
+              final (_, allowance) = row;
+              return allowance.usedPercent != null ||
+                  allowance.remaining != null ||
+                  allowance.resetsAt != null ||
+                  allowance.unlimited;
+            }));
     final window = ManualRefreshWindow.fromLastSync(
-      lastSyncAt: manualRefreshAnchorAt ?? snapshot.generatedAt,
-      now: clock,
+      lastSyncAt: manualRefreshAnchorAt ?? reportAt ?? ManualRefreshWindow.open,
+      now: now,
     );
     final isLegacyMockProvider =
         snapshot.accounts.isNotEmpty &&
         snapshot.accounts.every((account) => account.provider == 'mock');
+    final surfaceStatus = sharedSurfaceStatus(snapshot, declarations);
     return WatchDashboardSummaryPayload._({
       'dataMode':
           demoDataMode
@@ -366,8 +412,9 @@ class WatchDashboardSummaryPayload {
               : mockDataMode || isLegacyMockProvider
               ? 'mock'
               : 'live',
-      'generatedAt': snapshot.generatedAt.toUtc().toIso8601String(),
-      'overallStatus': snapshot.overallStatus.wireName,
+      // The wire requires a timestamp even when the report time is unknown.
+      'generatedAt': (reportAt ?? now).toUtc().toIso8601String(),
+      'overallStatus': surfaceStatus.wireName,
       'manualRefreshAllowed': window.allowed,
       'manualRefreshAvailableAt': window.availableAt?.toUtc().toIso8601String(),
       'rings': [
@@ -392,20 +439,17 @@ class WatchDashboardSummaryPayload {
       'today': _budgetToJson(snapshot.todayTotal),
       'week': _budgetToJson(snapshot.weekTotal),
       'allowances': [
-        for (final account in snapshot.accounts)
-          for (final allowance in declarations.allowancesOf(account))
-            if (allowance.source == AllowanceSource.plan ||
-                _watchSummaryProviderTokens.contains(account.provider))
-              {
-                'source': allowance.source.name,
-                // Disambiguate multi-provider Usage rows on Wear (no schema bump).
-                'label': '${account.providerLabel} · ${allowance.label}',
-                'usedPercent': allowance.usedPercent,
-                'remaining': _quantityToJson(allowance.remaining),
-                if (allowance.unlimited) 'unlimited': true,
-                'resetsAt': allowance.resetsAt?.toUtc().toIso8601String(),
-                'status': allowance.status.wireName,
-              },
+        for (final (account, allowance) in watchAllowances)
+          {
+            'source': allowance.source.name,
+            // Disambiguate multi-provider Usage rows on Wear (no schema bump).
+            'label': '${account.providerLabel} · ${allowance.label}',
+            'usedPercent': allowance.usedPercent,
+            'remaining': _quantityToJson(allowance.remaining),
+            if (allowance.unlimited) 'unlimited': true,
+            'resetsAt': allowance.resetsAt?.toUtc().toIso8601String(),
+            'status': allowance.status.wireName,
+          },
       ],
       'providers': [
         for (final account in watchProviderAccounts)
@@ -419,20 +463,22 @@ class WatchDashboardSummaryPayload {
         for (final alert in alerts)
           {'severity': alert.severity, 'message': alert.message},
       ],
-      'isStale': selectedDataIsStale(snapshot, [
-        for (final ring in rings) ...[
-          if (ring.contributor case final contributor?) contributor,
-          if (providerFromRingId(ring.id) case final provider?)
-            if (watchRingCreditContributor(
-                  watchProviderAccounts,
-                  provider,
-                  budgetDeclarations: declarations,
-                )
-                case final contributor?)
-              contributor,
-        ],
-        if (rings.isEmpty) ...?creditsGlance?.contributors,
-      ]),
+      'isStale':
+          undatedReadings ||
+          selectedDataIsStale(surfaceStatus, [
+            for (final ring in rings) ...[
+              if (ring.contributor case final contributor?) contributor,
+              if (providerFromRingId(ring.id) case final provider?)
+                if (watchRingCreditContributor(
+                      watchProviderAccounts,
+                      provider,
+                      budgetDeclarations: declarations,
+                    )
+                    case final contributor?)
+                  contributor,
+            ],
+            if (rings.isEmpty) ...?creditsGlance?.contributors,
+          ]),
     });
   }
 

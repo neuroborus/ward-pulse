@@ -97,7 +97,7 @@ PhoneWidgetPayload buildPhoneWidgetPayload(
       _phoneWidgetCredits(snapshot, metric, declarations),
   ];
   return PhoneWidgetPayload(
-    stale: selectedDataIsStale(snapshot, [
+    stale: selectedDataIsStale(sharedSurfaceStatus(snapshot, declarations), [
       for (final metric in metrics)
         if (metric.contributor case final contributor?) contributor,
       for (final credit in credits) ...?credit?.contributors,

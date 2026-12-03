@@ -3,8 +3,10 @@ use serde::{Deserialize, Serialize};
 
 mod identity;
 mod legacy;
+mod wallet;
 
 pub use legacy::ProviderKind;
+pub use wallet::WalletBalanceError;
 
 pub use identity::{
     ConnectionKind, ProviderConnectionId, ProviderFamily, ProviderIdentity, ProviderSource,
@@ -186,9 +188,13 @@ pub enum CreditSource {
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", try_from = "wallet::CreditStateWire")]
 pub struct CreditState {
     pub remaining: Option<Money>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remaining_exact: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wallet_currency: Option<CurrencyCode>,
     pub granted: Option<Money>,
     pub expires_at: Option<DateTimeUtc>,
     pub source: CreditSource,
@@ -328,6 +334,9 @@ pub struct ProviderSnapshot {
     pub budget_coverage_end_exclusive: Option<DateTimeUtc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage_coverage: Option<UsageCoverage>,
+    /// Whether the reporting API says the account has funds for model calls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_funds_available: Option<bool>,
     pub credits: Vec<CreditState>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowances: Vec<AllowanceState>,

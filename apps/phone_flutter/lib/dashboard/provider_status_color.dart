@@ -9,6 +9,7 @@ const _familyCursor = Color(0xFF67E8D4);
 const _familyOpenAi = Color(0xFF65D78A);
 const _familyOpenRouter = Color(0xFFDC4AA7);
 const _familyGoogle = Color(0xFF4086EF);
+const _familyDeepSeek = Color(0xFF6A6DFF);
 
 /// The Cursor plan's own models — the one pool that leaves the family colour
 /// (`WATCH_RING_DESIGN.md`, Split band).
@@ -81,6 +82,7 @@ Color providerFamilyColor(String provider) {
     'cursor' => _familyCursor,
     'openrouter' => _familyOpenRouter,
     'google' => _familyGoogle,
+    'deepseek' => _familyDeepSeek,
     'mock' => _familyMock,
     _ => familyFallbackColor,
   };

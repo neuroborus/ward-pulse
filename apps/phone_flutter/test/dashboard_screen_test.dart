@@ -5,7 +5,9 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ward_pulse_bindings/ward_pulse_bindings.dart'
-    show normalizeGeminiApiPlatformReportJson;
+    show
+        normalizeDeepSeekPlatformReportJson,
+        normalizeGeminiApiPlatformReportJson;
 import 'package:ward_pulse_phone/app/surface_order.dart';
 import 'package:ward_pulse_phone/app/ward_pulse_theme.dart';
 import 'package:ward_pulse_phone/charts/usage_history_chart.dart';
@@ -21,6 +23,57 @@ import 'budget_declarations_test_support.dart';
 
 void main() {
   setUp(injectBudgetDeclarations);
+
+  test('wallet amounts group digits at either precision', () {
+    for (final (remaining, exact, label) in [
+      ({'currency': 'CNY', 'minorUnits': -123456}, null, 'CNY -1,234.56'),
+      (null, '-1234.5670', 'CNY -1,234.5670'),
+    ]) {
+      final credit = CreditState.fromJson({
+        'walletCurrency': 'CNY',
+        'remaining': remaining,
+        'remainingExact': exact,
+        'source': 'provider',
+      });
+      expect(credit.walletBalanceLabel, label);
+    }
+  });
+
+  testWidgets('prepaid wallet shows each currency and exact reported amount', (
+    tester,
+  ) async {
+    final at = DateTime.utc(2024, 3);
+    for (final (fixture, label) in [
+      ('balance_zero', 'CNY 0.00'),
+      ('balance_subcent', 'CNY 0.000123450'),
+    ]) {
+      final snapshot = DashboardSnapshot.fromJsonString(
+        normalizeDeepSeekPlatformReportJson(
+          jsonEncode({
+            'accountId': 'deepseek-local',
+            'retrievedAtMicros': at.microsecondsSinceEpoch,
+            'balanceJson':
+                File(
+                  '../../fixtures/providers/deepseek/$fixture.json',
+                ).readAsStringSync(),
+          }),
+        ),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: DashboardScreen(snapshot: snapshot, onRefresh: () async {}),
+          ),
+        ),
+      );
+      expect(find.text('Prepaid wallet'), findsOneWidget);
+      expect(find.text('USD · Balance unavailable'), findsOneWidget);
+      expect(find.text(label), findsOneWidget);
+      expect(find.text('Insufficient funds for API calls'), findsOneWidget);
+      expect(find.byType(UsageHistoryChart), findsNothing);
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+    }
+  });
 
   testWidgets('Gemini requests require a complete UTC range for a total', (
     tester,

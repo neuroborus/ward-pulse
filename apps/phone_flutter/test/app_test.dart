@@ -62,6 +62,7 @@ import 'package:ward_pulse_phone/watchface/watchface_screen.dart';
 
 import 'budget_declarations_test_support.dart';
 import 'connection_cache_test_support.dart';
+import 'selected_data_freshness_test_support.dart';
 
 void main() {
   setUp(injectBudgetDeclarations);
@@ -9121,6 +9122,33 @@ void main() {
       );
     },
   );
+
+  testWidgets('an owned cold Wear tap ignores a newer wallet report', (
+    tester,
+  ) async {
+    final now = DateTime.utc(2026, 12, 3, 12);
+    final planAt = now.subtract(const Duration(hours: 3));
+    final plan = freshnessAccount('cursor', 'cursor.plan', at: planAt);
+    final report = withWalletReport(freshnessSnapshot([plan], at: planAt), now);
+    final authority = MemoryDataModeAuthority();
+    final watch =
+        _FakeWatchSyncService()
+          ..initialRequest = Future.value(_legacyWatchIntent(authority.state));
+    final live = _PublicationRepository(report);
+    await tester.pumpWidget(
+      WardPulseApp(
+        clock: () => now,
+        repository: live,
+        modeAuthority: authority,
+        watchSyncService: watch,
+        applyAlertSettings: (snapshot, _) => snapshot,
+        scheduleHeadlessSync: (_) async {},
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(live.cacheOnlyLoads, [true, false]);
+    expect(watch.anchors.last, now);
+  });
 
   testWidgets('Dashboard revalidates report ownership during acceptance', (
     tester,

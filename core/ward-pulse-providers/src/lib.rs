@@ -2,6 +2,7 @@ mod allowance;
 pub mod anthropic;
 
 pub mod cursor;
+pub mod deepseek;
 pub mod google;
 pub mod mock;
 pub mod openai;
@@ -73,6 +74,9 @@ pub struct ProviderCapabilities {
     pub supports_tokens: bool,
     pub supports_requests: bool,
     pub supports_credits: bool,
+    /// The phone can display monetary wallet balances separately from allowances.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub supports_prepaid_wallet: bool,
     /// The adapter can declare account-scoped Plan windows as allowance rows.
     pub supports_plan_allowances: bool,
     pub purchased_allowance: PurchasedAllowance,
@@ -137,6 +141,7 @@ const fn adapter(connection: ProviderConnectionId) -> Option<AdapterRegistration
             Some(Guidance::with_floor(OPENROUTER_PLATFORM_MIN_POLL)),
         ),
         GoogleGeminiApiPlatform => (google::platform::CAPABILITIES, None),
+        DeepSeekPlatform => (deepseek::platform::CAPABILITIES, None),
         _ => return None,
     };
     Some(AdapterRegistration {
@@ -175,7 +180,6 @@ mod tests {
             "google.gemini-apps.plan",
             "google.antigravity.plan",
             "deepseek.plan",
-            "deepseek.platform",
         ] {
             let id = ProviderConnectionId::from_storage_key(key).unwrap();
             assert!(connection_capabilities(id).is_none());

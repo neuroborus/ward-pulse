@@ -391,6 +391,14 @@ and eligible Gemini metrics. The
 records ΔE 39.5 from Cursor Models `#7E93B8` and ΔE 83.9 from Cursor Other
 Models `#67E8D4`. Native verification on `wardpulse_phone_play_api36` is pending.
 
+## Revision 2026-12-03 — DeepSeek identity accent
+
+Use the approved DeepSeek family accent `#6A6DFF` for the phone Dashboard
+section accent. The initial wallet view displays the reported amount and
+currency. Use the existing presentation for status and unavailable values.
+See the [frozen CIE76 desk check](PROVIDER_CANDIDATES.md#provider-and-metric-accents).
+Native verification on `wardpulse_phone_play_api36` is pending.
+
 ## Out of scope
 
 - **Settings diagnostics rows** keep their pill: a row that states one thing's state is not a

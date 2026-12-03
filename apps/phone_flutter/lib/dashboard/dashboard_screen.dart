@@ -1224,6 +1224,8 @@ class _ProviderDashboardSourceView extends StatelessWidget {
     final showTokens = source?.supportsTokens ?? legacy;
     final showRequests = source?.supportsRequests ?? legacy;
     final cards = [
+      if (source?.supportsPrepaidWallet == true)
+        _PrepaidWalletCard(account: account),
       for (final allowance in allowances)
         AllowanceSummaryCard(
           allowance: allowance,
@@ -1373,6 +1375,55 @@ class _ProviderDashboardSourceView extends StatelessWidget {
                 : account.status.label,
           ),
       ],
+    );
+  }
+}
+
+class _PrepaidWalletCard extends StatelessWidget {
+  const _PrepaidWalletCard({required this.account});
+
+  final ProviderSnapshot account;
+
+  @override
+  Widget build(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
+    final balances =
+        account.credits
+            .map((credit) => credit.walletBalanceLabel)
+            .whereType<String>()
+            .toList();
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text('Prepaid wallet', style: textTheme.titleMedium),
+                ),
+                if (account.status != ProviderStatus.ok)
+                  StatusPill(status: account.status),
+              ],
+            ),
+            const SizedBox(height: 12),
+            if (balances.isEmpty)
+              const Text('Balance unavailable')
+            else
+              for (final balance in balances)
+                Text(balance, style: textTheme.titleLarge),
+            if (account.apiFundsAvailable case final available?) ...[
+              const SizedBox(height: 8),
+              Text(
+                available
+                    ? 'Funds available for API calls'
+                    : 'Insufficient funds for API calls',
+              ),
+            ],
+          ],
+        ),
+      ),
     );
   }
 }

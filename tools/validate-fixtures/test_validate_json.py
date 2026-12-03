@@ -70,6 +70,32 @@ class ArrayConstraintTests(unittest.TestCase):
         )
 
 
+class WalletConstraintTests(unittest.TestCase):
+    def test_wallet_minor_units_match_signed_i64(self):
+        owner = "dashboard_snapshot.schema.json"
+        schemas = {owner: validator.load_json(SOURCE / "schemas" / owner)}
+        schema = schemas[owner]["$defs"]["creditState"]
+        for currency in ("USD", "CNY"):
+            for amount, valid in (
+                (-2**63 - 1, False),
+                (-2**63, True),
+                (2**63 - 1, True),
+                (2**63, False),
+            ):
+                with self.subTest(currency=currency, amount=amount):
+                    credit = {
+                        "walletCurrency": currency,
+                        "remaining": {"currency": currency, "minorUnits": amount},
+                        "granted": None,
+                        "expiresAt": None,
+                        "source": "provider",
+                    }
+                    self.assertEqual(
+                        not validator.check(credit, schema, schemas, owner, "credit"),
+                        valid,
+                    )
+
+
 class ScratchValidatorCase(unittest.TestCase):
     """Owned external inputs for the actual validator; see FixtureValidatorTests."""
 

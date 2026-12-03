@@ -2876,6 +2876,17 @@ void main() {
             'activityJson': fixture('openrouter/activity.json'),
           }),
         ),
+        (
+          ProviderConnectionId.deepSeekPlatform,
+          'deepseek',
+          'deepseek-local',
+          normalizeDeepSeekPlatformReportJson,
+          jsonEncode({
+            'accountId': 'deepseek-local',
+            'retrievedAtMicros': 1709251200123456,
+            'balanceJson': fixture('deepseek/balance_subcent.json'),
+          }),
+        ),
       ];
       final normalized = <String>[];
       final expectedAccounts = <Map<String, dynamic>>[];
@@ -2970,6 +2981,49 @@ void main() {
           }
         }
         expect(await snapshots.validSnapshot(retained), isTrue);
+        if (id == ProviderConnectionId.deepSeekPlatform) {
+          expect(retained.accounts.single.apiFundsAvailable, isFalse);
+          expect(
+            retained.withStaleStatus().accounts.single.credits.map(
+              (credit) => credit.walletBalanceLabel,
+            ),
+            ['USD · Balance unavailable', 'CNY 0.000123450'],
+          );
+          final conflicting = retained.toJson();
+          final credits =
+              (((conflicting['accounts'] as List).single as Map)['credits']
+                  as List);
+          (credits.last as Map)['remaining'] = {
+            'currency': 'CNY',
+            'minorUnits': 0,
+          };
+          expect(
+            () => snapshots.parse(jsonEncode(conflicting)),
+            throwsFormatException,
+          );
+
+          final watch = WatchDashboardSummaryPayload.fromSnapshot(
+            retained,
+            const WatchRingPreferences(),
+            clock: retained.generatedAt,
+          );
+          for (final encoded in [watch.encode(), watch.encodeSummary()]) {
+            final payload = jsonDecode(encoded) as Map;
+            expect(payload['rings'], isEmpty);
+            expect(payload['allowances'], isEmpty);
+            expect(payload['providers'], isEmpty);
+            expect(payload['creditsGlance'], isNull);
+            expect(encoded, isNot(contains('0.000123450')));
+            expect(payload.containsKey('apiFundsAvailable'), isFalse);
+          }
+          expect(
+            buildPhoneWidgetPayload(
+              retained,
+              const PhoneWidgetPreferences(),
+            ).rows,
+            isEmpty,
+          );
+        }
         normalized.add(retained.toJsonString());
         expectedAccounts.add(retained.accounts.single.toJson());
         expectedCoverageEnds.add(coverageEnd);

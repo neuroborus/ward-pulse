@@ -243,6 +243,18 @@ transaction over network waits.
   and watch output. The [Android authorization gate](PROVIDER_REPORTING.md#android-authorization-gate)
   remains pending. Staged runs use injected grants.
 
+## DeepSeek Prepaid Wallet
+
+- The staged wallet has neither credential entry nor live transport. Confirm that
+  DeepSeek permits a user-entered key in Android secure storage, direct balance
+  reads, and the intended product naming before registering the route.
+- The proposed setup uses a dedicated revocable API key. A standard DeepSeek key
+  can make billable inference calls. The phone would send it only to
+  `GET https://api.deepseek.com/user/balance`. Keep the key and headers in the phone
+  shell, raw responses out of diagnostics, and normalized balances on the phone.
+  Verify the balance-only read against existing balances with separate authorization.
+  See the [wallet setup gate](PROVIDER_REPORTING.md#wallet-setup-gate).
+
 ## Phone-to-Watch Sync
 
 - The Data Layer payload follows `schemas/watch_dashboard_summary.schema.json`, which owns its

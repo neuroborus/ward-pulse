@@ -276,6 +276,7 @@ final class ConnectionSnapshotCache {
           (item is! String || !RegExp(r'^[A-Z]{3}$').hasMatch(item)))
         throw const FormatException('Invalid cached currency.');
       if (key == 'minorUnits' &&
+          item is! int &&
           (item is! num || !item.isFinite || item != item.truncateToDouble()))
         throw const FormatException('Invalid cached money.');
       if (key == 'windowMinutes' && item != null && (item is! num || item < 1))
