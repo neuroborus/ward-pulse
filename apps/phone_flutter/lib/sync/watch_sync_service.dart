@@ -24,6 +24,15 @@ const watchSummarySchemaVersion = 10;
 /// The `payload` projection that Wear apps without v10 read.
 const legacyWatchSummarySchemaVersion = 9;
 
+// Both installed Wear readers use this closed wire vocabulary.
+const _watchSummaryProviderTokens = {
+  'openai',
+  'codex',
+  'claude',
+  'cursor',
+  'mock',
+};
+
 /// A newer accepted load, or a settings save after the revision the summary
 /// was built from, retired a [WatchSyncService.sync]; a fresh read answers.
 final class WatchSummarySuperseded implements Exception {
@@ -330,10 +339,13 @@ class WatchDashboardSummaryPayload {
       ),
       snapshot: snapshot,
     );
+    final watchProviderAccounts = snapshot.accounts.where(
+      (account) => _watchSummaryProviderTokens.contains(account.provider),
+    );
     final creditsGlance =
         ringPreferences.selectedIds?.isEmpty == true
             ? null
-            : resolveWatchCreditsGlance(snapshot);
+            : resolveWatchCreditsGlance(watchProviderAccounts);
     final window = ManualRefreshWindow.fromLastSync(
       lastSyncAt: manualRefreshAnchorAt ?? snapshot.generatedAt,
       now: clock,
@@ -376,19 +388,21 @@ class WatchDashboardSummaryPayload {
       'allowances': [
         for (final account in snapshot.accounts)
           for (final allowance in account.allowances)
-            {
-              'source': allowance.source.name,
-              // Disambiguate multi-provider Usage rows on Wear (no schema bump).
-              'label': '${account.providerLabel} · ${allowance.label}',
-              'usedPercent': allowance.usedPercent,
-              'remaining': _quantityToJson(allowance.remaining),
-              if (allowance.unlimited) 'unlimited': true,
-              'resetsAt': allowance.resetsAt?.toUtc().toIso8601String(),
-              'status': allowance.status.wireName,
-            },
+            if (allowance.source == AllowanceSource.plan ||
+                _watchSummaryProviderTokens.contains(account.provider))
+              {
+                'source': allowance.source.name,
+                // Disambiguate multi-provider Usage rows on Wear (no schema bump).
+                'label': '${account.providerLabel} · ${allowance.label}',
+                'usedPercent': allowance.usedPercent,
+                'remaining': _quantityToJson(allowance.remaining),
+                if (allowance.unlimited) 'unlimited': true,
+                'resetsAt': allowance.resetsAt?.toUtc().toIso8601String(),
+                'status': allowance.status.wireName,
+              },
       ],
       'providers': [
-        for (final account in snapshot.accounts)
+        for (final account in watchProviderAccounts)
           {
             'provider': account.provider,
             'status': account.status.wireName,
@@ -403,7 +417,7 @@ class WatchDashboardSummaryPayload {
         for (final ring in rings) ...[
           if (ring.contributor case final contributor?) contributor,
           if (providerFromRingId(ring.id) case final provider?)
-            if (watchRingCreditContributor(snapshot, provider)
+            if (watchRingCreditContributor(watchProviderAccounts, provider)
                 case final contributor?)
               contributor,
         ],

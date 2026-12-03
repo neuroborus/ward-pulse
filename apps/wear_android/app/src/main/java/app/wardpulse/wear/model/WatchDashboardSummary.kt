@@ -160,6 +160,9 @@ data class WatchDashboardSummary(
     /** Percent rings were selected on the phone, but none has usable data. */
     val selectedRingDataUnavailable: Boolean = false,
 ) {
+    internal val hasAllowanceEvidence: Boolean
+        get() = allowances.isNotEmpty() || creditsGlance != null
+
     /** Phone flags plus local wall clock (re-enable when [manualRefreshAvailableAt] passes). */
     fun isManualRefreshAllowed(now: Instant = Instant.now()): Boolean {
         if (manualRefreshAllowed) {

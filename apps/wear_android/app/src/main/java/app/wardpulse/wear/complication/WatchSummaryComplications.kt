@@ -727,17 +727,26 @@ object WatchComplicationText {
         formatPercentAmount(percent?.toDouble()) ?: "—"
 
     fun status(summary: WatchDashboardSummary, now: Instant = Instant.now()): String {
+        val status = shortStatus(statusPulse(summary, now))
         val source = when {
             // Mock outranks the provider names, matching the Glance detail order
             // (`WEAR_GLANCE_DESIGN.md`): the demo impersonates real families, so
             // nothing else here would say the numbers are not real.
             summary.dataMode == WatchDataMode.MOCK -> "MOCK"
-            summary.providers.isEmpty() -> "NO DATA"
+            summary.providers.isEmpty() -> {
+                val hasReadings = summary.rings.isNotEmpty() || summary.creditsGlance != null ||
+                    summary.today.spent != null || summary.week.spent != null ||
+                    summary.allowances.any {
+                        it.usedPercent != null || it.remaining != null || it.resetsAt != null || it.unlimited
+                    }
+                if (hasReadings) return status
+                "NO DATA"
+            }
             summary.providers.size == 1 ->
                 summary.providers.single().providerLabel.uppercase(Locale.US)
             else -> "${summary.providers.size} PRV"
         }
-        return "$source · ${shortStatus(statusPulse(summary, now))}"
+        return "$source · $status"
     }
 
     /**

@@ -24,14 +24,16 @@ final class WatchCreditsGlance {
 }
 
 /// Remaining purchased credits for the watch-face strip.
-WatchCreditsGlance? resolveWatchCreditsGlance(DashboardSnapshot snapshot) {
+WatchCreditsGlance? resolveWatchCreditsGlance(
+  Iterable<ProviderSnapshot> accounts,
+) {
   String? unit;
   final providers = <String>{};
   final contributors = <SurfaceDataContributor>[];
   double total = 0;
   var sawFinite = false;
 
-  for (final account in snapshot.accounts) {
+  for (final account in accounts) {
     for (final allowance in account.allowances) {
       if (allowance.source != AllowanceSource.purchased) {
         continue;
@@ -79,10 +81,10 @@ WatchCreditsGlance? resolveWatchCreditsGlance(DashboardSnapshot snapshot) {
 /// Mirrors Wear's first eligible purchased allowance for a rendered ring.
 /// Unlike the widget sum, this channel also displays zero and unparsed values.
 SurfaceDataContributor? watchRingCreditContributor(
-  DashboardSnapshot snapshot,
+  Iterable<ProviderSnapshot> accounts,
   String provider,
 ) {
-  for (final account in snapshot.accounts) {
+  for (final account in accounts) {
     if (account.provider != provider) continue;
     for (final allowance in account.allowances) {
       if (allowance.source == AllowanceSource.purchased &&

@@ -3,6 +3,7 @@ package app.wardpulse.wear.ui
 import app.wardpulse.wear.model.AllowanceSummary
 import app.wardpulse.wear.model.CreditsGlance
 import app.wardpulse.wear.model.PeriodSummary
+import app.wardpulse.wear.model.ProviderSummary
 import app.wardpulse.wear.model.PulseStatus
 import app.wardpulse.wear.model.Quantity
 import app.wardpulse.wear.model.RingHalf
@@ -410,17 +411,42 @@ class GlanceModelsTest {
         val unavailable = baseSummary(rings = listOf(cursorPair(Double.NaN, Double.NaN)))
         assertTrue(glanceLegendRows(unavailable).isEmpty())
         assertEquals(listOf("Ring data unavailable"), glanceEmptyLines(unavailable))
-        val selectedEmpty = unavailable.copy(
-            rings = emptyList(),
-            providers = listOf(app.wardpulse.wear.model.ProviderSummary("claude", PulseStatus.OK, null)),
+    }
+
+    @Test
+    fun summaryBackedEmptyStatesUseTheSelectionAndCompatibleEvidence() {
+        val empty = baseSummary(rings = emptyList()).copy(creditsGlance = null)
+        val window = AllowanceSummary(
+            source = "plan",
+            label = "Weekly",
+            usedPercent = null,
+            remaining = null,
+            resetsAt = null,
+            status = PulseStatus.OK,
         )
-        assertEquals(listOf("Choose percent rings", "in the phone app"), glanceEmptyLines(selectedEmpty))
-        for (flagged in listOf(false, true)) {
-            assertEquals(
-                listOf("Connect a provider", "on your phone"),
-                glanceEmptyLines(selectedEmpty.copy(providers = emptyList(), selectedRingDataUnavailable = flagged)),
-            )
+        val withAccount = empty.copy(providers = listOf(ProviderSummary("claude", PulseStatus.OK, null)))
+        val withWindow = empty.copy(allowances = listOf(window))
+        val withCredits = empty.copy(creditsGlance = CreditsGlance("500", "Credits left", null))
+
+        assertEquals(listOf("No watch data"), glanceEmptyLines(empty))
+        for (summary in listOf(withAccount, withWindow, withCredits)) {
+            assertEquals(listOf("Choose percent rings", "in the phone app"), glanceEmptyLines(summary))
         }
+        for (summary in listOf(empty, withAccount, withWindow)) {
+            val unavailable = summary.copy(selectedRingDataUnavailable = true)
+            assertEquals(listOf("Ring data unavailable"), glanceEmptyLines(unavailable))
+        }
+    }
+
+    @Test
+    fun legendRendersAnExhaustedRingWithoutACompatibleProviderToken() {
+        val ring = RingSummary("allowance.future-provider.weekly", "Weekly", 100.0, PulseStatus.OK)
+        val row = glanceLegendRows(baseSummary(rings = listOf(ring))).single()
+
+        assertEquals("Weekly", row.title)
+        assertEquals(RingFamily.FALLBACK, row.colorArgb)
+        assertEquals(0f, row.remainingFraction)
+        assertEquals(listOf(0 until 2), row.exhaustedPercentRanges)
     }
 
     @Test

@@ -91,6 +91,94 @@ void main() {
     expect(retired.requestId, isNot('demo-tap'));
   });
 
+  for (final mixed in [false, true]) {
+    final accounts = mixed ? 'mixed' : 'new-provider-only';
+    test('both Wear projections keep compatible $accounts readings', () {
+      final clock = DateTime.utc(2026, 12, 3);
+      final base = _pairedDashboard().accounts.last.toJson();
+      const newRingId = 'allowance.future-provider.weekly';
+      Map<String, dynamic> purchasedCredits(String value) => {
+        ..._cursorPool('purchased', 'Credits', 0),
+        'source': 'purchased',
+        'usedPercent': null,
+        'remaining': {'value': value, 'unit': 'credits'},
+      };
+
+      final cursor = ProviderSnapshot.fromJson({
+        ...base,
+        'allowances': [
+          _cursorPool('cursor-plan-models', 'Cursor Models', 30),
+          purchasedCredits('50'),
+        ],
+      });
+      for (final (ids, unavailable) in [
+        ([newRingId, if (mixed) cursorOwnPoolId], false),
+        ([newRingId], true),
+        (const <String>[], false),
+      ]) {
+        final newProvider = ProviderSnapshot.fromJson({
+          ...base,
+          'accountId': 'future-local',
+          'provider': 'future-provider',
+          'connection': 'future-provider.plan',
+          'allowances': [
+            {
+              ..._cursorPool('weekly', 'Weekly', 60),
+              'usedPercent': unavailable ? null : 60,
+              'resetsAt': '2026-12-04T00:00:00Z',
+            },
+            purchasedCredits('900'),
+          ],
+        });
+        final snapshot = DashboardSnapshot.empty(
+          generatedAt: clock,
+        ).withAccounts([newProvider, if (mixed) cursor]);
+        final payload = WatchDashboardSummaryPayload.fromSnapshot(
+          snapshot,
+          watchRingPreferencesFromStoredIds(ids),
+          clock: clock,
+        );
+
+        final legacy = jsonDecode(payload.encode()) as Map<String, dynamic>;
+        final ordered =
+            jsonDecode(payload.encodeSummary()) as Map<String, dynamic>;
+        expect(legacy['schemaVersion'], 9);
+        expect(ordered['schemaVersion'], 10);
+        for (final projection in [legacy, ordered]) {
+          expect(
+            (projection['providers'] as List).map((row) => row['provider']),
+            [if (mixed) 'cursor'],
+          );
+          final rings = projection['rings'] as List;
+          expect(rings.map((row) => row['id']), unavailable ? [] : ids);
+          if (rings.isNotEmpty) {
+            expect(rings.first['usedPercent'], 60);
+          }
+          expect(
+            projection.containsKey('selectedRingDataUnavailable'),
+            unavailable,
+          );
+          if (unavailable) {
+            expect(projection['selectedRingDataUnavailable'], isTrue);
+          }
+          final allowances = projection['allowances'] as List;
+          expect(allowances.map((row) => row['label']), [
+            'future-provider · Weekly',
+            if (mixed) ...['Cursor · Cursor Models', 'Cursor · Credits'],
+          ]);
+          expect(allowances.first['usedPercent'], unavailable ? null : 60);
+          expect(allowances.first['resetsAt'], '2026-12-04T00:00:00.000Z');
+          expect(
+            projection['creditsGlance'],
+            mixed && ids.isNotEmpty
+                ? {'text': '50', 'label': 'Credits left', 'provider': 'cursor'}
+                : null,
+          );
+        }
+      }
+    });
+  }
+
   test('Demo carries provenance in v10 and projects neutral Live in v9', () {
     final dashboard = DashboardSnapshot.fromJsonString(
       File('../../fixtures/snapshots/dashboard_today.json').readAsStringSync(),

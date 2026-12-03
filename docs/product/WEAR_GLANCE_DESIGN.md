@@ -5,6 +5,26 @@
 watch-face baseline in [`WATCH_RING_DESIGN.md`](WATCH_RING_DESIGN.md): this screen is a
 **text legend** for face ring colors, not a face clone.
 
+## Revision 2026-12-03 — summary evidence and empty states
+
+Before the first summary, keep the existing onboarding. Once a summary arrives, render
+known rings through the existing legend. For an empty legend, give
+`selectedRingDataUnavailable` precedence and show `Ring data unavailable`. With no rings
+selected and compatible account or allowance evidence, keep `Choose percent rings` /
+`in the phone app`. With neither kind of evidence, show `No watch data`. A known exhausted
+ring keeps its row and grey track.
+
+When compatible readings are present and the provider list is empty, the status
+complication shows the normal status without a provider label. Keep the existing Demo and
+Mock precedence and the established refresh and status styling.
+
+Native verification remains **Pending** on `wardpulse_wear_round_api36_1`. During HOST
+acceptance, compare a newer phone paired with an older watch and an older phone paired
+with upgraded Wear. Exercise mixed and new-provider-only projections where available
+with known rings, unavailable rings and explicit empty selections. An older watch can
+render compatible new rings with its neutral fallback and may show its connect prompt
+or `NO DATA` when it relies on the legacy provider list.
+
 ## Revision 2026-11-27 — Demo data detail
 
 A summary with product Demo provenance shows **Demo data** in the existing detail line,
@@ -746,8 +766,9 @@ Rules:
 
 | Empty state | Copy |
 |-------------|------|
-| No rings selected | `Choose percent rings` / `in the phone app` |
+| No rings selected, with compatible account or allowance evidence | `Choose percent rings` / `in the phone app` |
 | Selected ring entries, but no known usable percentages | `Ring data unavailable` |
+| No rings selected and no compatible account or allowance evidence | `No watch data` |
 | All selected known metrics exhausted | Keep every selected row, grey tracks and pale-red `0%` tokens |
 
 ## Refresh status control

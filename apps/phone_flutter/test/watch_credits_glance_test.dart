@@ -12,7 +12,7 @@ void main() {
 
   test('resolves remaining purchased credits', () {
     final snapshot = _snapshotWithPurchased(remaining: '500');
-    final glance = resolveWatchCreditsGlance(snapshot);
+    final glance = resolveWatchCreditsGlance(snapshot.accounts);
     expect(glance, isNotNull);
     expect(glance!.text, '500');
     expect(glance.label, 'Credits left');
@@ -21,7 +21,7 @@ void main() {
 
   test('shows infinity for unlimited purchased credits', () {
     final snapshot = _snapshotWithPurchased(remaining: null, unlimited: true);
-    final glance = resolveWatchCreditsGlance(snapshot);
+    final glance = resolveWatchCreditsGlance(snapshot.accounts);
     expect(glance?.text, '∞');
   });
 }

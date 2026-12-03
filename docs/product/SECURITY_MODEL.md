@@ -226,6 +226,11 @@ transaction over network waits.
   from a retired generation, resends the current summary without provider work. An empty body
   is the v9 legacy tap: in generation 0 it still requests a provider refresh under the cadence
   rules, and in a later generation it only resends.
+- Both Wear projections use the same closed provider vocabulary: `openai`, `codex`,
+  `claude`, `cursor`, and `mock`. The phone omits `providers` entries and purchased credits
+  for other tokens, including their contributions to `creditsGlance`. Compatible Plan windows
+  and percent rings still travel in their existing fields. The projection preserves both
+  schema versions, the neutral v9 Demo summary, and the existing watch-face slot capacity.
 - Mock payloads are produced only by debug builds after the user explicitly enables mock data.
   Debug Mock data is a seeded multi-provider demo (OpenAI, Codex, Claude, Cursor), not the
   legacy single `provider: mock` golden fixture. Release Wear builds reject mock payloads.
