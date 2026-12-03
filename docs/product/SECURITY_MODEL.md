@@ -243,6 +243,30 @@ transaction over network waits.
   and watch output. The [Android authorization gate](PROVIDER_REPORTING.md#android-authorization-gate)
   remains pending. Staged runs use injected grants.
 
+## Google Plan handoffs
+
+- Each staged action binds one normalized observation to the selected account and
+  source generation. Reconnect retires the previous scope. Browser and CLI results
+  require the active request and an Activity-owned fetch at admission and publication.
+  Ambiguous accounts and old or replayed results supply no new data.
+- The Gemini Apps prototype runs only from a browser action on the visible top-level
+  `https://gemini.google.com/usage` page. Temporary `activeTab` access and isolated
+  `scripting` preserve frame and content security restrictions. Sign-in and cookies
+  stay in the browser. The extension verifies the current document and gives only
+  account scope, observation time, used percentages and verified resets to its private
+  result page. The in-memory receipt can be consumed once.
+- The Debug Antigravity prototype targets the unmodified Android ARM64 CLI through
+  the Termux foreground-action bridge for the fixed `agy usage --json` command. The
+  CLI owns sign-in. The bridge gives the explicit one-shot PendingIntent only to
+  a Termux installation whose sole current signing certificate matches a separately
+  qualified SHA-256 digest. The callback delivers to a non-exported receiver. The
+  bridge checks the active Activity and selected account and passes only normalized
+  readings to its caller. The signed-in decoder remains gated.
+  Keep CLI credentials, raw output and account identifiers out of diagnostics and
+  Wear payloads.
+- The shipped routes schedule no collection and accept no external callbacks. See the
+  [pending Android and account gates](PROVIDER_REPORTING.md#google-plan-allowances).
+
 ## DeepSeek Prepaid Wallet
 
 - The staged wallet has neither credential entry nor live transport. Confirm that

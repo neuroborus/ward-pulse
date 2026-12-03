@@ -81,6 +81,10 @@ final class _WardPulseBindings {
           .lookupFunction<_NativeJsonTransform, _DartJsonTransform>(
             'ward_pulse_deepseek_platform_dashboard_snapshot_result_json',
           ),
+      _googlePlanDashboardSnapshotResultJson = library
+          .lookupFunction<_NativeJsonTransform, _DartJsonTransform>(
+            'ward_pulse_google_plan_dashboard_snapshot_result_json',
+          ),
       _mergeDashboardSnapshotsResultJson = library
           .lookupFunction<_NativeJsonTransform, _DartJsonTransform>(
             'ward_pulse_merge_dashboard_snapshots_result_json',
@@ -126,6 +130,7 @@ final class _WardPulseBindings {
   final _DartJsonTransform _openRouterPlatformDashboardSnapshotResultJson;
   final _DartJsonTransform _geminiApiPlatformDashboardSnapshotResultJson;
   final _DartJsonTransform _deepSeekPlatformDashboardSnapshotResultJson;
+  final _DartJsonTransform _googlePlanDashboardSnapshotResultJson;
   final _DartJsonTransform _mergeDashboardSnapshotsResultJson;
   final _DartJsonTransform _applyAlertSettingsResultJson;
   final _DartJsonTransform _exhaustedWindowsResultJson;
@@ -226,6 +231,13 @@ final class _WardPulseBindings {
     return _normalizeReportJson(
       reportJson,
       _deepSeekPlatformDashboardSnapshotResultJson,
+    );
+  }
+
+  String normalizeGooglePlanReportJson(String reportJson) {
+    return _normalizeReportJson(
+      reportJson,
+      _googlePlanDashboardSnapshotResultJson,
     );
   }
 
@@ -383,6 +395,10 @@ String normalizeGeminiApiPlatformReportJson(String reportJson) {
 
 String normalizeDeepSeekPlatformReportJson(String reportJson) {
   return _bindings.normalizeDeepSeekPlatformReportJson(reportJson);
+}
+
+String normalizeGooglePlanReportJson(String reportJson) {
+  return _bindings.normalizeGooglePlanReportJson(reportJson);
 }
 
 String mergeDashboardSnapshotsJson(Iterable<String> snapshotsJson) {

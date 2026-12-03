@@ -4,4 +4,13 @@
          to allow setting breakpoints, to provide hot reload, etc.
     -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="com.termux.permission.RUN_COMMAND"/>
+    <queries>
+        <package android:name="com.termux"/>
+    </queries>
+    <application>
+        <receiver
+            android:name="app.wardpulse.AntigravityQuotaReceiver"
+            android:exported="false"/>
+    </application>
 </manifest>

@@ -1,0 +1,12 @@
+{
+  "connection": "google.antigravity.plan",
+  "selectedAccountScope": "local-test@example.invalid",
+  "requestedAtMicros": 1796284800000000,
+  "receivedAtMicros": 1796284810000000,
+  "observation": {
+    "connection": "google.antigravity.plan",
+    "accountScope": "local-test@example.invalid",
+    "observedAtMicros": 1796284808000000,
+    "weekly": {"usedPercent": 100}
+  }
+}

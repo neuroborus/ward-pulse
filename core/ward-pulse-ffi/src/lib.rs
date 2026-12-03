@@ -22,6 +22,9 @@ use ward_pulse_providers::cursor::{
 use ward_pulse_providers::deepseek::platform::{
     deepseek_platform_snapshot_from_report_json, DeepSeekReportError,
 };
+use ward_pulse_providers::google::plan::{
+    google_plan_snapshot_from_report_json, GooglePlanReportError,
+};
 use ward_pulse_providers::google::platform::{
     gemini_api_platform_snapshot_from_report_json, GeminiApiReportError,
 };
@@ -53,6 +56,7 @@ enum DashboardSnapshotJsonError {
     DeepSeek(DeepSeekReportError),
     Fixture(MockUsageFixtureError),
     GeminiApi(GeminiApiReportError),
+    GooglePlan(GooglePlanReportError),
     OpenAi(OpenAiReportError),
     OpenRouter(OpenRouterReportError),
     EmptySnapshots,
@@ -94,6 +98,9 @@ impl fmt::Display for DashboardSnapshotJsonError {
             Self::GeminiApi(error) => {
                 write!(formatter, "failed to normalize Gemini API report: {error}")
             }
+            Self::GooglePlan(error) => {
+                write!(formatter, "failed to normalize Google Plan report: {error}")
+            }
             Self::OpenAi(error) => {
                 write!(formatter, "failed to normalize OpenAI report: {error}")
             }
@@ -132,6 +139,7 @@ impl StdError for DashboardSnapshotJsonError {
             Self::DeepSeek(error) => Some(error),
             Self::Fixture(error) => Some(error),
             Self::GeminiApi(error) => Some(error),
+            Self::GooglePlan(error) => Some(error),
             Self::OpenAi(error) => Some(error),
             Self::OpenRouter(error) => Some(error),
             Self::EmptySnapshots => None,
@@ -586,6 +594,26 @@ pub unsafe extern "C" fn ward_pulse_deepseek_platform_dashboard_snapshot_result_
     })
 }
 
+/// Normalizes an account-bound Google Plan observation and returns a JSON result envelope.
+///
+/// # Safety
+///
+/// `report_json` must be a non-null pointer to a valid, null-terminated UTF-8 string.
+#[no_mangle]
+pub unsafe extern "C" fn ward_pulse_google_plan_dashboard_snapshot_result_json(
+    report_json: *const c_char,
+) -> *mut c_char {
+    transform_report_json(report_json, |json| {
+        snapshot_result_json(
+            google_plan_snapshot_from_report_json(json)
+                .map_err(DashboardSnapshotJsonError::GooglePlan)
+                .and_then(|report| {
+                    dashboard_json(report.generated_at, vec![report.provider_snapshot])
+                }),
+        )
+    })
+}
+
 /// Lists the plan windows a snapshot reports as spent, for the phone to keep
 /// until its next poll, and returns a JSON result envelope.
 ///
@@ -704,7 +732,7 @@ mod tests {
         use ward_pulse_core::model::{ProviderConnectionId, SourceOrigin};
 
         type Normalizer = unsafe extern "C" fn(*const c_char) -> *mut c_char;
-        let cases: [(ProviderConnectionId, &str, &str, Normalizer, Value); 9] = [
+        let cases: [(ProviderConnectionId, &str, &str, Normalizer, Value); 11] = [
             (
                 ProviderConnectionId::OpenAiPlan,
                 "codex",
@@ -784,6 +812,26 @@ mod tests {
                     "retrievedAtMicros": 1_709_251_200_123_456_i64,
                     "activityJson": include_str!("../../../fixtures/providers/openrouter/activity.json"),
                 }),
+            ),
+            (
+                ProviderConnectionId::GoogleGeminiAppsPlan,
+                "google",
+                "google.gemini-apps.plan",
+                ward_pulse_google_plan_dashboard_snapshot_result_json,
+                serde_json::from_str(include_str!(
+                    "../../../fixtures/providers/google/gemini_apps_allowance.json"
+                ))
+                .unwrap(),
+            ),
+            (
+                ProviderConnectionId::GoogleAntigravityPlan,
+                "google",
+                "google.antigravity.plan",
+                ward_pulse_google_plan_dashboard_snapshot_result_json,
+                serde_json::from_str(include_str!(
+                    "../../../fixtures/providers/google/antigravity_allowance.json"
+                ))
+                .unwrap(),
             ),
             (
                 ProviderConnectionId::GoogleGeminiApiPlatform,
@@ -867,6 +915,8 @@ mod tests {
                     "cursor-plan-other",
                     "cursor-on-demand",
                 ],
+                ProviderConnectionId::GoogleGeminiAppsPlan => &["five-hour", "weekly"],
+                ProviderConnectionId::GoogleAntigravityPlan => &["weekly"],
                 _ => &[],
             };
             let allowances = account
@@ -1311,7 +1361,7 @@ mod tests {
             envelope,
             json!({"status": "success", "budgetDeclarationsJson": envelope["budgetDeclarationsJson"]})
         );
-        assert_eq!(declarations.as_object().unwrap().len(), 10);
+        assert_eq!(declarations.as_object().unwrap().len(), 12);
         for (key, periods, coverage, floor) in [
             ("openai.plan", json!([]), "currentDay", Some(300)),
             (
@@ -1335,6 +1385,8 @@ mod tests {
                 Some(300),
             ),
             ("openrouter.platform", json!([]), "currentDay", Some(300)),
+            ("google.gemini-apps.plan", json!([]), "currentDay", None),
+            ("google.antigravity.plan", json!([]), "currentDay", None),
             ("google.gemini-api.platform", json!([]), "currentDay", None),
             ("deepseek.platform", json!([]), "currentDay", None),
             (
@@ -1379,6 +1431,9 @@ mod tests {
         assert_eq!(reporting["purchasedAllowance"], json!({"kind": "none"}));
         assert_eq!(reporting["supportsUsageModelBreakdown"], true);
         assert_eq!(reporting["supportsRequests"], false);
+        for key in ["google.gemini-apps.plan", "google.antigravity.plan"] {
+            assert_eq!(declarations[key]["supportsPlanAllowances"], true);
+        }
         let wallet = &declarations["deepseek.platform"];
         assert_eq!(wallet["supportsPrepaidWallet"], true);
         assert_eq!(wallet["purchasedAllowance"], json!({"kind": "none"}));

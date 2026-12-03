@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ffi' show Abi;
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -14,6 +15,7 @@ import 'package:ward_pulse_phone/dashboard/connection_snapshot_cache.dart';
 import 'package:ward_pulse_phone/dashboard/dashboard_models.dart';
 import 'package:ward_pulse_phone/dashboard/dashboard_repository.dart';
 import 'package:ward_pulse_phone/dashboard/gemini_monitoring_connection.dart';
+import 'package:ward_pulse_phone/dashboard/google_plan_connection.dart';
 import 'package:ward_pulse_phone/dashboard/merging_connection_repository.dart';
 import 'package:ward_pulse_phone/providers/connection_lifecycle.dart';
 import 'package:ward_pulse_phone/providers/codex_account_service.dart';
@@ -35,7 +37,9 @@ import 'package:ward_pulse_phone/providers/provider_credential_store.dart';
 import 'package:ward_pulse_phone/providers/gemini_monitoring_row.dart';
 import 'package:ward_pulse_phone/providers/claude_account_service.dart';
 import 'package:ward_pulse_phone/sync/openai_reporting_client.dart';
+import 'package:ward_pulse_phone/sync/foreground_activity.dart';
 import 'package:ward_pulse_phone/sync/gemini_monitoring.dart';
+import 'package:ward_pulse_phone/sync/google_plan_handoff.dart';
 import 'package:ward_pulse_phone/sync/provider_reporting.dart';
 import 'package:ward_pulse_phone/sync/provider_reporting_clients.dart';
 
@@ -222,6 +226,221 @@ void main() {
   AutomaticPollContext automatic() => AutomaticPollContext(
     readInterval: () async => const Duration(minutes: 5),
   );
+
+  group('Google Plan handoff intake', () {
+    const geminiId = ProviderConnectionId.googleGeminiAppsPlan;
+    const cliId = ProviderConnectionId.googleAntigravityPlan;
+    const scope = 'local-test@example.invalid';
+    const fallback = NoProvidersDashboardRepository();
+    final usage = Uri.parse('https://gemini.google.com/usage');
+    late SecureProviderCredentialStore store;
+    late ConnectionCachePlatform platform;
+    late MethodChannelDataModeAuthority authority;
+    late _MonitoringActivity activity;
+    late DateTime now;
+
+    setUp(() async {
+      platform = bridge.platform('google-plans');
+      store = SecureProviderCredentialStore(
+        storage: secure,
+        platform: platform,
+      );
+      authority = MethodChannelDataModeAuthority(
+        platform: platform,
+        legacy: SecureDebugDataPreferenceStore(storage: secure),
+      );
+      activity = _MonitoringActivity(bridge);
+      now = DateTime.utc(2026, 12, 3, 8);
+      await bridge.invoke('test', 'setClock', {
+        'value': now.millisecondsSinceEpoch,
+      });
+      await store.writeSecret(geminiId, scope);
+      await store.writeSecret(cliId, scope);
+    });
+
+    Future<DashboardSnapshot> refresh(GooglePlanConnection connection) async {
+      final ticket = (await activity.begin())!;
+      try {
+        return await connection.refresh(
+          activity: ForegroundActivityProof(
+            ticket,
+            () => activity.isCurrent(ticket),
+          ),
+          mode: await authority.begin(),
+        );
+      } finally {
+        await activity.end(ticket);
+      }
+    }
+
+    test(
+      'keeps sibling receipts independent and rejects a replayed browser result',
+      () async {
+        GooglePlanRequest? captured;
+        final gemini = GooglePlanConnection.geminiApps(
+          credentialStore: store,
+          platform: platform,
+          clock: () => now,
+          capture:
+              (request) async => (
+                request: captured ??= request,
+                document: usage,
+                observation: GooglePlanObservation(
+                  connection: geminiId,
+                  accountScope: scope,
+                  observedAt: now,
+                  fiveHour: const GooglePlanWindow(usedPercent: 0),
+                  weekly: const GooglePlanWindow(usedPercent: 53.25),
+                ),
+              ),
+        );
+        final cli = GooglePlanConnection.antigravity(
+          credentialStore: store,
+          platform: platform,
+          abi: Abi.androidArm64,
+          clock: () => now,
+          runCommand: (request) async {
+            return (
+              request: request,
+              exitCode: 0,
+              observation: GooglePlanObservation(
+                connection: cliId,
+                accountScope: scope,
+                observedAt: now,
+                weekly: const GooglePlanWindow(usedPercent: 100),
+              ),
+            );
+          },
+        );
+        final acceptedGemini = (await refresh(gemini)).accounts.single;
+        final acceptedCli = (await refresh(cli)).accounts.single;
+        expect(acceptedGemini.allowances.first.usedPercent, 0);
+        expect(acceptedGemini.historyOwner?.connection, geminiId.storageKey);
+        expect(acceptedCli.historyOwner?.connection, cliId.storageKey);
+        expect(acceptedCli.allowances.single.id, 'weekly');
+        expect(acceptedCli.status, ProviderStatus.rateLimited);
+
+        final firstSuccess = now;
+        now = now.add(const Duration(minutes: 5));
+        await bridge.invoke('test', 'setClock', {
+          'value': now.millisecondsSinceEpoch,
+        });
+        final stale = (await refresh(gemini)).accounts.single;
+        expect(stale.status, ProviderStatus.stale);
+        expect(stale.lastSuccessfulSyncAt, firstSuccess);
+        expect(stale.allowances.first.usedPercent, 0);
+        final cached = gemini.cachedRepository(
+          fallback: cli.cachedRepository(fallback: fallback),
+        );
+        final poll = automatic();
+        final combined = await poll.run(cached.load);
+        expect(poll.whollySkipped, isTrue);
+        expect(
+          {
+            for (final account in combined.accounts)
+              account.connection: account.status,
+          },
+          {
+            geminiId.storageKey: ProviderStatus.stale,
+            cliId.storageKey: ProviderStatus.rateLimited,
+          },
+        );
+      },
+    );
+
+    test(
+      'a fresh browser observation replaces a report after clock rollback',
+      () async {
+        var used = 40.0;
+        final gemini = GooglePlanConnection.geminiApps(
+          credentialStore: store,
+          platform: platform,
+          clock: () => now,
+          capture:
+              (request) async => (
+                request: request,
+                document: usage,
+                observation: GooglePlanObservation(
+                  connection: geminiId,
+                  accountScope: scope,
+                  observedAt: now,
+                  fiveHour: GooglePlanWindow(usedPercent: used),
+                  weekly: const GooglePlanWindow(usedPercent: 53.25),
+                ),
+              ),
+        );
+        expect(
+          (await refresh(gemini)).accounts.single.allowances.first.usedPercent,
+          40,
+        );
+
+        now = now.subtract(const Duration(hours: 2));
+        await bridge.invoke('test', 'setClock', {
+          'value': now.millisecondsSinceEpoch,
+        });
+        used = 70;
+        final corrected = (await refresh(gemini)).accounts.single;
+        expect(corrected.lastSuccessfulSyncAt, now);
+        expect(corrected.allowances.first.usedPercent, 70);
+        final cached = gemini.cachedRepository(fallback: fallback);
+        expect(
+          (await cached.load()).accounts.single.allowances.first.usedPercent,
+          70,
+        );
+      },
+    );
+
+    test(
+      'discards a held callback when the selected account changes',
+      () async {
+        final entered = Completer<GooglePlanRequest>();
+        final released = Completer<void>();
+        final gemini = GooglePlanConnection.geminiApps(
+          credentialStore: store,
+          platform: platform,
+          clock: () => now,
+          capture: (request) async {
+            entered.complete(request);
+            await released.future;
+            return (
+              request: request,
+              document: usage,
+              observation: GooglePlanObservation(
+                connection: geminiId,
+                accountScope: scope,
+                observedAt: now,
+                fiveHour: const GooglePlanWindow(usedPercent: 0),
+                weekly: const GooglePlanWindow(usedPercent: 53.25),
+              ),
+            );
+          },
+        );
+
+        final pending = refresh(gemini);
+        final outcome = expectLater(
+          pending,
+          throwsA(isA<DashboardLoadException>()),
+        );
+        await Future.any([
+          entered.future,
+          pending.then<GooglePlanRequest>(
+            (_) => throw StateError('Capture did not start.'),
+          ),
+        ]);
+        try {
+          await store.writeSecret(geminiId, 'replacement@example.invalid');
+        } finally {
+          released.complete();
+        }
+        await outcome;
+        expect(
+          (await cache('google-plans', geminiId.storageKey).capture()).snapshot,
+          isNull,
+        );
+        expect(await store.readSecret(cliId), scope);
+      },
+    );
+  });
 
   group('Gemini foreground reporting', () {
     const source = GeminiMonitoringConnection.source;

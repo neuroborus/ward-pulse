@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "WardPulse Gemini Apps Prototype",
+  "description": "Capture usage limits from the active Gemini Apps page.",
+  "version": "0.1.0",
+  "minimum_chrome_version": "106",
+  "permissions": ["activeTab", "scripting"],
+  "background": {"service_worker": "background.mjs", "type": "module"},
+  "action": {"default_title": "Read Gemini Apps usage limits"}
+}

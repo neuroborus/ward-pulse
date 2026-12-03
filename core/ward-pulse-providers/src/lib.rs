@@ -140,6 +140,7 @@ const fn adapter(connection: ProviderConnectionId) -> Option<AdapterRegistration
             openrouter::platform::CAPABILITIES,
             Some(Guidance::with_floor(OPENROUTER_PLATFORM_MIN_POLL)),
         ),
+        GoogleGeminiAppsPlan | GoogleAntigravityPlan => (google::plan::CAPABILITIES, None),
         GoogleGeminiApiPlatform => (google::platform::CAPABILITIES, None),
         DeepSeekPlatform => (deepseek::platform::CAPABILITIES, None),
         _ => return None,
@@ -175,12 +176,7 @@ mod tests {
 
     #[test]
     fn reserved_sources_have_neither_adapter_nor_poll_floor() {
-        for key in [
-            "openrouter.plan",
-            "google.gemini-apps.plan",
-            "google.antigravity.plan",
-            "deepseek.plan",
-        ] {
+        for key in ["openrouter.plan", "deepseek.plan"] {
             let id = ProviderConnectionId::from_storage_key(key).unwrap();
             assert!(connection_capabilities(id).is_none());
             assert!(poll::guidance(id).is_none());

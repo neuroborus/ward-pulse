@@ -16,6 +16,8 @@ void main() {
       for (final connection in providerConnectionCatalog(debugMode: false))
         connection.id.storageKey,
       ProviderConnectionId.openRouterPlatform.storageKey,
+      ProviderConnectionId.googleGeminiAppsPlan.storageKey,
+      ProviderConnectionId.googleAntigravityPlan.storageKey,
       ProviderConnectionId.googleGeminiApiPlatform.storageKey,
       ProviderConnectionId.deepSeekPlatform.storageKey,
       mockBudgetSourceKey,

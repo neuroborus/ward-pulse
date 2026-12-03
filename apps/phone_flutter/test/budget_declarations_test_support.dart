@@ -75,6 +75,12 @@ BudgetDeclarations budgetDeclarationsWith([
       supportsRequests: true,
       supportsDatedModelHistory: true,
     ),
+    for (final key in ['google.gemini-apps.plan', 'google.antigravity.plan'])
+      key: BudgetDeclaration(
+        periods: const [],
+        spendCoverage: BudgetSpendCoverage.currentDay,
+        supportsPlanAllowances: true,
+      ),
     'google.gemini-api.platform': BudgetDeclaration(
       periods: const [],
       spendCoverage: BudgetSpendCoverage.currentDay,

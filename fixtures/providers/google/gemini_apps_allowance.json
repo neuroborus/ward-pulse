@@ -1,0 +1,13 @@
+{
+  "connection": "google.gemini-apps.plan",
+  "selectedAccountScope": "local-test@example.invalid",
+  "requestedAtMicros": 1796284800000000,
+  "receivedAtMicros": 1796284810000000,
+  "observation": {
+    "connection": "google.gemini-apps.plan",
+    "accountScope": "local-test@example.invalid",
+    "observedAtMicros": 1796284805000000,
+    "fiveHour": {"usedPercent": 0},
+    "weekly": {"usedPercent": 53.25, "verifiedResetAtMicros": 1796630400000000}
+  }
+}

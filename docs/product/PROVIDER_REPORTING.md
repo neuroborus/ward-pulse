@@ -21,7 +21,9 @@ OpenRouter Platform has a registered adapter and a Debug phone route for manual 
 automatic refresh in Live mode. Gemini API Platform has a registered request-history
 adapter and reads its phone cache. Its foreground authorization route remains gated.
 DeepSeek Platform has a registered wallet adapter without a phone credential route
-or automatic polling. The other keys remain reserved.
+or automatic polling. Gemini Apps and Antigravity declare Plan allowances with
+fixture-driven intake and closed phone routes. OpenRouter Plan and DeepSeek Plan
+remain reserved.
 Their keys identify independent [local lifecycle scopes](SECURITY_MODEL.md#connection-storage-and-recovery).
 The sanitized [Google snapshot](../../fixtures/snapshots/dashboard_google.json) exercises
 the wire contract. The request reading is synthetic.
@@ -150,6 +152,50 @@ against existing balances. **The key can make billable inference calls.** The
 proposed app setup restricts its use to the balance-only GET. See the
 [credential and request boundary](SECURITY_MODEL.md#deepseek-prepaid-wallet).
 
+## Google Plan allowances
+
+Gemini Apps and Antigravity have separate allowance declarations and no automatic
+polling. The staged phone intake uses the existing per-source connection generation,
+fetch owner and cache. It accepts a one-use foreground result for the explicitly
+selected account. Cache-only loads collect nothing. The Rust adapter emits a
+normalized Plan snapshot with a source-local status and observation time. A reported
+zero stays zero, and an eligible window can have an unavailable reading. Reset labels
+without proven UTC interpretation are omitted. An invalid or superseded result supplies
+no new reading. The retained report keeps its original observation time.
+
+### Gemini Apps browser gate
+
+Load the [local Chromium prototype](../../tools/prototype-gemini-apps/manifest.json)
+as an unpacked extension for a separately authorized probe. With the visible top-level
+Usage Limits page open, click the extension action. `bindGeminiAppsCapture` uses temporary
+`activeTab` access and isolated `scripting`, verifies the same browser document, and
+requires one visible signed-in account marker and distinct five-hour and weekly windows.
+A known window without a visible percentage stays unavailable, including percentages
+inside explicitly clipped or masked elements. The private extension page reads the
+normalized observation once from memory. It does not send anything
+to WardPulse. Android browser support, an authenticated phone handoff and a comparison
+against the selected account's visible windows and resets remain pending. The English
+extraction markers are provisional.
+
+### Antigravity CLI gate
+
+The [Debug Android bridge](../../apps/phone_flutter/android/app/src/debug/kotlin/app/wardpulse/AntigravityQuotaBridge.kt)
+stages the official ARM64 `agy usage --json` invocation through the supported Termux
+`RUN_COMMAND` service contract. `AntigravityQuotaBridge` creates a private, one-use
+callback for the active foreground request only after the installed Termux APK's sole
+current signing certificate matches a separately qualified SHA-256 digest. Unknown
+installation identity leaves dispatch unavailable. Termux runs the command without
+opening a terminal Activity. The Debug bridge has no app action attached and uses an
+injected decoder for synthetic replies. A missing executable, denied access, failed command,
+unknown schema or unbound account leaves the reading unavailable. The adapter accepts
+the weekly window and a five-hour window when entitlement evidence establishes it.
+With separate authorization, qualify the official installation, executable path and
+callback on Android, and compare the signed-in schema and windows with an existing
+entitlement.
+
+Both routes stay closed. See the [handoff security rules](SECURITY_MODEL.md#google-plan-handoffs)
+and the [frozen Plan research](PROVIDER_CANDIDATES.md#consumer-and-coding-plans).
+
 ## Pending acceptance
 
 - **OpenRouter.** With separate authorization, compare known completed UTC days in the
@@ -162,8 +208,8 @@ proposed app setup restricts its use to the balance-only GET. See the
   OpenRouter spend. The Plan counter's scope, enforcement and rollover remain separate
   gates. [OpenRouter research](PROVIDER_CANDIDATES.md#openrouter)
 - **Google.** Complete the [Android authorization gate](#android-authorization-gate) for
-  Gemini API. Verify account binding, supported collection paths and applicable windows
-  independently for Gemini Apps and Antigravity. [Google Gemini research](PROVIDER_CANDIDATES.md#google-gemini)
+  Gemini API and the independent [Google Plan gates](#google-plan-allowances) for
+  Gemini Apps and Antigravity. [Google Gemini research](PROVIDER_CANDIDATES.md#google-gemini)
 - **DeepSeek.** Complete the [wallet setup gate](#wallet-setup-gate) and verify the
   balance-only GET against existing balances. Establish the consumer Plan signal and
   permitted access separately. [DeepSeek research](PROVIDER_CANDIDATES.md#deepseek)
