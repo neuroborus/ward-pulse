@@ -20,14 +20,25 @@ enum BudgetSpendCoverage {
   completedDays,
 }
 
+/// One exact normalized ID or the suffix of a report-defined window ID.
+final class AllowanceId {
+  const AllowanceId.exact(this.value) : isSuffix = false;
+  const AllowanceId.suffix(this.value) : isSuffix = true;
+
+  final String value;
+  final bool isSuffix;
+
+  bool matches(String id) => isSuffix ? id.endsWith(value) : id == value;
+}
+
 /// What one reporting source can contribute independently of its latest data.
 final class BudgetDeclaration {
   BudgetDeclaration({
     required Iterable<String> periods,
     required this.spendCoverage,
     this.automaticPollMinimum,
-    this.supportsPlanAllowances = false,
-    this.supportsPurchasedAllowances = false,
+    Iterable<AllowanceId> planAllowanceIds = const [],
+    Iterable<AllowanceId> purchasedAllowanceIds = const [],
     this.supportsPrepaidWallet = false,
     this.monthlyPurchasedAllowance,
     this.supportsUsageBuckets = false,
@@ -37,7 +48,9 @@ final class BudgetDeclaration {
     this.supportsUsageModelBreakdown = false,
     this.supportsDatedModelHistory = false,
     this.supportsCostModelBreakdown = false,
-  }) : periods = List.unmodifiable(periods);
+  }) : periods = List.unmodifiable(periods),
+       planAllowanceIds = List.unmodifiable(planAllowanceIds),
+       purchasedAllowanceIds = List.unmodifiable(purchasedAllowanceIds);
 
   /// [BudgetState.period] names in display order.
   final List<String> periods;
@@ -45,8 +58,12 @@ final class BudgetDeclaration {
 
   /// Null for sources without automatic polling.
   final Duration? automaticPollMinimum;
-  final bool supportsPlanAllowances;
-  final bool supportsPurchasedAllowances;
+  final List<AllowanceId> planAllowanceIds;
+  final List<AllowanceId> purchasedAllowanceIds;
+
+  bool get supportsPlanAllowances => planAllowanceIds.isNotEmpty;
+  bool get supportsPurchasedAllowances => purchasedAllowanceIds.isNotEmpty;
+
   final bool supportsPrepaidWallet;
   final ({String id, String label})? monthlyPurchasedAllowance;
   final bool supportsUsageBuckets;
@@ -62,10 +79,13 @@ final class BudgetDeclaration {
   bool get supportsModelBreakdown =>
       supportsUsageModelBreakdown || supportsCostModelBreakdown;
 
-  bool supportsAllowance(AllowanceSource source) => switch (source) {
-    AllowanceSource.plan => supportsPlanAllowances,
-    AllowanceSource.purchased => supportsPurchasedAllowances,
-  };
+  bool supportsAllowance(AllowanceSource source, String id) {
+    final patterns = switch (source) {
+      AllowanceSource.plan => planAllowanceIds,
+      AllowanceSource.purchased => purchasedAllowanceIds,
+    };
+    return patterns.any((pattern) => pattern.matches(id));
+  }
 }
 
 /// Each source's [BudgetDeclaration], keyed by connection storage key.
@@ -127,9 +147,33 @@ final class BudgetDeclarations {
       return displaysLegacyReadings(account) ? account.allowances : const [];
     }
     return account.allowances.where(
-      (allowance) => declaration.supportsAllowance(allowance.source),
+      (allowance) =>
+          declaration.supportsAllowance(allowance.source, allowance.id),
     );
   }
+
+  /// Presentation metadata only. Unresolved data keeps its source and route.
+  bool isMonthlyPurchasedAllowance(
+    ProviderSnapshot account,
+    AllowanceState allowance,
+  ) {
+    if (allowance.source != AllowanceSource.purchased) return false;
+    final declaration =
+        displaysLegacyReadings(account)
+            ? forSource(legacyPlanSource(account.provider)?.storageKey)
+            : forAccount(account);
+    return allowance.id == declaration?.monthlyPurchasedAllowance?.id;
+  }
+
+  /// Historical Plan owner for display and saved legacy metric IDs.
+  ProviderConnectionId? legacyPlanSource(String provider) =>
+      ProviderConnectionId.values
+          .where(
+            (source) =>
+                source.wireProvider == provider &&
+                source.kind == ConnectionKind.plan,
+          )
+          .singleOrNull;
 
   /// Periods [sourceKey] declares; empty for an undeclared source.
   List<String> periodsOf(String sourceKey) =>
@@ -162,6 +206,16 @@ BudgetDeclaration _declarationFromJson(Map<String, dynamic> json) {
     return buckets?['daily'] == true || buckets?['hourly'] == true;
   }
 
+  Iterable<AllowanceId> allowanceIds(String key) sync* {
+    for (final pattern in json[key] as List? ?? const []) {
+      yield switch (pattern) {
+        {'exact': final String id} => AllowanceId.exact(id),
+        {'suffix': final String suffix} => AllowanceId.suffix(suffix),
+        _ => throw FormatException('Invalid allowance ID pattern for $key'),
+      };
+    }
+  }
+
   final purchased = json['purchasedAllowance'] as Map<String, dynamic>?;
   final monthlyPurchasedAllowance = switch (purchased) {
     {
@@ -179,9 +233,8 @@ BudgetDeclaration _declarationFromJson(Map<String, dynamic> json) {
     ),
     automaticPollMinimum:
         seconds is int && seconds > 0 ? Duration(seconds: seconds) : null,
-    supportsPlanAllowances: json['supportsPlanAllowances'] == true,
-    supportsPurchasedAllowances:
-        purchased?['kind'] == 'balance' || monthlyPurchasedAllowance != null,
+    planAllowanceIds: allowanceIds('planAllowanceIds'),
+    purchasedAllowanceIds: allowanceIds('purchasedAllowanceIds'),
     supportsPrepaidWallet: json['supportsPrepaidWallet'] == true,
     monthlyPurchasedAllowance: monthlyPurchasedAllowance,
     supportsUsageBuckets: hasBuckets('usageBuckets'),

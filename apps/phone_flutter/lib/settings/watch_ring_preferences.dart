@@ -667,8 +667,8 @@ List<String> watchRingSelectionIds(
 /// Whether the established owner of a saved allowance lacks support for it.
 ///
 /// Source-qualified IDs use the source's declaration and reported Plan
-/// inventory. For legacy IDs, a matching eligible report establishes the
-/// owner before canonical inference.
+/// inventory. For legacy IDs, matching readings take precedence over the
+/// canonical or currently bound Plan owner.
 bool isUnsupportedAllowanceSelection(
   String id, {
   DashboardSnapshot? snapshot,
@@ -678,7 +678,13 @@ bool isUnsupportedAllowanceSelection(
   final accounts = snapshot?.accounts ?? const <ProviderSnapshot>[];
   if (sourcePlanAllowanceFromRingId(id) case final selection?) {
     final declaration = declarations.forSource(selection.source.storageKey);
-    if (declaration?.supportsPlanAllowances != true) return true;
+    if (declaration?.supportsAllowance(
+          AllowanceSource.plan,
+          selection.windowId,
+        ) !=
+        true) {
+      return true;
+    }
 
     // These adapters report every eligible window, even without a percentage.
     // Without a successful Plan report, absence gives no entitlement evidence.
@@ -709,42 +715,58 @@ bool isUnsupportedAllowanceSelection(
               migrateWatchRingSelectedIds([reportedId]).contains(id))) {
         continue;
       }
-      if (declaration?.supportsAllowance(allowance.source) == true ||
+      if (declaration?.supportsAllowance(allowance.source, allowance.id) ==
+              true ||
           declarations.displaysLegacyReadings(account)) {
         return false;
       }
-      unsupported |= declaration != null;
+      unsupported = true;
     }
   }
   final purchased = _retiredPurchasedRingIds.contains(id);
-  final canonical =
-      purchased ||
-      id == claudePlanRingId ||
-      id == claudeFableRingId ||
-      _isClaudePlanWindowRingId(id) ||
-      id == cursorPlanRingId ||
-      id == cursorOwnPoolId ||
-      id == cursorOtherPoolId ||
-      id == 'allowance.cursor.cursor-plan' ||
-      _codexPlanLimits.any(
-        (limit) =>
-            limit.id == id ||
-            limit.windows.any((window) => id == 'allowance.codex.$window'),
-      );
-  if (canonical) {
-    final owner =
-        ProviderConnectionId.values
-            .where(
-              (source) =>
-                  source.wireProvider == provider &&
-                  source.kind == ConnectionKind.plan,
-            )
-            .singleOrNull;
-    final source = purchased ? AllowanceSource.purchased : AllowanceSource.plan;
-    return declarations
-            .forSource(owner?.storageKey)
-            ?.supportsAllowance(source) ==
-        false;
+  final codexLimit =
+      _codexPlanLimits.where((limit) => limit.id == id).firstOrNull;
+  final windowId = id.substring('allowance.$provider.'.length);
+  final canonicalIds = switch (id) {
+    claudePlanRingId => _claudePlanWindowIds,
+    cursorPlanRingId => const ['cursor-plan-models', 'cursor-plan-other'],
+    _ when codexLimit != null => codexLimit.windows,
+    _
+        when purchased ||
+            id == claudeFableRingId ||
+            _isClaudePlanWindowRingId(id) ||
+            id == cursorOwnPoolId ||
+            id == cursorOtherPoolId ||
+            id == 'allowance.cursor.cursor-plan' ||
+            _codexPlanLimits.any(
+              (limit) => limit.windows.any(
+                (window) => id == 'allowance.codex.$window',
+              ),
+            ) =>
+      [windowId],
+    _ => const <String>[],
+  };
+  final owner = declarations.legacyPlanSource(provider);
+  if (canonicalIds.isNotEmpty && owner != null) {
+    final declaration = declarations.forSource(owner.storageKey);
+    final kind = purchased ? AllowanceSource.purchased : AllowanceSource.plan;
+    return !canonicalIds.any(
+      (window) => declaration?.supportsAllowance(kind, window) == true,
+    );
+  }
+  if (!unsupported &&
+      owner != null &&
+      accounts.any((account) => account.source == owner)) {
+    final declaration = declarations.forSource(owner.storageKey);
+    // Expanded legacy IDs omit the kind. Widget can display either kind.
+    return declaration?.supportsAllowance(AllowanceSource.plan, windowId) !=
+            true &&
+        (collapsePlanWindows ||
+            declaration?.supportsAllowance(
+                  AllowanceSource.purchased,
+                  windowId,
+                ) !=
+                true);
   }
   return unsupported;
 }

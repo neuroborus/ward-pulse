@@ -7,6 +7,7 @@ use std::error::Error as StdError;
 use std::fmt;
 
 use serde::Deserialize;
+use ward_pulse_core::alerts::AllowanceId;
 use ward_pulse_core::budget::calculate_budget_state;
 use ward_pulse_core::model::{
     AllowanceSource, AllowanceState, BudgetPeriod, ProviderConnectionId, ProviderSnapshot,
@@ -26,6 +27,12 @@ pub(crate) const CAPABILITIES: ProviderCapabilities = ProviderCapabilities {
     supports_credits: true,
     supports_prepaid_wallet: false,
     supports_plan_allowances: true,
+    plan_allowance_ids: &[
+        AllowanceId::Exact("cursor-plan"),
+        AllowanceId::Exact("cursor-plan-models"),
+        AllowanceId::Exact("cursor-plan-other"),
+    ],
+    purchased_allowance_ids: &[AllowanceId::Exact("cursor-on-demand")],
     purchased_allowance: PurchasedAllowance::Balance,
     usage_buckets: BucketCapabilities::NONE,
     cost_buckets: BucketCapabilities::NONE,

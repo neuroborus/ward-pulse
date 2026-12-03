@@ -659,11 +659,26 @@ Future<_AlertOutcome> _openAlerts(
                           declaration: BudgetDeclaration(
                             periods: budgetPeriods,
                             spendCoverage: source.spendCoverage,
-                            supportsPlanAllowances:
-                                source.supportsPlanAllowances,
-                            supportsPurchasedAllowances:
-                                supportsPurchasedAllowances ??
-                                source.supportsPurchasedAllowances,
+                            planAllowanceIds: [
+                              ...source.planAllowanceIds,
+                              if (source.supportsPlanAllowances)
+                                for (final id in [
+                                  'window',
+                                  'a',
+                                  'b',
+                                  'missing',
+                                  '0',
+                                  '1',
+                                  '2',
+                                  '3',
+                                  '4',
+                                ])
+                                  AllowanceId.exact(id),
+                            ],
+                            purchasedAllowanceIds:
+                                supportsPurchasedAllowances == false
+                                    ? const []
+                                    : source.purchasedAllowanceIds,
                           ),
                           planWindows: windows,
                         ),

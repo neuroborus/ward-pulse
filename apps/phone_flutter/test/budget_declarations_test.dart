@@ -3,10 +3,12 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ward_pulse_bindings/ward_pulse_bindings.dart'
     show loadBudgetDeclarationsJson;
+import 'package:ward_pulse_phone/dashboard/dashboard_models.dart';
 import 'package:ward_pulse_phone/providers/budget_declarations.dart';
 import 'package:ward_pulse_phone/providers/provider_connection.dart';
 
 import 'budget_declarations_test_support.dart';
+import 'selected_data_freshness_test_support.dart';
 
 void main() {
   test('the native library declares what tests inject', () {
@@ -46,6 +48,16 @@ void main() {
       );
       final actual = loaded.forSource(key)!;
       final expected = shippedBudgetDeclarations.forSource(key)!;
+      for (final (actualIds, expectedIds) in [
+        (actual.planAllowanceIds, expected.planAllowanceIds),
+        (actual.purchasedAllowanceIds, expected.purchasedAllowanceIds),
+      ]) {
+        expect(
+          actualIds.map((id) => (id.value, id.isSuffix)),
+          expectedIds.map((id) => (id.value, id.isSuffix)),
+          reason: key,
+        );
+      }
       expect(
         (
           actual.supportsPlanAllowances,
@@ -90,4 +102,28 @@ void main() {
       isNot(contains(ProviderConnectionId.deepSeekPlatform)),
     );
   });
+
+  test(
+    'bound allowance reader matches kind and ID without requiring a reading',
+    () {
+      final unavailable = freshnessAllowance(
+        'codex-primary',
+        usedPercent: null,
+      );
+      final account = freshnessAccount(
+        'codex',
+        'openai.plan',
+        allowances: [
+          freshnessAllowance('undeclared-window'),
+          freshnessAllowance('codex-purchased-credits'),
+          freshnessAllowance('codex-primary', purchased: true),
+          unavailable,
+        ],
+      );
+      final selected = shippedBudgetDeclarations.allowancesOf(account).single;
+      expect(selected.id, unavailable.id);
+      expect(selected.source, AllowanceSource.plan);
+      expect(selected.usedPercent, isNull);
+    },
+  );
 }

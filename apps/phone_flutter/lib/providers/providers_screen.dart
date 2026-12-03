@@ -20,6 +20,9 @@ import 'provider_connection.dart';
 import 'provider_connection_row.dart';
 import 'provider_credential_store.dart';
 
+typedef _PlanWindowCatalogue =
+    ({List<AllowanceState> windows, Set<String> legacyIds});
+
 /// Connection hub: plan/platform catalog, credentials, and auth flows.
 class ProvidersScreen extends StatefulWidget {
   const ProvidersScreen({
@@ -261,7 +264,7 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
   ProviderConnectionId? _openingConnection;
   final _saving = <ProviderConnectionId>{};
   ProviderConnectionId? _alertConnection;
-  ValueNotifier<List<AllowanceState>>? _alertWindows;
+  ValueNotifier<_PlanWindowCatalogue>? _alertWindows;
 
   /// Connections authorized by a pasted secret, in catalog order.
   static final _secretConnections = providerConnectionCatalog()
@@ -485,7 +488,7 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
       saved = await showDialog<ConnectionAlertThresholds>(
         context: context,
         builder:
-            (context) => ValueListenableBuilder<List<AllowanceState>>(
+            (context) => ValueListenableBuilder<_PlanWindowCatalogue>(
               valueListenable: windows,
               builder:
                   (_, catalogue, _) => ConnectionAlertsDialog(
@@ -493,7 +496,8 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
                     connection: connection.id,
                     thresholds: thresholds,
                     declaration: declaration,
-                    planWindows: catalogue,
+                    planWindows: catalogue.windows,
+                    legacyPlanWindowIds: catalogue.legacyIds,
                   ),
             ),
       );
@@ -555,13 +559,22 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
     });
   }
 
-  List<AllowanceState> _planWindows(ProviderConnectionId connection) => [
-    for (final account in widget.snapshot?.accounts ?? <ProviderSnapshot>[])
-      if (_connectionKey(account) == connection.storageKey)
-        for (final allowance in PhoneLiveBindings.budgetDeclarations
-            .allowancesOf(account))
-          if (allowance.source == AllowanceSource.plan) allowance,
-  ];
+  _PlanWindowCatalogue _planWindows(ProviderConnectionId connection) {
+    final declarations = PhoneLiveBindings.budgetDeclarations;
+    final windows = <AllowanceState>[];
+    final legacyIds = <String>{};
+    for (final account in widget.snapshot?.accounts ?? <ProviderSnapshot>[]) {
+      if (_connectionKey(account) != connection.storageKey) continue;
+      for (final allowance in declarations.allowancesOf(account)) {
+        if (allowance.source != AllowanceSource.plan) continue;
+        windows.add(allowance);
+        if (declarations.displaysLegacyReadings(account)) {
+          legacyIds.add(allowance.id);
+        }
+      }
+    }
+    return (windows: windows, legacyIds: legacyIds);
+  }
 
   /// The budget periods [connection]'s source declares.
   List<String> _budgetPeriods(ProviderConnectionId connection) =>
@@ -638,12 +651,26 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
     final offersPlan = declaration?.supportsPlanAllowances ?? false;
     final offersPurchased = declaration?.supportsPurchasedAllowances ?? false;
     final saved = widget.alertThresholds?.forConnection(connection.id);
+    final legacyIds =
+        offersPlan && saved?.planWindows.isNotEmpty == true
+            ? _planWindows(connection.id).legacyIds
+            : const <String>{};
     final settings =
         saved == null
             ? null
             : declaredBudgetRules(saved, periods).copyWith(
               plan: offersPlan ? saved.plan : const AlertPercentThreshold(),
-              planWindows: offersPlan ? saved.planWindows : const {},
+              planWindows: {
+                if (offersPlan)
+                  for (final entry in saved.planWindows.entries)
+                    if (declaration?.supportsAllowance(
+                              AllowanceSource.plan,
+                              entry.key,
+                            ) ==
+                            true ||
+                        legacyIds.contains(entry.key))
+                      entry.key: entry.value,
+              },
               purchased:
                   offersPurchased
                       ? saved.purchased

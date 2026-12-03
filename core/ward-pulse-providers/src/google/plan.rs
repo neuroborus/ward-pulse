@@ -1,6 +1,7 @@
 use std::fmt;
 
 use serde::Deserialize;
+use ward_pulse_core::alerts::AllowanceId;
 use ward_pulse_core::budget::calculate_budget_state;
 use ward_pulse_core::model::{
     AllowanceSource, AllowanceState, BudgetPeriod, ProviderConnectionId, ProviderSnapshot,
@@ -19,6 +20,11 @@ pub(crate) const CAPABILITIES: ProviderCapabilities = ProviderCapabilities {
     supports_credits: false,
     supports_prepaid_wallet: false,
     supports_plan_allowances: true,
+    plan_allowance_ids: &[
+        AllowanceId::Exact("five-hour"),
+        AllowanceId::Exact("weekly"),
+    ],
+    purchased_allowance_ids: &[],
     purchased_allowance: PurchasedAllowance::None,
     usage_buckets: BucketCapabilities::NONE,
     cost_buckets: BucketCapabilities::NONE,

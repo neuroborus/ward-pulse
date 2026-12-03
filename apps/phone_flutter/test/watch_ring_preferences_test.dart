@@ -23,7 +23,7 @@ void main() {
     final source = _threePairSnapshot(fableUsed: 36.9).toJson();
     final codex = (source['accounts'] as List).first as Map<String, dynamic>;
     (codex['allowances'] as List).add(
-      _purchasedAllowance(remaining: 1200)..['id'] = 'codex-purchased-credits',
+      _purchasedAllowance('codex-purchased-credits', remaining: 1200),
     );
     final dashboard = DashboardSnapshot.fromJson(source);
     const widgetIds = [
@@ -83,6 +83,14 @@ void main() {
       ],
     );
     final unknown = freshnessSnapshot([sibling]);
+    final undeclaredOnly = freshnessSnapshot([
+      sibling,
+      freshnessAccount(
+        'google',
+        antigravity,
+        allowances: [freshnessAllowance('undeclared-window')],
+      ),
+    ]);
     final weeklyOnly = freshnessSnapshot([
       sibling,
       freshnessAccount(
@@ -107,6 +115,7 @@ void main() {
 
     for (final (snapshot, active) in [
       (unknown, ids),
+      (undeclaredOnly, ids),
       (weeklyOnly, const [weekly, geminiFiveHour]),
       (weeklyOnly.withStaleStatus(), const [weekly, geminiFiveHour]),
       (restored, ids),
@@ -176,7 +185,7 @@ void main() {
 
     // No Today row despite the reported Today spend: Anthropic declares none.
     expect(catalog.map((ring) => ring.id), [
-      'allowance.codex.codex-weekly',
+      'allowance.codex.weekly-primary',
       'budget.anthropic.platform.week',
       'budget.anthropic.platform.month',
     ]);
@@ -493,7 +502,7 @@ void main() {
 
     // Plan windows first; a budget ring without a limit is not a candidate.
     expect(rings.map((ring) => ring.id), [
-      'allowance.codex.codex-weekly',
+      'allowance.codex.weekly-primary',
       'budget.anthropic.platform.month',
     ]);
     expect(rings.every((ring) => ring.usedPercent != null), isTrue);
@@ -515,14 +524,14 @@ void main() {
         selectedIds: [
           'budget.anthropic.platform.month',
           'missing',
-          'allowance.codex.codex-weekly',
+          'allowance.codex.weekly-primary',
         ],
       ),
     );
 
     expect(rings.map((ring) => ring.id), [
       'budget.anthropic.platform.month',
-      'allowance.codex.codex-weekly',
+      'allowance.codex.weekly-primary',
     ]);
   });
 
@@ -544,7 +553,7 @@ void main() {
       selectedIds: [
         cursorOwnPoolId,
         cursorOtherPoolId,
-        'allowance.codex.codex-weekly',
+        'allowance.codex.weekly-primary',
       ],
     );
 
@@ -898,7 +907,7 @@ void main() {
         status: ProviderStatus.ok,
       ),
       const WatchRingMetric(
-        id: 'allowance.codex.codex-weekly',
+        id: 'allowance.codex.weekly-primary',
         label: 'Weekly plan',
         usedPercent: 40,
         status: ProviderStatus.ok,
@@ -906,7 +915,7 @@ void main() {
     ], snapshot: dash);
 
     expect(rings.map((ring) => ring.id), [
-      'allowance.codex.codex-weekly',
+      'allowance.codex.weekly-primary',
       'allowance.claude.plan',
     ]);
   });
@@ -928,14 +937,14 @@ void main() {
           status: ProviderStatus.ok,
         ),
         const WatchRingMetric(
-          id: 'allowance.codex.codex-weekly',
+          id: 'allowance.codex.weekly-primary',
           label: 'Weekly plan',
           usedPercent: 50,
           status: ProviderStatus.ok,
         ),
       ], snapshot: dash);
 
-      expect(rings.first.id, 'allowance.codex.codex-weekly');
+      expect(rings.first.id, 'allowance.codex.weekly-primary');
     },
   );
 
@@ -949,7 +958,7 @@ void main() {
         status: ProviderStatus.ok,
       ),
       const WatchRingMetric(
-        id: 'allowance.codex.codex-weekly',
+        id: 'allowance.codex.weekly-primary',
         label: 'Weekly plan',
         usedPercent: 50,
         status: ProviderStatus.ok,
@@ -958,7 +967,7 @@ void main() {
 
     expect(rings.map((ring) => ring.id), [
       'allowance.claude.plan',
-      'allowance.codex.codex-weekly',
+      'allowance.codex.weekly-primary',
     ]);
   });
 
@@ -1222,7 +1231,7 @@ void main() {
       expect(ids.where((id) => id == claudePlanRingId), hasLength(1));
       expect(ids, isNot(contains('allowance.claude.claude-five-hour')));
       expect(ids, isNot(contains('allowance.claude.claude-seven-day')));
-      expect(ids, contains('allowance.codex.codex-weekly'));
+      expect(ids, contains('allowance.codex.weekly-primary'));
     });
 
     test('picks the tighter window and short Glance label', () {
@@ -1308,12 +1317,12 @@ void main() {
           'budget.anthropic.platform.month',
           'allowance.claude.claude-five-hour',
           'allowance.claude.claude-seven-day',
-          'allowance.codex.codex-weekly',
+          'allowance.codex.weekly-primary',
         ]),
         [
           'budget.anthropic.platform.month',
           claudePlanRingId,
-          'allowance.codex.codex-weekly',
+          'allowance.codex.weekly-primary',
         ],
       );
     });
@@ -1329,7 +1338,7 @@ void main() {
           dash,
           const WatchRingPreferences(
             selectedIds: [
-              'allowance.codex.codex-weekly',
+              'allowance.codex.weekly-primary',
               'allowance.claude.claude-five-hour',
               'allowance.claude.claude-seven-day',
             ],
@@ -1340,7 +1349,7 @@ void main() {
 
       expect(rings.map((r) => r.id), [
         claudePlanRingId,
-        'allowance.codex.codex-weekly',
+        'allowance.codex.weekly-primary',
       ]);
       expect(rings.map((r) => r.label), ['Weekly', 'Weekly plan']);
     });
@@ -1581,7 +1590,7 @@ void main() {
 
     // The collision this exists for: one `Weekly plan` per provider.
     expect(
-      metric('allowance.codex.codex-weekly', 'Weekly plan').catalogTitle,
+      metric('allowance.codex.weekly-primary', 'Weekly plan').catalogTitle,
       'Codex · Weekly plan',
     );
     expect(
@@ -1658,7 +1667,7 @@ DashboardSnapshot _planAndBudgetSnapshot() {
       ..['provider'] = 'codex'
       ..['allowances'] = [
         _planAllowance(
-          id: 'codex-weekly',
+          id: 'weekly-primary',
           label: 'Weekly plan',
           usedPercent: 55,
           windowMinutes: 10080,
@@ -1811,7 +1820,7 @@ DashboardSnapshot _claudeCodexSnapshot({
       ..['provider'] = 'codex'
       ..['allowances'] = [
         _planAllowance(
-          id: 'codex-weekly',
+          id: 'weekly-primary',
           label: 'Weekly plan',
           usedPercent: codexUsed,
           windowMinutes: 10080,
@@ -1860,7 +1869,7 @@ DashboardSnapshot _cursorPairAndCodexSnapshot() {
       ..['provider'] = 'codex'
       ..['allowances'] = [
         _planAllowance(
-          id: 'codex-weekly',
+          id: 'weekly-primary',
           label: 'Weekly plan',
           usedPercent: 92,
           windowMinutes: 10080,
@@ -1895,20 +1904,26 @@ DashboardSnapshot _twoPlanProvidersSnapshot({
     ),
   ];
   if (claudeUnlimitedPurchased) {
-    claudeAllowances.add(_purchasedAllowance(unlimited: true));
+    claudeAllowances.add(
+      _purchasedAllowance('claude-extra-usage', unlimited: true),
+    );
   } else if (claudeCredits != null) {
-    claudeAllowances.add(_purchasedAllowance(remaining: claudeCredits));
+    claudeAllowances.add(
+      _purchasedAllowance('claude-extra-usage', remaining: claudeCredits),
+    );
   }
   final codexAllowances = <Map<String, dynamic>>[
     _planAllowance(
-      id: 'codex-weekly',
+      id: 'weekly-primary',
       label: 'Weekly plan',
       usedPercent: codexUsed,
       windowMinutes: 10080,
     ),
   ];
   if (codexCredits != null) {
-    codexAllowances.add(_purchasedAllowance(remaining: codexCredits));
+    codexAllowances.add(
+      _purchasedAllowance('codex-purchased-credits', remaining: codexCredits),
+    );
   }
 
   final claude = _asPlanConnection(
@@ -1956,12 +1971,13 @@ Map<String, dynamic> _planAllowance({
   };
 }
 
-Map<String, dynamic> _purchasedAllowance({
+Map<String, dynamic> _purchasedAllowance(
+  String id, {
   double? remaining,
   bool unlimited = false,
 }) {
   return {
-    'id': 'purchased-credits',
+    'id': id,
     'source': 'purchased',
     'label': 'Purchased credits',
     'usedPercent': null,

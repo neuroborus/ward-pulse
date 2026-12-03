@@ -3,13 +3,14 @@ use std::ffi::{c_char, CStr, CString};
 use std::fmt;
 use std::ptr;
 
+use ward_pulse_core::alerts::{apply_alert_settings_with_eligibility, ThresholdEligibility};
 use ward_pulse_core::model::{
-    connection, DashboardSnapshot, ProviderConnectionId, ProviderSnapshot,
+    connection, DashboardSnapshot, ProviderConnectionId, ProviderSnapshot, SourceOrigin,
 };
 use ward_pulse_core::time::DateTimeUtc;
 use ward_pulse_core::{
-    apply_alert_settings, build_dashboard_snapshot, exhausted_windows, plan_recoveries,
-    reconcile_plan_recoveries, AlertSettings, PendingRecovery, WindowKey,
+    build_dashboard_snapshot, exhausted_windows, plan_recoveries, reconcile_plan_recoveries,
+    AlertSettings, PendingRecovery, WindowKey,
 };
 use ward_pulse_providers::anthropic::{
     anthropic_provider_snapshot_from_report_json, claude_provider_snapshot_from_report_json,
@@ -280,7 +281,22 @@ fn apply_alert_settings_json(request_json: &str) -> Result<String, DashboardSnap
             .map_err(DashboardSnapshotJsonError::AlertSettings)?,
         None => AlertSettings::default(),
     };
-    let snapshot = apply_alert_settings(snapshot, &settings);
+    let snapshot = apply_alert_settings_with_eligibility(snapshot, &settings, |account| {
+        let capabilities = match account.source.origin() {
+            SourceOrigin::Connection(id) => connection_capabilities(id),
+            SourceOrigin::Mock => Some(mock_capabilities()),
+            SourceOrigin::Unresolved => return None,
+        };
+        Some(
+            capabilities.map_or_else(ThresholdEligibility::default, |capabilities| {
+                ThresholdEligibility {
+                    periods: capabilities.budget_periods,
+                    plan: capabilities.plan_allowance_ids,
+                    purchased: capabilities.purchased_allowance_ids,
+                }
+            }),
+        )
+    });
     serde_json::to_string(&snapshot).map_err(DashboardSnapshotJsonError::Serialize)
 }
 
@@ -1193,9 +1209,7 @@ mod tests {
             "connection": "anthropic.plan",
             "identity": "a".repeat(64),
         });
-        let mut snapshot: serde_json::Value =
-            serde_json::from_str(&snapshot_with_weekly_percent(100.0)).unwrap();
-        snapshot["accounts"][0]["connection"] = owner["connection"].clone();
+        let mut snapshot = bound_claude_snapshot(100.0);
         snapshot["accounts"][0]["historyOwner"] = owner.clone();
         let merged: serde_json::Value = serde_json::from_str(
             &merge_dashboard_snapshots_json(&serde_json::json!([snapshot]).to_string()).unwrap(),
@@ -1243,6 +1257,16 @@ mod tests {
 
     /// A one-account dashboard whose weekly window sits at `used_percent`.
     fn snapshot_with_weekly_percent(used_percent: f64) -> String {
+        claude_snapshot(used_percent, ["claude-weekly", "claude-session"]).to_string()
+    }
+
+    fn bound_claude_snapshot(used_percent: f64) -> serde_json::Value {
+        let mut snapshot = claude_snapshot(used_percent, ["claude-seven-day", "claude-five-hour"]);
+        snapshot["accounts"][0]["connection"] = serde_json::json!("anthropic.plan");
+        snapshot
+    }
+
+    fn claude_snapshot(used_percent: f64, [weekly, session]: [&str; 2]) -> serde_json::Value {
         let mut snapshot: serde_json::Value = serde_json::from_str(include_str!(
             "../../../fixtures/snapshots/dashboard_today.json"
         ))
@@ -1257,8 +1281,8 @@ mod tests {
             "credits": [],
             "allowances": [
                 {
-                    "id": "claude-weekly",
-                    "recoveryRequirements": {"allowanceIds":["claude-weekly","claude-session"],"complete":true},
+                    "id": weekly,
+                    "recoveryRequirements": {"allowanceIds":[weekly,session],"complete":true},
                     "source": "plan",
                     "label": "Weekly plan",
                     "usedPercent": used_percent,
@@ -1270,8 +1294,8 @@ mod tests {
                     "status": "ok"
                 },
                 {
-                    "id": "claude-session",
-                    "recoveryRequirements": {"allowanceIds":["claude-session","claude-weekly"],"complete":true},
+                    "id": session,
+                    "recoveryRequirements": {"allowanceIds":[session,weekly],"complete":true},
                     "source": "plan",
                     "label": "5-hour session",
                     "usedPercent": 100.0,
@@ -1288,7 +1312,7 @@ mod tests {
             "lastSuccessfulSyncAt": null,
             "lastError": null
         }]);
-        snapshot.to_string()
+        snapshot
     }
 
     #[test]
@@ -1490,8 +1514,16 @@ mod tests {
                 "{key}"
             );
         }
+        assert_eq!(
+            declarations["openai.plan"]["planAllowanceIds"],
+            json!([{"suffix": "-primary"}, {"suffix": "-secondary"}])
+        );
         let claude = &declarations["anthropic.plan"];
         assert_eq!(claude["supportsPlanAllowances"], true);
+        assert_eq!(
+            claude["purchasedAllowanceIds"],
+            json!([{"exact": "claude-extra-usage"}])
+        );
         assert_eq!(
             claude["purchasedAllowance"],
             json!({"kind": "monthlyUsage", "id": "claude-extra-usage", "label": "Extra usage"})
@@ -1701,64 +1733,87 @@ mod tests {
     }
 
     #[test]
-    fn result_api_applies_legacy_and_sparse_plan_window_settings() {
-        let mut snapshot: serde_json::Value =
-            serde_json::from_str(&snapshot_with_weekly_percent(80.0)).expect("parse snapshot");
+    fn unresolved_legacy_alerts_keep_their_historical_route_and_targets() {
+        let snapshot = claude_snapshot(80.0, ["claude-weekly", "claude-session"]);
+        let applied: serde_json::Value = serde_json::from_str(
+            &apply_alert_settings_json(
+                &serde_json::json!({
+                    "snapshot": snapshot,
+                    "settings": {"connections": {"anthropic.plan": {
+                        "planWindows": {"claude-weekly": {"at": 80}}
+                    }}}
+                })
+                .to_string(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(applied["accounts"][0]["connection"].is_null());
+        let conditions = applied["alertConditions"].as_array().unwrap();
+        assert_eq!(conditions.len(), 1);
+        assert_eq!(conditions[0]["state"], "crossed");
+        assert_eq!(conditions[0]["key"]["connection"], "anthropic.plan");
+        assert_eq!(conditions[0]["key"]["target"]["id"], "claude-weekly");
+    }
+
+    #[test]
+    fn result_api_applies_sparse_overrides_to_declared_plan_windows_only() {
+        let mut snapshot = bound_claude_snapshot(80.0);
         let account = &mut snapshot["accounts"][0];
-        account["connection"] = serde_json::json!("anthropic.plan");
         account["today"]["spent"] = serde_json::json!({"minorUnits": 50, "currency": "USD"});
+        let raw_today = account["today"].clone();
         account["allowances"][1]["status"] = serde_json::json!("ok");
         let mut extra = account["allowances"][0].clone();
+        extra["id"] = serde_json::json!("claude-extra-usage");
         extra["source"] = serde_json::json!("purchased");
         extra["label"] = serde_json::json!("Extra usage");
         let mut unknown = account["allowances"][0].clone();
-        unknown["id"] = serde_json::json!("dynamic-window/42");
+        unknown["id"] = serde_json::json!("claude-seven-day-opus");
         unknown["usedPercent"] = serde_json::Value::Null;
         unknown["status"] = serde_json::json!("unknown");
         let mut zero = unknown.clone();
-        zero["id"] = serde_json::json!("zero-window");
+        zero["id"] = serde_json::json!("claude-seven-day-sonnet");
         zero["usedPercent"] = serde_json::json!(0.0);
         zero["status"] = serde_json::json!("ok");
+        let mut undeclared = account["allowances"][0].clone();
+        undeclared["id"] = serde_json::json!("undeclared-window");
+        let mut wrong_kind = extra.clone();
+        wrong_kind["id"] = serde_json::json!("claude-seven-day");
         account["allowances"]
             .as_array_mut()
             .unwrap()
-            .extend([extra, unknown, zero]);
+            .extend([extra, unknown, zero, undeclared, wrong_kind]);
 
-        for (rules, alert_count, statuses, budget_status, condition_states) in [
+        for (rules, alert_count, statuses, condition_states) in [
             (
                 serde_json::json!({
                     "plan": {"warnAt": 80}, "purchased": {"at": 80},
                     "today": {"at": 50}, "budget": {"today": 100}
                 }),
-                4,
-                ["warning", "warning", "warning", "unknown", "ok"],
-                "warning",
-                vec![
-                    "crossed", "crossed", "crossed", "crossed", "unknown", "clear",
-                ],
-            ),
-            (
-                serde_json::json!({
-                    "plan": {"at": 80},
-                    "planWindows": {"claude-weekly": {}, "claude-session": {"at": 100}},
-                    "purchased": {"at": 80}, "today": {"at": 50}, "budget": {"today": 100}
-                }),
                 3,
-                ["ok", "warning", "warning", "unknown", "ok"],
-                "warning",
+                ["warning", "warning", "warning", "unknown", "ok", "ok", "ok"],
                 vec!["crossed", "crossed", "crossed", "unknown", "clear"],
             ),
             (
                 serde_json::json!({
+                    "plan": {"at": 80},
+                    "planWindows": {"claude-seven-day": {}, "claude-five-hour": {"at": 100}},
+                    "purchased": {"at": 80}, "today": {"at": 50}, "budget": {"today": 100}
+                }),
+                2,
+                ["ok", "warning", "warning", "unknown", "ok", "ok", "ok"],
+                vec!["crossed", "crossed", "unknown", "clear"],
+            ),
+            (
+                serde_json::json!({
                     "planWindows": {
-                        "claude-weekly": {"at": 80}, "claude-session": {},
-                        "dynamic-window/42": {"at": 0}
+                        "claude-seven-day": {"at": 80}, "claude-five-hour": {},
+                        "claude-seven-day-opus": {"at": 0}, "undeclared-window": {"at": 0}
                     },
                     "budget": {"today": 100}
                 }),
                 1,
-                ["warning", "ok", "ok", "unknown", "ok"],
-                "ok",
+                ["warning", "ok", "ok", "unknown", "ok", "ok", "ok"],
                 vec!["crossed", "unknown"],
             ),
         ] {
@@ -1806,8 +1861,7 @@ mod tests {
             assert_eq!(serde_json::to_value(decoded).unwrap(), applied);
             let account = &applied["accounts"][0];
             assert_eq!(account["status"], "warning");
-            assert_eq!(account["today"]["usedPercent"], 50.0);
-            assert_eq!(account["today"]["status"], budget_status);
+            assert_eq!(account["today"], raw_today);
             assert_eq!(
                 account["allowances"]
                     .as_array()

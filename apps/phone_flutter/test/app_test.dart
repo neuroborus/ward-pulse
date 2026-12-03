@@ -2949,7 +2949,8 @@ void main() {
               final rules = settings.forConnection(
                 ProviderConnections.codexPlan,
               );
-              final at = (rules.planWindows['window-a'] ?? rules.plan).at;
+              final at =
+                  (rules.planWindows['window-a-primary'] ?? rules.plan).at;
               if (windows.isNotEmpty && at != null && at <= 75) {
                 account['status'] = 'warning';
                 (windows.first as Map<String, dynamic>)['status'] = 'warning';
@@ -3000,16 +3001,16 @@ void main() {
       // Explicit Off suppresses the enabled fallback.
       ConnectionAlertThresholds(
         plan: AlertPercentThreshold(at: 70),
-        planWindows: {'window-a': AlertPercentThreshold()},
+        planWindows: {'window-a-primary': AlertPercentThreshold()},
       ),
       // Removing that entry resumes inheritance.
       ConnectionAlertThresholds(plan: AlertPercentThreshold(at: 70)),
       ConnectionAlertThresholds(plan: AlertPercentThreshold(at: 90)),
       ConnectionAlertThresholds(
-        planWindows: {'window-a': AlertPercentThreshold(at: 70)},
+        planWindows: {'window-a-primary': AlertPercentThreshold(at: 70)},
       ),
       ConnectionAlertThresholds(
-        planWindows: {'window-a': AlertPercentThreshold()},
+        planWindows: {'window-a-primary': AlertPercentThreshold()},
       ),
     ];
     for (var index = 0; index < edits.length; index++) {
@@ -3044,7 +3045,7 @@ void main() {
           (current) => current.withConnection(
             ProviderConnections.codexPlan,
             const ConnectionAlertThresholds(
-              planWindows: {'window-a': AlertPercentThreshold(at: 70)},
+              planWindows: {'window-a-primary': AlertPercentThreshold(at: 70)},
             ),
           ),
         );
@@ -3064,7 +3065,7 @@ void main() {
     expect(
       AlertThresholdPreferences.decode(store.value.encode())
           .forConnection(ProviderConnections.codexPlan)
-          .planWindows['window-a']!
+          .planWindows['window-a-primary']!
           .at,
       70,
     );
@@ -8158,9 +8159,10 @@ void main() {
               as Map<String, dynamic>;
       final account = (json['accounts'] as List).first as Map<String, dynamic>;
       account['provider'] = 'codex';
+      account['connection'] = 'openai.plan';
       account['allowances'] = [
         {
-          'id': 'plan',
+          'id': 'codex-secondary',
           'source': 'plan',
           'label': 'Weekly plan',
           'usedPercent': 84.0,
@@ -8172,7 +8174,7 @@ void main() {
           'status': 'warning',
         },
         {
-          'id': 'purchased',
+          'id': 'codex-purchased-credits',
           'source': 'purchased',
           'label': 'Purchased credits',
           'usedPercent': null,
@@ -8194,8 +8196,8 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Codex · Weekly plan'), findsOneWidget);
-      expect(find.text('Codex · Purchased credits'), findsOneWidget);
+      expect(find.text('Codex plan · Weekly plan'), findsOneWidget);
+      expect(find.text('Codex plan · Purchased credits'), findsOneWidget);
 
       await tester.tap(find.text('Settings'));
       await tester.pumpAndSettle();
@@ -13253,17 +13255,7 @@ DashboardSnapshot _surfaceSelectionSnapshot({
         if (connection != null) 'connection': connection,
         'status': 'ok',
         'credits': <Object>[],
-        'allowances': [
-          if (purchased)
-            {
-              'id': 'purchased',
-              'source': 'purchased',
-              'label': 'Purchased',
-              'usedPercent': 40.0,
-              'remaining': {'value': '60', 'unit': 'credits'},
-              'status': 'ok',
-            },
-        ],
+        'allowances': <Object>[],
         'buckets': <Object>[],
         'modelBreakdown': <Object>[],
         for (final period in ['today', 'week', 'month'])
@@ -13276,6 +13268,28 @@ DashboardSnapshot _surfaceSelectionSnapshot({
             'status': 'ok',
           },
       },
+      if (purchased)
+        {
+          'accountId': 'codex-plan',
+          'provider': 'codex',
+          'connection': 'openai.plan',
+          'status': 'ok',
+          'credits': <Object>[],
+          'buckets': <Object>[],
+          'modelBreakdown': <Object>[],
+          for (final period in ['today', 'week', 'month'])
+            period: BudgetState.unknownPeriod(period).toJson(),
+          'allowances': [
+            {
+              'id': 'codex-purchased-credits',
+              'source': 'purchased',
+              'label': 'Purchased',
+              'usedPercent': 40.0,
+              'remaining': {'value': '60', 'unit': 'credits'},
+              'status': 'ok',
+            },
+          ],
+        },
     ],
   });
 }
@@ -13308,7 +13322,7 @@ DashboardSnapshot _alertTestSnapshot({
     'allowances': [
       if (includeWindow)
         {
-          'id': 'window-a',
+          'id': 'window-a-primary',
           'source': 'plan',
           'label': windowLabel,
           'usedPercent': usedPercent,
@@ -13881,7 +13895,7 @@ final class _CountingDashboardRepository extends DashboardRepository {
 }
 
 /// The `_alertTestSnapshot` plan window, and a saved slot no source reports.
-const _sampleWindowSlot = 'allowance.codex.window-a';
+const _sampleWindowSlot = 'allowance.codex.window-a-primary';
 const _savedPlatformSlot = 'budget.anthropic.platform.week';
 const _savedSampleSlots = PhoneWidgetPreferences(
   selectedIds: [_sampleWindowSlot, _savedPlatformSlot],

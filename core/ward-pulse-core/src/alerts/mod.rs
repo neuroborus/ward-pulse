@@ -104,6 +104,51 @@ pub struct AlertSettings {
     pub connections: HashMap<String, ConnectionAlertThresholds>,
 }
 
+/// A normalized allowance ID or the suffix of a report-defined window ID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AllowanceId {
+    Exact(&'static str),
+    Suffix(&'static str),
+}
+
+impl AllowanceId {
+    fn matches(self, id: &str) -> bool {
+        match self {
+            Self::Exact(exact) => id == exact,
+            Self::Suffix(suffix) => id.ends_with(suffix),
+        }
+    }
+}
+
+/// Targets eligible for local rules, independent of their latest readings.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ThresholdEligibility {
+    pub periods: &'static [BudgetPeriod],
+    pub plan: &'static [AllowanceId],
+    pub purchased: &'static [AllowanceId],
+}
+
+impl ThresholdEligibility {
+    fn allows_budget(eligibility: Option<Self>, period: BudgetPeriod) -> bool {
+        match eligibility {
+            None => true,
+            Some(declaration) => declaration.periods.contains(&period),
+        }
+    }
+
+    fn allows_allowance(eligibility: Option<Self>, allowance: &AllowanceState) -> bool {
+        let Some(declaration) = eligibility else {
+            return true;
+        };
+        let ids = match allowance.source {
+            AllowanceSource::Plan => declaration.plan,
+            AllowanceSource::Purchased => declaration.purchased,
+        };
+        ids.iter().any(|id| id.matches(&allowance.id))
+    }
+}
+
 /// Evaluates dashboard alerts from user rules only — never from status chrome alone.
 pub fn calculate_alerts(snapshot: &DashboardSnapshot, settings: &AlertSettings) -> Vec<Alert> {
     crossed_alerts(&calculate_alert_conditions(snapshot, settings))
@@ -117,7 +162,7 @@ pub fn calculate_alert_conditions(
     snapshot
         .accounts
         .iter()
-        .flat_map(|account| conditions_for_account(account, settings))
+        .flat_map(|account| conditions_for_account(account, settings, None))
         .collect()
 }
 
@@ -140,8 +185,18 @@ fn crossed_alerts(conditions: &[AlertCondition]) -> Vec<Alert> {
 /// With no accounts to evaluate, only alerts and observations are cleared;
 /// the supplied status and reporting data are retained.
 pub fn apply_alert_settings(
+    snapshot: DashboardSnapshot,
+    settings: &AlertSettings,
+) -> DashboardSnapshot {
+    apply_alert_settings_with_eligibility(snapshot, settings, |_| None)
+}
+
+/// Applies rules only to declared targets. Returning `None` preserves historical
+/// target eligibility, subject to the account's existing alert route.
+pub fn apply_alert_settings_with_eligibility(
     mut snapshot: DashboardSnapshot,
     settings: &AlertSettings,
+    eligibility_of: impl Fn(&ProviderSnapshot) -> Option<ThresholdEligibility>,
 ) -> DashboardSnapshot {
     if snapshot.accounts.is_empty() {
         snapshot.alerts.clear();
@@ -152,11 +207,18 @@ pub fn apply_alert_settings(
     let accounts = snapshot
         .accounts
         .into_iter()
-        .map(|account| apply_local_budget(account, settings))
-        .map(|account| raise_crossed_thresholds(account, settings))
+        .map(|account| {
+            let eligibility = eligibility_of(&account);
+            let account = apply_local_budget(account, settings, eligibility);
+            raise_crossed_thresholds(account, settings, eligibility)
+        })
         .collect();
     let rebuilt = build_dashboard_snapshot(snapshot.generated_at, accounts);
-    let alert_conditions = calculate_alert_conditions(&rebuilt, settings);
+    let alert_conditions = rebuilt
+        .accounts
+        .iter()
+        .flat_map(|account| conditions_for_account(account, settings, eligibility_of(account)))
+        .collect::<Vec<_>>();
     let alerts = crossed_alerts(&alert_conditions);
     DashboardSnapshot {
         alerts,
@@ -166,7 +228,11 @@ pub fn apply_alert_settings(
 }
 
 /// Recomputes the account's budget states against the user's local limits.
-fn apply_local_budget(mut account: ProviderSnapshot, settings: &AlertSettings) -> ProviderSnapshot {
+fn apply_local_budget(
+    mut account: ProviderSnapshot,
+    settings: &AlertSettings,
+    eligibility: Option<ThresholdEligibility>,
+) -> ProviderSnapshot {
     let Some(rules) = account
         .source
         .alert_connection()
@@ -179,6 +245,9 @@ fn apply_local_budget(mut account: ProviderSnapshot, settings: &AlertSettings) -
         (BudgetPeriod::Week, &mut account.week),
         (BudgetPeriod::Month, &mut account.month),
     ] {
+        if !ThresholdEligibility::allows_budget(eligibility, period) {
+            continue;
+        }
         let (Some(limit), Some(spent)) = (rules.budget.for_period(period), state.spent.as_ref())
         else {
             continue;
@@ -206,6 +275,7 @@ fn apply_local_budget(mut account: ProviderSnapshot, settings: &AlertSettings) -
 fn raise_crossed_thresholds(
     mut account: ProviderSnapshot,
     settings: &AlertSettings,
+    eligibility: Option<ThresholdEligibility>,
 ) -> ProviderSnapshot {
     let Some(connection) = account
         .source
@@ -239,7 +309,9 @@ fn raise_crossed_thresholds(
             }
         }
         let threshold = connection.for_allowance(allowance);
-        if crossed(allowance.used_percent, threshold.at) {
+        if ThresholdEligibility::allows_allowance(eligibility, allowance)
+            && crossed(allowance.used_percent, threshold.at)
+        {
             allowance.status = ProviderStatus::worst([allowance.status, ProviderStatus::Warning]);
             window_crossed = true;
         }
@@ -251,12 +323,14 @@ fn raise_crossed_thresholds(
         account.status = ProviderStatus::worst([account.status, ProviderStatus::Warning]);
     }
 
-    for (state, threshold) in [
-        (&mut account.today, &connection.today),
-        (&mut account.week, &connection.week),
-        (&mut account.month, &connection.month),
+    for (period, state, threshold) in [
+        (BudgetPeriod::Today, &mut account.today, &connection.today),
+        (BudgetPeriod::Week, &mut account.week, &connection.week),
+        (BudgetPeriod::Month, &mut account.month, &connection.month),
     ] {
-        if crossed(state.used_percent, threshold.at) {
+        if ThresholdEligibility::allows_budget(eligibility, period)
+            && crossed(state.used_percent, threshold.at)
+        {
             state.status = ProviderStatus::worst([state.status, ProviderStatus::Warning]);
         }
     }
@@ -266,6 +340,7 @@ fn raise_crossed_thresholds(
 fn conditions_for_account(
     account: &ProviderSnapshot,
     settings: &AlertSettings,
+    eligibility: Option<ThresholdEligibility>,
 ) -> Vec<AlertCondition> {
     let Some((key, connection)) = account
         .source
@@ -310,6 +385,9 @@ fn conditions_for_account(
             &connection.month,
         ),
     ] {
+        if !ThresholdEligibility::allows_budget(eligibility, period) {
+            continue;
+        }
         conditions.extend(condition_for_target(
             account,
             key,
@@ -323,6 +401,9 @@ fn conditions_for_account(
         ));
     }
     for allowance in &account.allowances {
+        if !ThresholdEligibility::allows_allowance(eligibility, allowance) {
+            continue;
+        }
         let threshold = connection.for_allowance(allowance);
         conditions.extend(condition_for_target(
             account,
@@ -593,9 +674,9 @@ mod tests {
                 },
             )]),
         };
-        let first = conditions_for_account(&account, &settings).remove(0);
+        let first = conditions_for_account(&account, &settings, None).remove(0);
         assert_eq!(first.key.history_owner, Some(owner.clone()));
-        assert_eq!(conditions_for_account(&account, &settings)[0], first);
+        assert_eq!(conditions_for_account(&account, &settings, None)[0], first);
 
         for other in [
             None,
@@ -609,7 +690,7 @@ mod tests {
             }),
         ] {
             account.history_owner = other;
-            let condition = conditions_for_account(&account, &settings).remove(0);
+            let condition = conditions_for_account(&account, &settings, None).remove(0);
             assert_eq!(condition.key.account_id, first.key.account_id);
             assert_ne!(condition.key, first.key);
             assert_eq!(condition.state, first.state);

@@ -16,6 +16,7 @@ pub use anthropic as claude;
 pub use openai::plan as codex;
 
 use serde::Serialize;
+use ward_pulse_core::alerts::AllowanceId;
 use ward_pulse_core::model::{BudgetPeriod, ProviderConnectionId};
 
 pub use mock::{
@@ -79,6 +80,8 @@ pub struct ProviderCapabilities {
     pub supports_prepaid_wallet: bool,
     /// The adapter can declare account-scoped Plan windows as allowance rows.
     pub supports_plan_allowances: bool,
+    pub plan_allowance_ids: &'static [AllowanceId],
+    pub purchased_allowance_ids: &'static [AllowanceId],
     pub purchased_allowance: PurchasedAllowance,
     pub usage_buckets: BucketCapabilities,
     pub cost_buckets: BucketCapabilities,

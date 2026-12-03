@@ -175,19 +175,19 @@ unit there.
 
 ## Capability-adaptive presentation
 
-- The phone uses the registered source declaration for history charts, model panels, purchased
-  balances, budgets and Plan and Purchased alert editors. Supported sections stay visible
-  while readings are unavailable. Unsupported metrics have no editor or active slot.
-  Saved unsupported widget choices remain removable. The `?` affordance opens Providers.
-- Plan reports establish which windows or pools are present. A missing percentage stays
-  unknown. When Cursor reports an enabled included Plan, a reported percentage for either
-  pool establishes both split IDs. If neither pool has a reported percentage, the combined
-  `cursor-plan` meter shows a coherent aggregate when available and stays unknown otherwise.
-  Aggregate usage belongs to the combined meter. Saved selections resume under the same IDs
-  when readings return.
-  Claude scoped windows and Codex additional limits require their own report evidence.
-  Legacy unresolved accounts retain their reported details without obtaining declarations
-  from a sibling.
+- For a bound source, the registered adapter declaration establishes eligibility. It identifies supported history,
+  models, budget periods and allowance kinds and IDs for presentation, selection and local thresholds. A recognized
+  source with no adapter has no eligible metrics or thresholds. Reports supply current readings and establish observed
+  windows. Supported sections and editors stay visible when readings are unavailable. Unsupported metrics have no
+  active editor or slot. Saved rules and choices retain their values while inactive, and saved inactive choices remain
+  removable in Widget and Watchface. Unresolved legacy records keep their historical display fallback and applicable
+  legacy alert routing. The `?` affordance opens Providers.
+- Plan reports establish which windows or pools are present. A missing percentage stays unknown.
+  When Cursor reports an enabled included Plan, a reported percentage for either pool establishes both split IDs.
+  If neither pool has a reported percentage, the combined `cursor-plan` meter shows a coherent aggregate when available
+  and stays unknown otherwise. Aggregate usage belongs to the combined meter. Saved selections resume under the same IDs
+  when readings return. Claude scoped windows and Codex additional limits require their own report evidence.
+  Legacy unresolved accounts retain their reported details without obtaining declarations from a sibling.
 - With no connections configured, the dashboard shows a single "Connect a provider" call to action.
   Saved alert rules or local limits leave this deliberately idle dashboard and its watch summary
   healthy. They supply neither reporting data nor evidence of successful sync; genuinely Unknown,

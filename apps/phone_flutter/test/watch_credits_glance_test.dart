@@ -48,7 +48,7 @@ DashboardSnapshot _snapshotWithPurchased({
         'credits': <Object>[],
         'allowances': [
           {
-            'id': 'purchased',
+            'id': 'codex-purchased-credits',
             'source': 'purchased',
             'label': 'Purchased credits',
             'usedPercent': null,

@@ -162,9 +162,9 @@ and stored account/connection identities do not change.
 The shared family header does not combine sources. Each account keeps its own
 allowance cards, history buckets and model detail, including accounts with the
 same provider kind. Periods, units and unknown values remain source-owned.
-Nonempty requests-only histories render; empty histories do not. A source without
-allowance or activity detail remains represented, including its unhealthy state
-when applicable.
+Nonempty requests-only histories render. The history availability clarification below
+governs empty histories. A source without allowance or activity detail remains represented,
+including its unhealthy state when applicable.
 
 **History completeness clarification 2026-11-16.** Prefer complete comparable cost,
 then complete tokens, then complete requests. Without a complete alternative, retain
@@ -172,6 +172,13 @@ known token bars before request bars and show `No totals`. Every reported interv
 keeps its position; an unknown count remains distinct from measured zero and supplies
 neither a bar nor a complete range total. Token counts retain reported-total authority
 and the existing component/cached-token conventions. Native acceptance remains pending.
+
+**History availability clarification 2026-12-03.** Keep Usage history visible for an
+account whose source declares history. With an empty bucket list, show `No usage history`
+when coverage is absent and `No reported activity` when coverage is present. With a
+nonempty bucket list, render the chart. Missing readings and totals stay unknown.
+Reported zero stays zero. Native verification of these states on
+`wardpulse_phone_play_api36` is pending.
 
 **Local-source heading revision 2026-11-05.** Source captions and independently readable
 history, Model usage and allowance headings use existing provider or connection catalog

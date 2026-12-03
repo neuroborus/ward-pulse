@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ward_pulse_phone/dashboard/dashboard_models.dart';
 import 'package:ward_pulse_phone/dashboard/provider_status_color.dart';
+import 'package:ward_pulse_phone/providers/budget_declarations.dart';
 import 'package:ward_pulse_phone/providers/provider_connection.dart';
 import 'package:ward_pulse_phone/widget/phone_widget_payload.dart';
 import 'package:ward_pulse_phone/widget/phone_widget_preferences.dart';
@@ -210,7 +211,11 @@ void main() {
       'anthropic.plan',
       allowances: [
         freshnessAllowance('claude-five-hour'),
-        freshnessAllowance('credits', purchased: true, remaining: '5'),
+        freshnessAllowance(
+          'claude-extra-usage',
+          purchased: true,
+          remaining: '5',
+        ),
       ],
     );
     const choice = PhoneWidgetPreferences(
@@ -556,39 +561,64 @@ void main() {
   );
 
   test(
-    'Extra usage preserves independent used and cap quantities in reported units',
+    'Extra usage uses declaration metadata for bound and unresolved accounts',
     () {
-      final account =
-          _asConnection(snapshot).primaryAccount!.toJson()
-            ..['allowances'] = [
-              {
-                ..._allowance('claude-extra-usage', 'Extra usage', 20),
-                'source': 'purchased',
-                'used':
-                    const Quantity(
-                      value: '12.500000',
-                      unit: 'Credits',
-                    ).toJson(),
-                'limit': null,
-              },
-            ];
-      final source = DashboardSnapshot.fromJson({
-        ...snapshot.toJson(),
-        'accounts': [account],
+      const meter = 'monthly-meter';
+      final declarations = budgetDeclarationsWith({
+        'anthropic.plan': BudgetDeclaration(
+          periods: const [],
+          spendCoverage: BudgetSpendCoverage.currentDay,
+          purchasedAllowanceIds: const [AllowanceId.exact(meter)],
+          monthlyPurchasedAllowance: (id: meter, label: 'Extra usage'),
+        ),
       });
-      final row =
-          buildPhoneWidgetPayload(
-            source,
-            const PhoneWidgetPreferences(
-              selectedIds: ['allowance.claude.claude-extra-usage'],
-            ),
-          ).rows.single;
-      expect(row.remainingPercent, 80);
-      expect(row.extraUsed!.value, '12.500000');
-      expect(row.extraUsed!.unit, 'Credits');
-      expect(row.extraCap, isNull);
-      expect(row.creditsSuffix, isNull);
-      expect(row.resetsAt, isNull);
+      for (final key in ['anthropic.plan', 'historical.claude']) {
+        final account =
+            _asConnection(snapshot).primaryAccount!.toJson()
+              ..['connection'] = key
+              ..['allowances'] = [
+                {
+                  ..._allowance(meter, 'Extra usage', 20),
+                  'source': 'purchased',
+                  'used':
+                      const Quantity(
+                        value: '12.500000',
+                        unit: 'Credits',
+                      ).toJson(),
+                  'limit': null,
+                },
+              ];
+        final source = DashboardSnapshot.fromJson({
+          ...snapshot.toJson(),
+          'accounts': [account],
+        });
+        const preferences = PhoneWidgetPreferences(
+          selectedIds: ['allowance.claude.$meter'],
+        );
+        final selected =
+            resolvePhoneWidgetMetrics(
+              source,
+              preferences,
+              budgetDeclarations: declarations,
+            ).single;
+        expect(selected.account!.connection, key);
+        expect(
+          selected.account!.source,
+          ProviderConnectionId.fromStorageKey(key),
+        );
+        final row =
+            buildPhoneWidgetPayload(
+              source,
+              preferences,
+              budgetDeclarations: declarations,
+            ).rows.single;
+        expect(row.remainingPercent, 80);
+        expect(row.extraUsed!.value, '12.500000');
+        expect(row.extraUsed!.unit, 'Credits');
+        expect(row.extraCap, isNull);
+        expect(row.creditsSuffix, isNull);
+        expect(row.resetsAt, isNull);
+      }
     },
   );
 
@@ -901,7 +931,17 @@ void main() {
           'anthropic.plan',
           allowances: [
             freshnessAllowance('claude-five-hour'),
-            freshnessAllowance('credits', purchased: true, remaining: '1e308'),
+            freshnessAllowance(
+              'claude-extra-usage',
+              purchased: true,
+              remaining: '1e308',
+            ),
+          ],
+        ),
+        freshnessAccount(
+          'claude',
+          'historical.claude',
+          allowances: [
             freshnessAllowance(
               'other',
               purchased: true,

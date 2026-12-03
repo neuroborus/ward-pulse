@@ -1231,9 +1231,10 @@ class _ProviderDashboardSourceView extends StatelessWidget {
         AllowanceSummaryCard(
           allowance: allowance,
           title: '$sourceTitle · ${allowance.label}',
-          monthlyExtraUsage:
-              allowance.source == AllowanceSource.purchased &&
-              allowance.id == monthlyUsage?.id,
+          monthlyExtraUsage: declarations.isMonthlyPurchasedAllowance(
+            account,
+            allowance,
+          ),
           accent: switch ((account.provider, allowance.source, allowance.id)) {
             ('claude', AllowanceSource.plan, 'claude-seven-day-fable') =>
               familyClaudeFableColor,

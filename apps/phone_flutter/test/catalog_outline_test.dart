@@ -83,7 +83,7 @@ void main() {
       'anthropic.platform': BudgetDeclaration(
         periods: const [],
         spendCoverage: BudgetSpendCoverage.currentDay,
-        supportsPlanAllowances: true,
+        planAllowanceIds: const [AllowanceId.exact(window)],
       ),
     });
     const watch = WatchRingPreferences(selectedIds: [claudePlanRingId]);
@@ -172,7 +172,7 @@ void main() {
         ),
       );
       expect(find.textContaining('2 of 3 slots used'), findsOneWidget);
-      expect(find.textContaining(cursorOtherPoolId), findsNothing);
+      expect(find.text('Saved metric: $cursorOtherPoolId'), findsOneWidget);
       final codex = find.widgetWithText(CheckboxListTile, 'Codex plan');
       expect(tester.widget<CheckboxListTile>(codex).onChanged, isNotNull);
       await tester.ensureVisible(codex);
@@ -191,6 +191,163 @@ void main() {
       expect(watchRingSelectionIds(snapshot, updated), updated.selectedIds);
     },
   );
+
+  test(
+    'legacy-format Plan slots return with their original ID on both surfaces',
+    () {
+      const window = 'reported-primary';
+      const id = 'allowance.codex.$window';
+      const watch = WatchRingPreferences(selectedIds: [id]);
+      const widget = PhoneWidgetPreferences(selectedIds: [id]);
+      final snapshot = freshnessSnapshot([
+        freshnessAccount(
+          'codex',
+          'openai.plan',
+          allowances: [freshnessAllowance(window)],
+        ),
+      ]);
+      final withoutReading = freshnessSnapshot([
+        freshnessAccount(
+          'codex',
+          'openai.plan',
+          allowances: [freshnessAllowance('codex-primary')],
+        ),
+      ]);
+      final restricted = budgetDeclarationsWith({
+        'openai.plan': BudgetDeclaration(
+          periods: const [],
+          spendCoverage: BudgetSpendCoverage.currentDay,
+          planAllowanceIds: const [AllowanceId.exact('codex-primary')],
+        ),
+      });
+      for (final report in [snapshot, withoutReading]) {
+        expect(
+          watchRingSelectionIds(report, watch, budgetDeclarations: restricted),
+          isEmpty,
+        );
+        expect(
+          watchRingSlotCost(
+            [id],
+            snapshot: report,
+            budgetDeclarations: restricted,
+          ),
+          0,
+        );
+        expect(
+          widget.slotIds(snapshot: report, budgetDeclarations: restricted),
+          isEmpty,
+        );
+      }
+      expect(watch.migratedIds, [id]);
+      expect(widget.storedIds, [id]);
+
+      final legacyReading = freshnessSnapshot([
+        ...withoutReading.accounts,
+        freshnessAccount(
+          'codex',
+          'historical.codex',
+          allowances: [freshnessAllowance(window)],
+        ),
+      ]);
+      expect(
+        watchRingSelectionIds(
+          legacyReading,
+          watch,
+          budgetDeclarations: restricted,
+        ),
+        [id],
+      );
+      expect(
+        widget.slotIds(snapshot: legacyReading, budgetDeclarations: restricted),
+        [id],
+      );
+
+      for (final report in [withoutReading, snapshot]) {
+        expect(watchRingSelectionIds(report, watch), [id]);
+        expect(widget.slotIds(snapshot: report), [id]);
+      }
+      expect(watchRingSlotCost([id], snapshot: snapshot), 1);
+      expect(resolveWatchRings(snapshot, watch).single.id, id);
+      expect(resolvePhoneWidgetMetrics(snapshot, widget).single.id, id);
+    },
+  );
+
+  test(
+    'a collapsed choice can use any declared constituent without a report',
+    () {
+      final restricted = budgetDeclarationsWith({
+        'openai.plan': BudgetDeclaration(
+          periods: const [],
+          spendCoverage: BudgetSpendCoverage.currentDay,
+          planAllowanceIds: const [AllowanceId.exact('codex-secondary')],
+        ),
+      });
+      const ids = [codexPlanRingId, codexSparkRingId];
+      expect(
+        watchRingSelectionIds(
+          null,
+          const WatchRingPreferences(selectedIds: ids),
+          budgetDeclarations: restricted,
+        ),
+        [codexPlanRingId],
+      );
+    },
+  );
+
+  testWidgets('an inactive legacy-format Watchface choice can be removed', (
+    tester,
+  ) async {
+    const id = cursorOtherPoolId;
+    var preferences = const WatchRingPreferences(selectedIds: [id]);
+    final restricted = budgetDeclarationsWith({
+      'cursor.plan': BudgetDeclaration(
+        periods: const [],
+        spendCoverage: BudgetSpendCoverage.currentDay,
+        planAllowanceIds: const [AllowanceId.exact('cursor-plan-models')],
+      ),
+    });
+    final snapshot = freshnessSnapshot([
+      freshnessAccount(
+        'cursor',
+        'cursor.plan',
+        allowances: [freshnessAllowance('cursor-plan-other')],
+      ),
+    ]);
+    Future<void> show(BudgetDeclarations declarations) => tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: WatchfaceScreen(
+            snapshot: snapshot,
+            ringPreferences: preferences,
+            budgetDeclarations: declarations,
+            onRefresh: () async {},
+            onRingPreferencesChanged: (
+              update, {
+              required ringId,
+              required selected,
+            }) async {
+              expect((ringId, selected), (id, false));
+              preferences = update(preferences);
+            },
+          ),
+        ),
+      ),
+    );
+    await show(restricted);
+    final remove = find.descendant(
+      of: find.widgetWithText(ListTile, 'Saved metric: $id'),
+      matching: find.widgetWithText(TextButton, 'Remove'),
+    );
+    await tester.ensureVisible(remove);
+    await tester.tap(remove);
+    await tester.pumpAndSettle();
+    expect(preferences.selectedIds, isEmpty);
+
+    await show(shippedBudgetDeclarations);
+    final choice = find.widgetWithText(CheckboxListTile, 'cursor-plan-other');
+    expect(tester.widget<CheckboxListTile>(choice).value, isFalse);
+    expect(resolveWatchRings(snapshot, preferences), isEmpty);
+  });
 
   testWidgets('a saved Watchface window can be removed while ineligible', (
     tester,
@@ -274,7 +431,7 @@ void main() {
         'openai.plan': BudgetDeclaration(
           periods: const [],
           spendCoverage: BudgetSpendCoverage.currentDay,
-          supportsPlanAllowances: true,
+          planAllowanceIds: codexPlanIds,
         ),
       });
       final snapshot = freshnessSnapshot([

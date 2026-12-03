@@ -946,15 +946,17 @@ void main() {
           '../../fixtures/snapshots/dashboard_today.json',
         ).readAsStringSync(),
       );
-      for (final (used, cap, percent) in <(String?, String?, double?)>[
-        ('1250.25', '5000', 25),
-        ('0', '5000', 0),
-        ('1250.25', null, 25),
-        ('1250.25', '0', null),
-        (null, '5000', 25),
-        ('1250.25', '5000', null),
-        (null, null, null),
-      ]) {
+      for (final (used, cap, percent, legacy)
+          in <(String?, String?, double?, bool)>[
+            ('1250.25', '5000', 25, false),
+            ('0', '5000', 0, false),
+            ('1250.25', null, 25, false),
+            ('1250.25', '0', null, false),
+            (null, '5000', 25, false),
+            ('1250.25', '5000', null, false),
+            (null, null, null, false),
+            ('1250.25', '5000', 25, true),
+          ]) {
         await tester.pumpWidget(
           MaterialApp(
             home: Scaffold(
@@ -966,7 +968,8 @@ void main() {
                     {
                       ...base.primaryAccount!.toJson(),
                       'provider': 'claude',
-                      'connection': 'anthropic.plan',
+                      'connection':
+                          legacy ? 'historical.claude' : 'anthropic.plan',
                       'allowances': [
                         {
                           'id': 'claude-extra-usage',
@@ -985,7 +988,14 @@ void main() {
                           'status': percent == null ? 'unknown' : 'ok',
                         },
                       ],
-                      'buckets': <Object>[],
+                      'buckets': [
+                        if (legacy)
+                          {
+                            'startAt': '2026-10-12T00:00:00Z',
+                            'endAt': '2026-10-13T00:00:00Z',
+                            'requests': 7,
+                          },
+                      ],
                       'modelBreakdown': <Object>[],
                     },
                   ],
@@ -996,7 +1006,7 @@ void main() {
         );
         final card = find.widgetWithText(
           AllowanceSummaryCard,
-          'Claude plan · Extra usage',
+          legacy ? 'Claude · Extra usage' : 'Claude plan · Extra usage',
         );
         Finder text(String value) =>
             find.descendant(of: card, matching: find.text(value));
@@ -1030,6 +1040,14 @@ void main() {
             tester.widget<LinearProgressIndicator>(bar).value,
             percent / 100,
           );
+        }
+        if (legacy) {
+          expect(find.text('Claude plan · Extra usage'), findsNothing);
+          expect(find.text('historical.claude'), findsNothing);
+          final chart = tester.widget<UsageHistoryChart>(
+            find.byType(UsageHistoryChart),
+          );
+          expect(chart.buckets.single.requests, 7);
         }
         expect(text('Available balance'), findsNothing);
         expect(text('9,999 credits'), findsNothing);
@@ -1072,7 +1090,10 @@ void main() {
                         'connection': 'openai.plan',
                         'allowances': [
                           {
-                            'id': 'claude-extra-usage',
+                            'id':
+                                siblingSource == 'purchased'
+                                    ? 'codex-purchased-credits'
+                                    : 'codex-primary',
                             'label': 'Sibling balance',
                             'source': siblingSource,
                             'usedPercent': 20,
@@ -1525,7 +1546,11 @@ void main() {
         ..['status'] = status
         ..['allowances'] = [
           {
-            'id': '$provider-plan',
+            'id': switch (provider) {
+              'codex' => 'codex-primary',
+              'claude' => 'claude-seven-day',
+              _ => '$provider-plan',
+            },
             'source': 'plan',
             'label': '$provider plan',
             'usedPercent': 50.0,
@@ -1859,20 +1884,28 @@ void main() {
                 ..['connection'] = planConnection.storageKey
                 ..['allowances'] = [
                   {
-                    'id': 'included',
+                    'id': switch (planProvider) {
+                      'codex' => 'codex-primary',
+                      'claude' => 'claude-seven-day',
+                      _ => 'cursor-plan',
+                    },
                     'source': 'plan',
                     'label': 'Included window',
                     'usedPercent': 40.0,
                     'resetsAt': '2026-10-14T00:00:00Z',
                     'status': 'ok',
                   },
-                  {
-                    'id': 'prepaid',
-                    'source': 'purchased',
-                    'label': 'Prepaid balance',
-                    'remaining': {'value': '320', 'unit': 'credits'},
-                    'status': 'ok',
-                  },
+                  if (planProvider != 'claude')
+                    {
+                      'id':
+                          planProvider == 'codex'
+                              ? 'codex-purchased-credits'
+                              : 'cursor-on-demand',
+                      'source': 'purchased',
+                      'label': 'Prepaid balance',
+                      'remaining': {'value': '320', 'unit': 'credits'},
+                      'status': 'ok',
+                    },
                   if (planProvider == 'claude')
                     {
                       'id': 'claude-extra-usage',
@@ -1976,11 +2009,12 @@ void main() {
               ),
               todayDeclared ? findsNothing : findsOneWidget,
             );
-            expect(find.text('320 credits'), findsOneWidget);
             expect(find.text('60% left'), findsOneWidget);
             if (planProvider == 'claude') {
               expect(find.text('12.5 credits used this month'), findsOneWidget);
               expect(find.text('Monthly cap: 50 credits'), findsOneWidget);
+            } else {
+              expect(find.text('320 credits'), findsOneWidget);
             }
             final rows = [
               for (final name in declared) tester.getRect(period(name)),
@@ -2128,8 +2162,8 @@ void main() {
         ProviderConnections.claudePlan.storageKey: BudgetDeclaration(
           periods: const [],
           spendCoverage: BudgetSpendCoverage.currentDay,
-          supportsPlanAllowances: true,
-          supportsPurchasedAllowances: true,
+          planAllowanceIds: claudePlanIds,
+          purchasedAllowanceIds: claudePurchasedIds,
           supportsUsageBuckets: true,
           supportsRequests: true,
           supportsUsageModelBreakdown: true,
@@ -2141,6 +2175,7 @@ void main() {
         data['connection'] = ProviderConnections.claudePlan.storageKey;
         final meter =
             (data['allowances'] as List).single as Map<String, dynamic>;
+        meter['id'] = 'claude-extra-usage';
         meter['source'] = 'purchased';
         meter['usedPercent'] = null;
         meter['remaining'] = {
@@ -2302,7 +2337,7 @@ void main() {
         final cards = plan['allowances'] as List;
         cards.add({
           ...cards.single as Map<String, dynamic>,
-          'id': 'second-card',
+          'id': 'codex-secondary',
         });
         final failed =
             account('openai', status: 'error')
@@ -2384,7 +2419,7 @@ void main() {
             final cards = plan['allowances'] as List;
             cards.add({
               ...cards.single as Map<String, dynamic>,
-              'id': 'codex-weekly',
+              'id': 'weekly-primary',
               'label': 'Weekly plan',
             });
             final platform =

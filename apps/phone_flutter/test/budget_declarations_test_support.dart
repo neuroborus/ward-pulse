@@ -3,6 +3,26 @@ import 'package:ward_pulse_phone/providers/budget_declarations.dart';
 
 const _allPeriods = ['today', 'week', 'month'];
 
+const codexPlanIds = [
+  AllowanceId.suffix('-primary'),
+  AllowanceId.suffix('-secondary'),
+];
+const codexPurchasedIds = [AllowanceId.exact('codex-purchased-credits')];
+const claudePlanIds = [
+  AllowanceId.exact('claude-five-hour'),
+  AllowanceId.exact('claude-seven-day'),
+  AllowanceId.exact('claude-seven-day-opus'),
+  AllowanceId.exact('claude-seven-day-sonnet'),
+  AllowanceId.exact('claude-seven-day-fable'),
+];
+const claudePurchasedIds = [AllowanceId.exact('claude-extra-usage')];
+const cursorPlanIds = [
+  AllowanceId.exact('cursor-plan'),
+  AllowanceId.exact('cursor-plan-models'),
+  AllowanceId.exact('cursor-plan-other'),
+];
+const cursorPurchasedIds = [AllowanceId.exact('cursor-on-demand')];
+
 /// The declarations the Rust adapters publish, injected so a test does not
 /// load them through FFI.
 final shippedBudgetDeclarations = budgetDeclarationsWith();
@@ -16,8 +36,8 @@ BudgetDeclarations budgetDeclarationsWith([
       periods: const [],
       spendCoverage: BudgetSpendCoverage.currentDay,
       automaticPollMinimum: const Duration(minutes: 5),
-      supportsPlanAllowances: true,
-      supportsPurchasedAllowances: true,
+      planAllowanceIds: codexPlanIds,
+      purchasedAllowanceIds: codexPurchasedIds,
       supportsUsageBuckets: true,
       supportsTokens: true,
     ),
@@ -35,8 +55,8 @@ BudgetDeclarations budgetDeclarationsWith([
       periods: const [],
       spendCoverage: BudgetSpendCoverage.currentDay,
       automaticPollMinimum: const Duration(minutes: 5),
-      supportsPlanAllowances: true,
-      supportsPurchasedAllowances: true,
+      planAllowanceIds: claudePlanIds,
+      purchasedAllowanceIds: claudePurchasedIds,
       monthlyPurchasedAllowance: (
         id: 'claude-extra-usage',
         label: 'Extra usage',
@@ -55,8 +75,8 @@ BudgetDeclarations budgetDeclarationsWith([
       periods: const [],
       spendCoverage: BudgetSpendCoverage.currentDay,
       automaticPollMinimum: const Duration(minutes: 5),
-      supportsPlanAllowances: true,
-      supportsPurchasedAllowances: true,
+      planAllowanceIds: cursorPlanIds,
+      purchasedAllowanceIds: cursorPurchasedIds,
     ),
     'cursor.platform': BudgetDeclaration(
       periods: _allPeriods,
@@ -79,7 +99,10 @@ BudgetDeclarations budgetDeclarationsWith([
       key: BudgetDeclaration(
         periods: const [],
         spendCoverage: BudgetSpendCoverage.currentDay,
-        supportsPlanAllowances: true,
+        planAllowanceIds: const [
+          AllowanceId.exact('five-hour'),
+          AllowanceId.exact('weekly'),
+        ],
       ),
     'google.gemini-api.platform': BudgetDeclaration(
       periods: const [],

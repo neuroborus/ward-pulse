@@ -122,10 +122,10 @@ class _WatchfaceScreenState extends State<WatchfaceScreen> {
               claudePlanPaused: picker.claudePlanPaused,
               budgetDeclarations: declarations,
             );
-    final inactivePlanIds = [
+    final inactiveIds = [
       for (final id in preferences?.migratedIds ?? const <String>[])
-        if (sourcePlanAllowanceFromRingId(id) != null &&
-            !selectedIds.contains(id))
+        if (!selectedIds.contains(id) ||
+            isUndeclaredBudgetRing(id, budgetDeclarations: declarations))
           id,
     ];
     final reported = watchRingCatalog(
@@ -138,7 +138,7 @@ class _WatchfaceScreenState extends State<WatchfaceScreen> {
     final reportedIds = reported.map((metric) => metric.id).toSet();
     final catalog = [
       ...reported,
-      // An undeclared budget period stays saved without a row or a slot.
+      // Undeclared budgets are removable outside the active slots.
       for (final id in selectedIds)
         if (!reportedIds.contains(id) &&
             !isUndeclaredBudgetRing(id, budgetDeclarations: declarations))
@@ -235,13 +235,13 @@ class _WatchfaceScreenState extends State<WatchfaceScreen> {
             ],
           ),
         ),
-        if (inactivePlanIds.isNotEmpty) ...[
+        if (inactiveIds.isNotEmpty) ...[
           const SizedBox(height: 16),
           const _SectionHeader(title: 'Saved choices outside slots'),
           Card(
             child: Column(
               children: [
-                for (final id in inactivePlanIds)
+                for (final id in inactiveIds)
                   ListTile(
                     title: Text('Saved metric: $id'),
                     trailing: TextButton(

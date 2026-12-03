@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ward_pulse_phone/dashboard/apply_alert_settings.dart';
 import 'package:ward_pulse_phone/dashboard/dashboard_models.dart';
+import 'package:ward_pulse_phone/providers/budget_declarations.dart';
 import 'package:ward_pulse_phone/providers/connection_lifecycle.dart';
 import 'package:ward_pulse_phone/providers/provider_connection.dart';
 import 'package:ward_pulse_phone/settings/alert_threshold_preferences.dart';
@@ -191,6 +192,17 @@ void main() {
       final watchChoice = watchRingPreferencesFromStoredIds(ids);
       final widgetChoice = phoneWidgetPreferencesFromStoredIds(ids);
       final clock = DateTime.utc(2026, 12, 3);
+
+      injectBudgetDeclarations(
+        budgetDeclarationsWith({
+          for (final source in [gemini, antigravity])
+            source: BudgetDeclaration(
+              periods: const [],
+              spendCoverage: BudgetSpendCoverage.currentDay,
+              planAllowanceIds: const [AllowanceId.exact('weekly.v2')],
+            ),
+        }),
+      );
 
       const reservedId = 'allowance.openrouter.plan.weekly';
       expect(
@@ -787,7 +799,11 @@ void main() {
       'openai.plan',
       allowances: [
         freshnessAllowance('codex-primary'),
-        freshnessAllowance('credits', purchased: true, remaining: '320'),
+        freshnessAllowance(
+          'codex-purchased-credits',
+          purchased: true,
+          remaining: '320',
+        ),
       ],
     );
     final success = freshnessSnapshot([codex], overall: ProviderStatus.ok);
@@ -855,7 +871,11 @@ void main() {
       'anthropic.plan',
       allowances: [
         freshnessAllowance('claude-five-hour'),
-        freshnessAllowance('first', purchased: true, remaining: '5'),
+        freshnessAllowance(
+          'claude-extra-usage',
+          purchased: true,
+          remaining: '5',
+        ),
       ],
     );
     final later = freshnessAccount(
@@ -917,7 +937,12 @@ void main() {
         allowances: [
           freshnessAllowance('claude-five-hour'),
           freshnessAllowance('claude-seven-day', usedPercent: null),
-          freshnessAllowance('credits', purchased: true, remaining: '5'),
+          freshnessAllowance('undeclared-plan-window'),
+          freshnessAllowance(
+            'claude-extra-usage',
+            purchased: true,
+            remaining: '5',
+          ),
         ],
       );
       final legacy = freshnessAccount(
@@ -940,7 +965,7 @@ void main() {
           expect(rows.map((row) => row['label']), [
             'Claude · claude-five-hour',
             'Claude · claude-seven-day',
-            'Claude · credits',
+            'Claude · claude-extra-usage',
             'Cursor · legacy-window',
           ]);
           expect(rows[1]['usedPercent'], isNull);
@@ -956,7 +981,11 @@ void main() {
       'codex',
       'openai.plan',
       allowances: [
-        freshnessAllowance('credits', purchased: true, remaining: '5'),
+        freshnessAllowance(
+          'codex-purchased-credits',
+          purchased: true,
+          remaining: '5',
+        ),
       ],
     );
     final tokens = freshnessAccount(
@@ -965,7 +994,7 @@ void main() {
       status: ProviderStatus.stale,
       allowances: [
         freshnessAllowance(
-          'tokens',
+          'claude-extra-usage',
           purchased: true,
           remaining: '9',
           unit: 'tokens',
@@ -985,7 +1014,11 @@ void main() {
       'claude',
       'anthropic.plan',
       allowances: [
-        freshnessAllowance('unlimited', purchased: true, unlimited: true),
+        freshnessAllowance(
+          'claude-extra-usage',
+          purchased: true,
+          unlimited: true,
+        ),
       ],
     );
     final overridden = _freshnessWatch(
@@ -1175,7 +1208,7 @@ void main() {
     account['allowances'] = [
       _cursorPool('claude-five-hour', '5h', 100),
       {
-        ..._cursorPool('purchased', 'Purchased credits', 0),
+        ..._cursorPool('claude-extra-usage', 'Purchased credits', 0),
         'source': 'purchased',
         'usedPercent': null,
         'remaining': {'value': '1200', 'unit': 'credits'},
@@ -1224,7 +1257,7 @@ void main() {
     expect(published.last.containsKey('selectedRingDataUnavailable'), isFalse);
     expect(published.last['creditsGlance'], credits);
 
-    for (final id in [claudePlanRingId, 'allowance.claude.missing']) {
+    for (final id in [claudePlanRingId, claudeFableRingId]) {
       final unavailable = watchRingPreferencesFromStoredIds([id]);
       expect(
         watchRingPayloadSubtitle(unknown, unavailable),
@@ -1706,9 +1739,11 @@ void main() {
             )
             as Map<String, dynamic>;
     final account = (json['accounts'] as List).first as Map<String, dynamic>;
+    account['provider'] = 'codex';
+    account['connection'] = 'openai.plan';
     account['allowances'] = [
       {
-        'id': 'plan',
+        'id': 'codex-secondary',
         'source': 'plan',
         'label': 'Weekly plan',
         'usedPercent': 80,
@@ -1720,7 +1755,7 @@ void main() {
         'status': 'warning',
       },
       {
-        'id': 'purchased',
+        'id': 'codex-purchased-credits',
         'source': 'purchased',
         'label': 'Purchased credits',
         'usedPercent': null,
@@ -1739,6 +1774,7 @@ void main() {
               WatchDashboardSummaryPayload.fromSnapshot(
                 DashboardSnapshot.fromJson(json),
                 const WatchRingPreferences(),
+                mockDataMode: true,
               ).encode(),
             )
             as Map<String, dynamic>;
@@ -1747,13 +1783,13 @@ void main() {
     expect(payload['creditsGlance'], {
       'text': '12.5',
       'label': 'Credits left',
-      'provider': 'mock',
+      'provider': 'codex',
     });
     expect(payload['dataMode'], 'mock');
     final allowances = payload['allowances'] as List;
     expect(allowances, hasLength(2));
     expect(allowances.map((row) => row['source']), ['plan', 'purchased']);
-    expect(allowances.last['label'], 'Mock · Purchased credits');
+    expect(allowances.last['label'], 'Codex · Purchased credits');
   });
 
   test(
@@ -1791,9 +1827,11 @@ void main() {
             )
             as Map<String, dynamic>;
     final account = (json['accounts'] as List).first as Map<String, dynamic>;
+    account['provider'] = 'codex';
+    account['connection'] = 'openai.plan';
     account['allowances'] = [
       {
-        'id': 'purchased',
+        'id': 'codex-purchased-credits',
         'source': 'purchased',
         'label': 'Purchased credits',
         'usedPercent': null,

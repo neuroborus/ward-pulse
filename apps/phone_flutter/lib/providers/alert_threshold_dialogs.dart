@@ -17,6 +17,7 @@ class ConnectionAlertsDialog extends StatefulWidget {
     required this.thresholds,
     required this.declaration,
     this.planWindows = const [],
+    this.legacyPlanWindowIds = const {},
   });
 
   final String connectionTitle;
@@ -25,6 +26,7 @@ class ConnectionAlertsDialog extends StatefulWidget {
 
   final BudgetDeclaration declaration;
   final List<AllowanceState> planWindows;
+  final Set<String> legacyPlanWindowIds;
 
   @override
   State<ConnectionAlertsDialog> createState() => _ConnectionAlertsDialogState();
@@ -34,6 +36,7 @@ class _ConnectionAlertsDialogState extends State<ConnectionAlertsDialog> {
   final _formKey = GlobalKey<FormState>();
   final _editorKeys = <String, GlobalKey<AlertPercentThresholdEditorState>>{};
   final _knownWindows = <String, AllowanceState>{};
+  final _legacyWindowIds = <String>{};
   double? _viewportExtent;
   late var _draft = widget.thresholds;
 
@@ -50,12 +53,17 @@ class _ConnectionAlertsDialogState extends State<ConnectionAlertsDialog> {
   }
 
   void _rememberWindows() {
+    _legacyWindowIds.addAll(widget.legacyPlanWindowIds);
     for (final window in widget.planWindows) {
-      if (window.source == AllowanceSource.plan) {
+      if (window.source == AllowanceSource.plan && _supportsWindow(window.id)) {
         _knownWindows[window.id] = window;
       }
     }
   }
+
+  bool _supportsWindow(String id) =>
+      widget.declaration.supportsAllowance(AllowanceSource.plan, id) ||
+      _legacyWindowIds.contains(id);
 
   GlobalKey<AlertPercentThresholdEditorState> _key(String id) =>
       _editorKeys.putIfAbsent(
@@ -137,7 +145,7 @@ class _ConnectionAlertsDialogState extends State<ConnectionAlertsDialog> {
             (plan) => setState(() => _draft = _draft.copyWith(plan: plan)),
       ),
       for (final id in {..._knownWindows.keys, ..._draft.planWindows.keys})
-        _windowEditor(id),
+        if (_supportsWindow(id)) _windowEditor(id),
     ];
   }
 

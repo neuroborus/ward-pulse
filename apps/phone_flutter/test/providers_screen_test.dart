@@ -641,14 +641,28 @@ void main() {
     'Plan catalogue uses owning connection and only absent-ID fallback',
     (tester) async {
       final snapshot = _windowSnapshot([
-        _windowAccount('cursor', 'cursor.plan', ['Models', 'Other Models']),
+        _windowAccount(
+          'cursor',
+          'cursor.plan',
+          ['Models', 'Other Models', 'Undeclared'],
+          ids: [
+            'cursor-plan-models',
+            'cursor-plan-other',
+            'unsupported-window',
+          ],
+        ),
         _windowAccount('cursor', 'cursor.platform', ['Sibling only']),
         _windowAccount('cursor', 'unrecognized', ['Unknown owner']),
-        _windowAccount('codex', null, ['Legacy dynamic']),
+        _windowAccount(
+          'codex',
+          null,
+          ['Legacy dynamic'],
+          ids: ['reported-primary'],
+        ),
         _windowAccount('claude', null, ['Legacy weekly']),
         _windowAccount('openai', null, ['Legacy reporting']),
       ]);
-      await tester.pumpWidget(
+      Future<void> show(DashboardSnapshot? displayed) => tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
             body: ProvidersScreen(
@@ -659,11 +673,12 @@ void main() {
               onCredentialsChanged: () {},
               alertThresholds: const AlertThresholdPreferences(),
               onAlertThresholdsChanged: (_) async => fail('Unexpected save'),
-              snapshot: snapshot,
+              snapshot: displayed,
             ),
           ),
         ),
       );
+      await show(snapshot);
       await tester.pumpAndSettle();
       for (final (row, labels) in [
         ('Claude plan', ['Legacy weekly']),
@@ -679,11 +694,20 @@ void main() {
           dialog.planWindows.every((value) => value.usedPercent == null),
           isTrue,
         );
+        expect(find.text('Undeclared'), findsNothing);
         expect(find.text('Sibling only'), findsNothing);
         expect(find.text('Unknown owner'), findsNothing);
         expect(find.text('Legacy reporting'), findsNothing);
         for (final label in labels) {
           expect(find.text(label), findsOneWidget);
+        }
+        if (row == 'Claude plan') {
+          await show(null);
+          await tester.pumpAndSettle();
+          expect(find.text('Legacy weekly'), findsOneWidget);
+          expect(find.textContaining('Unavailable window'), findsOneWidget);
+          await show(snapshot);
+          await tester.pumpAndSettle();
         }
         await tester.tap(find.text('Cancel'));
         await tester.pumpAndSettle();
@@ -698,7 +722,7 @@ void main() {
     var preferences = const AlertThresholdPreferences().withConnection(
       ProviderConnections.cursorPlan,
       const ConnectionAlertThresholds(
-        planWindows: {'saved': AlertPercentThreshold()},
+        planWindows: {'cursor-plan-models': AlertPercentThreshold()},
       ),
     );
     DashboardSnapshot? snapshot;
@@ -741,7 +765,12 @@ void main() {
     expect(saves, 0);
     refresh(() {
       snapshot = _windowSnapshot([
-        _windowAccount('cursor', 'cursor.plan', ['Initial'], ids: ['saved']),
+        _windowAccount(
+          'cursor',
+          'cursor.plan',
+          ['Initial'],
+          ids: ['cursor-plan-models'],
+        ),
       ]);
     });
     await tester.pumpAndSettle();
@@ -763,7 +792,7 @@ void main() {
           'cursor',
           'cursor.plan',
           ['New pool', 'Renamed'],
-          ids: ['new', 'saved'],
+          ids: ['cursor-plan-other', 'cursor-plan-models'],
         ),
       ]);
     });
@@ -778,7 +807,7 @@ void main() {
     expect(
       preferences
           .forConnection(ProviderConnections.cursorPlan)
-          .planWindows['saved']!
+          .planWindows['cursor-plan-models']!
           .at,
       83,
     );
@@ -800,10 +829,83 @@ void main() {
     await _openRowAlerts(tester, 'Cursor plan');
     expect(find.text('Plan'), findsOneWidget);
     expect(find.text('Purchased'), findsOneWidget);
-    expect(find.text('Plan window · saved'), findsOneWidget);
+    expect(find.text('Plan window · cursor-plan-models'), findsOneWidget);
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('inactive Plan overrides survive Save and become active again', (
+    tester,
+  ) async {
+    const source = ProviderConnections.cursorPlan;
+    const window = 'cursor-plan-other';
+    final restricted = budgetDeclarationsWith({
+      source.storageKey: BudgetDeclaration(
+        periods: const [],
+        spendCoverage: BudgetSpendCoverage.currentDay,
+        planAllowanceIds: const [AllowanceId.exact('cursor-plan-models')],
+        purchasedAllowanceIds: cursorPurchasedIds,
+      ),
+    });
+    injectBudgetDeclarations(restricted);
+    var preferences = const AlertThresholdPreferences().withConnection(
+      source,
+      const ConnectionAlertThresholds(
+        planWindows: {window: AlertPercentThreshold(at: 83)},
+      ),
+    );
+    final snapshot = _windowSnapshot([
+      _windowAccount(
+        'cursor',
+        source.storageKey,
+        ['Models', 'Other Models'],
+        ids: ['cursor-plan-models', window],
+      ),
+    ]);
+    Future<void> show() async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ProvidersScreen(
+              onRefresh: _noRefresh,
+              credentialStore: const EmptyProviderCredentialStore(),
+              codexAccountService: const EmptyCodexAccountService(),
+              claudeAccountService: const EmptyClaudeAccountService(),
+              onCredentialsChanged: () {},
+              alertThresholds: preferences,
+              onAlertThresholdsChanged: (edit) async {
+                preferences = edit(preferences);
+              },
+              snapshot: snapshot,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await show();
+    await _openRowAlerts(tester, 'Cursor plan');
+    expect(find.text('Models'), findsOneWidget);
+    expect(find.text('Plan window · reading unavailable.'), findsOneWidget);
+    expect(find.text('Other Models'), findsNothing);
+    expect(find.text('Plan window · $window'), findsNothing);
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(preferences.forConnection(source).planWindows[window]!.at, 83);
+    expect(find.byIcon(Icons.notifications_active_outlined), findsNothing);
+
+    BudgetDeclarations.debugOverride = shippedBudgetDeclarations;
+    await show();
+    expect(find.byIcon(Icons.notifications_active_outlined), findsOneWidget);
+    await _openRowAlerts(tester, 'Cursor plan');
+    final editor = tester.widget<AlertPercentThresholdEditor>(
+      find.widgetWithText(AlertPercentThresholdEditor, 'Other Models'),
+    );
+    expect(editor.value.at, 83);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
   });
 
   group('reporting proof', () {
@@ -2509,8 +2611,8 @@ void main() {
       ProviderConnections.cursorPlan.storageKey: BudgetDeclaration(
         periods: const ['week'],
         spendCoverage: BudgetSpendCoverage.currentDay,
-        supportsPlanAllowances: true,
-        supportsPurchasedAllowances: true,
+        planAllowanceIds: cursorPlanIds,
+        purchasedAllowanceIds: cursorPurchasedIds,
       ),
     });
     injectBudgetDeclarations(declarations);

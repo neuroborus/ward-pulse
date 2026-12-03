@@ -137,13 +137,12 @@ PhoneWidgetRow _phoneWidgetRow(
           : metric.label;
   final allowance = metric.allowance;
   final account = metric.account;
-  final extra =
+  final monthlyAllowance =
       account != null &&
-      allowance?.source == AllowanceSource.purchased &&
-      (allowance?.id ==
-              declarations.forAccount(account)?.monthlyPurchasedAllowance?.id ||
-          (declarations.displaysLegacyReadings(account) &&
-              metric.id == 'allowance.claude.claude-extra-usage'));
+              allowance != null &&
+              declarations.isMonthlyPurchasedAllowance(account, allowance)
+          ? allowance
+          : null;
   return PhoneWidgetRow(
     label: metric.catalogTitle,
     familyLabel: family,
@@ -155,8 +154,8 @@ PhoneWidgetRow _phoneWidgetRow(
             : PhoneWidgetRowKind.budget,
     spent: metric.spent,
     cap: metric.limit,
-    extraUsed: extra ? allowance?.used : null,
-    extraCap: extra ? allowance?.limit : null,
+    extraUsed: monthlyAllowance?.used,
+    extraCap: monthlyAllowance?.limit,
     accentArgb: phoneWidgetAccentArgb(metric.id),
     creditsSuffix: creditsSuffix,
     resetsAt: allowance?.resetsAt,
