@@ -11,6 +11,11 @@
   thresholds, Watchface and Widget no longer offer one; a Today limit, threshold or selection
   saved earlier stays stored without being used. This corrects the 0.1.0 note that current-day
   Anthropic costs were included.
+- d956060: Cursor Team spend now counts only what Cursor's billing ledger charges. Usage billed at
+  USD 0, such as plan-included usage on non-Enterprise teams, adds nothing. Cursor Team
+  request history now refreshes even when billing reaches a retrieval limit or Cursor
+  throttles billing requests. Spend and budget percentages stay unavailable, with the
+  reason shown in the expense status.
 - Apply a saved local budget cap without Refresh or a scheduled sync when another sync has
   updated the cached report, including one still running when you saved. Once that sync
   finishes, WardPulse reloads the cached report without polling providers, so the Dashboard,

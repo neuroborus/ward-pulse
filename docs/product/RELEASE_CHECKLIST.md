@@ -60,8 +60,22 @@ The four native sources were unchanged at 0.1.1 with codes 5/6/3/6, and the nati
 was not the regeneration engine. A following `just prepare-release 0.1.1` reported "Already
 prepared; no files changed", `prepare_release.py readiness v0.1.1` passed, and
 `just release-status` exited 1 with the expected stock changed-package/no-changeset error.
-The 0.1.1 coverage is now `v0.1.0` through `aba41bb`, whose skills-only change needs no note;
-it has no tag, publication or upload.
+That cut covered `v0.1.0` through `aba41bb`. Its skills-only change needed no release note.
+The preparation created no tag, release or upload.
+
+On 2026-12-03, the Owner included the Cursor Team fixes through `71a76ed` in the unpublished
+0.1.1. Spend reflects billed Cursor ledger usage in USD. When billing is incomplete, request
+history still refreshes and spend and budget percentages remain unavailable with a reason.
+Stock Changesets CLI 3.0.3 regenerated the entry from three patch fragments, consuming the
+Cursor fragment and preserving the two existing notes. Phone, Wear, legacy WFF and Push
+retained 0.1.1 and codes 5/6/3/6. `prepare_release.py readiness v0.1.1` passed, and
+`just prepare-release 0.1.1` confirmed the matching target was already prepared.
+
+Cursor Team validation on `71a76ed` passed `just check-phone`, including all 1,315 Flutter
+tests, and the same Rust bytes passed 192 Rust tests. The synthetic Android API 36 run at
+`05ff728` applies to the matching production and native integration inputs. Live acceptance
+on a large real Cursor Team ledger remains pending. GitHub inspection found no `v0.1.1` tag
+or release. Play upload history requires a separate check before publication.
 
 The current 0.1.1 source versions are:
 
