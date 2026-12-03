@@ -6417,6 +6417,7 @@ void main() {
   testWidgets(
     'owned window catalogue ignores watch selection and survives failed writes',
     (tester) async {
+      const windowIds = ['codex-primary', 'codex-secondary', 'spark-primary'];
       final base = _alertTestSnapshot();
       final account = base.primaryAccount!.toJson();
       Map<String, dynamic> allowance(
@@ -6444,9 +6445,10 @@ void main() {
           {
             ...account,
             'allowances': [
-              for (var i = 0; i < 3; i++) allowance('dynamic-$i', 'Window $i'),
+              for (final (index, id) in windowIds.indexed)
+                allowance(id, 'Window $index'),
               allowance(
-                'purchased',
+                'codex-purchased-credits',
                 'Purchased pool',
                 source: AllowanceSource.purchased,
               ),
@@ -6522,11 +6524,7 @@ void main() {
       final dialog = tester.widget<ConnectionAlertsDialog>(
         find.byType(ConnectionAlertsDialog),
       );
-      expect(dialog.planWindows.map((value) => value.id), [
-        'dynamic-0',
-        'dynamic-1',
-        'dynamic-2',
-      ]);
+      expect(dialog.planWindows.map((value) => value.id), windowIds);
       expect(
         dialog.planWindows.every((value) => value.usedPercent == null),
         isTrue,
@@ -6554,7 +6552,7 @@ void main() {
       expect(
         store.value
             .forConnection(ProviderConnections.codexPlan)
-            .planWindows['dynamic-2']!
+            .planWindows[windowIds.last]!
             .at,
         83,
       );
@@ -6567,7 +6565,7 @@ void main() {
       await open();
       expect(find.text('Plan'), findsOneWidget);
       expect(find.text('Purchased'), findsOneWidget);
-      expect(find.text('Plan window · dynamic-2'), findsOneWidget);
+      expect(find.text('Plan window · ${windowIds.last}'), findsOneWidget);
       expect(
         tester
             .widget<ConnectionAlertsDialog>(find.byType(ConnectionAlertsDialog))

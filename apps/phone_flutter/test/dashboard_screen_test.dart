@@ -1737,10 +1737,10 @@ void main() {
       expect(charts, hasLength(4));
       // No cross-source buckets, even when both accounts have the same kind.
       expect(charts.map((chart) => chart.buckets.single.requests), [
-        13,
-        15,
-        11,
-        12,
+        14, // Anthropic Platform
+        16, // Cursor Platform
+        11, // Codex Plan
+        12, // OpenAI Platform
       ]);
       for (final (index, (connection, _, title)) in cases.indexed) {
         final declaration =

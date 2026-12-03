@@ -124,9 +124,7 @@ class _WatchfaceScreenState extends State<WatchfaceScreen> {
             );
     final inactiveIds = [
       for (final id in preferences?.migratedIds ?? const <String>[])
-        if (!selectedIds.contains(id) ||
-            isUndeclaredBudgetRing(id, budgetDeclarations: declarations))
-          id,
+        if (!selectedIds.contains(id)) id,
     ];
     final reported = watchRingCatalog(
       snapshot,
@@ -138,10 +136,8 @@ class _WatchfaceScreenState extends State<WatchfaceScreen> {
     final reportedIds = reported.map((metric) => metric.id).toSet();
     final catalog = [
       ...reported,
-      // Undeclared budgets are removable outside the active slots.
       for (final id in selectedIds)
-        if (!reportedIds.contains(id) &&
-            !isUndeclaredBudgetRing(id, budgetDeclarations: declarations))
+        if (!reportedIds.contains(id))
           WatchRingMetric(
             id: id,
             label: 'Saved metric: $id',

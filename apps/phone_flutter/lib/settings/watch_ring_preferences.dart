@@ -632,7 +632,7 @@ List<String> _withinSlotBudget(Iterable<String> ids) {
 
 /// Active watch choices, or the available defaults when there is no stored choice.
 ///
-/// Unsupported allowances remain saved and can return when eligibility returns.
+/// Unsupported choices remain saved and can return when eligibility returns.
 List<String> watchRingSelectionIds(
   DashboardSnapshot? snapshot,
   WatchRingPreferences preferences, {
@@ -644,12 +644,13 @@ List<String> watchRingSelectionIds(
         budgetDeclarations ?? PhoneLiveBindings.budgetDeclarations;
     return [
       for (final id in preferences.migratedIds)
-        if (!isUnsupportedAllowanceSelection(
-          id,
-          snapshot: snapshot,
-          declarations: declarations,
-          collapsePlanWindows: true,
-        ))
+        if (!isUndeclaredBudgetRing(id, budgetDeclarations: declarations) &&
+            !isUnsupportedAllowanceSelection(
+              id,
+              snapshot: snapshot,
+              declarations: declarations,
+              collapsePlanWindows: true,
+            ))
           id,
     ];
   }

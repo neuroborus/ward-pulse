@@ -99,8 +99,8 @@ void main() {
       final clock = DateTime.utc(2026, 12, 3);
       final base = _pairedDashboard().accounts.last.toJson();
       const newRingId = 'allowance.future-provider.weekly';
-      Map<String, dynamic> purchasedCredits(String value) => {
-        ..._cursorPool('purchased', 'Credits', 0),
+      Map<String, dynamic> purchasedCredits(String id, String value) => {
+        ..._cursorPool(id, 'Credits', 0),
         'source': 'purchased',
         'usedPercent': null,
         'remaining': {'value': value, 'unit': 'credits'},
@@ -110,7 +110,7 @@ void main() {
         ...base,
         'allowances': [
           _cursorPool('cursor-plan-models', 'Cursor Models', 30),
-          purchasedCredits('50'),
+          purchasedCredits('cursor-on-demand', '50'),
         ],
       });
       for (final (ids, unavailable) in [
@@ -129,7 +129,7 @@ void main() {
               'usedPercent': unavailable ? null : 60,
               'resetsAt': '2026-12-04T00:00:00Z',
             },
-            purchasedCredits('900'),
+            purchasedCredits('purchased', '900'),
           ],
         });
         final snapshot = DashboardSnapshot.empty(

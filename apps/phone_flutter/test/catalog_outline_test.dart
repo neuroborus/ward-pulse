@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ward_pulse_phone/app/catalog_outline.dart';
@@ -5,6 +7,7 @@ import 'package:ward_pulse_phone/dashboard/dashboard_models.dart';
 import 'package:ward_pulse_phone/providers/budget_declarations.dart';
 import 'package:ward_pulse_phone/providers/provider_connection.dart';
 import 'package:ward_pulse_phone/settings/watch_ring_preferences.dart';
+import 'package:ward_pulse_phone/sync/watch_sync_service.dart';
 import 'package:ward_pulse_phone/watchface/watchface_screen.dart';
 import 'package:ward_pulse_phone/widget/phone_widget_preferences.dart';
 import 'package:ward_pulse_phone/widget/widget_screen.dart';
@@ -413,6 +416,71 @@ void main() {
   });
 
   testWidgets(
+    'an undeclared saved budget is removable and produces no Wear ring',
+    (tester) async {
+      const id = 'budget.anthropic.platform.today';
+      final snapshot = freshnessSnapshot([
+        freshnessAccount('claude', 'anthropic.platform'),
+      ]);
+      var preferences = const WatchRingPreferences(selectedIds: [id]);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder:
+                  (context, setState) => WatchfaceScreen(
+                    snapshot: snapshot,
+                    ringPreferences: preferences,
+                    onRefresh: () async {},
+                    onRingPreferencesChanged: (
+                      update, {
+                      required ringId,
+                      required selected,
+                    }) async {
+                      setState(() => preferences = update(preferences));
+                    },
+                  ),
+            ),
+          ),
+        ),
+      );
+
+      expect(find.textContaining('0 of 3 slots used'), findsOneWidget);
+      final payload = WatchDashboardSummaryPayload.fromSnapshot(
+        snapshot,
+        preferences,
+        clock: freshnessSuccessAt,
+      );
+      for (final (version, json) in [
+        (9, payload.encode()),
+        (10, payload.encodeSummary()),
+      ]) {
+        final projection = jsonDecode(json) as Map<String, dynamic>;
+        expect(projection['schemaVersion'], version);
+        expect(projection['rings'], isEmpty);
+        expect(projection.containsKey('selectedRingDataUnavailable'), isFalse);
+      }
+
+      final row = find.widgetWithText(ListTile, 'Saved metric: $id');
+      final remove = find.descendant(
+        of: row,
+        matching: find.widgetWithText(TextButton, 'Remove'),
+      );
+      await tester.scrollUntilVisible(
+        remove.hitTestable(),
+        150,
+        scrollable: find.byType(Scrollable),
+      );
+      await tester.pumpAndSettle();
+      expect(remove.hitTestable(), findsOneWidget);
+      await tester.tap(remove);
+      await tester.pumpAndSettle();
+      expect(preferences.selectedIds, isEmpty);
+      expect(row, findsNothing);
+    },
+  );
+
+  testWidgets(
     'a hidden purchased metric leaves a widget slot and keeps its order',
     (tester) async {
       const purchased = 'allowance.codex.codex-purchased-credits';
@@ -482,12 +550,23 @@ void main() {
         findsNothing,
       );
       final candidate = find.widgetWithText(CheckboxListTile, 'Month');
+      final scrollable = find.descendant(
+        of: find.byType(WidgetScreen),
+        matching: find.byType(Scrollable),
+      );
       expect(tester.widget<CheckboxListTile>(candidate).onChanged, isNotNull);
-      await tester.ensureVisible(candidate);
+      await tester.scrollUntilVisible(
+        candidate.hitTestable(),
+        200,
+        scrollable: scrollable,
+      );
+      await tester.pumpAndSettle();
+      expect(candidate.hitTestable(), findsOneWidget);
       await tester.tap(candidate);
       await tester.pumpAndSettle();
       final updated = preferences;
       expect(updated.storedIds, [...saved.selectedIds!, month]);
+      expect(find.textContaining('6 of 6 slots used'), findsOneWidget);
       expect(
         resolvePhoneWidgetMetrics(
           snapshot,
@@ -501,17 +580,18 @@ void main() {
         ListTile,
         'Saved metric: $purchased',
       );
+      final remove = find.descendant(
+        of: removalRow,
+        matching: find.widgetWithText(TextButton, 'Remove'),
+      );
       await tester.scrollUntilVisible(
-        removalRow,
+        remove.hitTestable(),
         200,
-        scrollable: find.byType(Scrollable).first,
+        scrollable: scrollable,
       );
-      await tester.tap(
-        find.descendant(
-          of: removalRow,
-          matching: find.widgetWithText(TextButton, 'Remove'),
-        ),
-      );
+      await tester.pumpAndSettle();
+      expect(remove.hitTestable(), findsOneWidget);
+      await tester.tap(remove);
       await tester.pumpAndSettle();
       expect(preferences.storedIds, [...saved.selectedIds!.skip(1), month]);
       expect(removalRow, findsNothing);
