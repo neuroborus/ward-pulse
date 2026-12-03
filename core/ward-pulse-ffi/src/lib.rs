@@ -276,7 +276,7 @@ fn reconcile_plan_recoveries_json(
         .map_err(DashboardSnapshotJsonError::Serialize)
 }
 
-/// Budget periods and spend coverage each source declares, keyed by connection storage key.
+/// Budget and automatic polling declarations, keyed by connection storage key.
 fn budget_declarations_json() -> Result<String, DashboardSnapshotJsonError> {
     let declaration = |capabilities: ProviderCapabilities| {
         serde_json::json!({
@@ -284,15 +284,17 @@ fn budget_declarations_json() -> Result<String, DashboardSnapshotJsonError> {
             "spendCoverage": capabilities.budget_spend_coverage,
         })
     };
-    let mut declarations: serde_json::Map<String, serde_json::Value> = ProviderConnectionId::ALL
-        .into_iter()
-        .map(|id| {
-            (
-                id.storage_key().to_string(),
-                declaration(connection_capabilities(id)),
-            )
-        })
-        .collect();
+    let mut declarations = serde_json::Map::new();
+    for id in ProviderConnectionId::ALL {
+        let Some(capabilities) = connection_capabilities(id) else {
+            continue;
+        };
+        let mut entry = declaration(capabilities);
+        if let Some(guidance) = ward_pulse_providers::poll::guidance(id) {
+            entry["automaticPollMinimumSeconds"] = guidance.min_interval.as_secs().into();
+        }
+        declarations.insert(id.storage_key().to_string(), entry);
+    }
     declarations.insert(
         connection::MOCK_PLAN.to_string(),
         declaration(mock_capabilities()),
@@ -322,7 +324,7 @@ fn result_json(
     serde_json::to_string(&envelope).ok()
 }
 
-/// Returns each source's declared budget periods and spend coverage as
+/// Returns each adapter's budget periods, spend coverage and optional automatic floor as
 /// `budgetDeclarationsJson` in the result envelope.
 #[no_mangle]
 pub extern "C" fn ward_pulse_budget_declarations_result_json() -> *mut c_char {
@@ -611,7 +613,7 @@ mod tests {
         type Normalizer = unsafe extern "C" fn(*const c_char) -> *mut c_char;
         let cases: [(ProviderConnectionId, &str, &str, Normalizer, Value); 6] = [
             (
-                ProviderConnectionId::OPENAI_PLAN,
+                ProviderConnectionId::OpenAiPlan,
                 "codex",
                 "codex-local",
                 ward_pulse_codex_dashboard_snapshot_result_json,
@@ -621,7 +623,7 @@ mod tests {
                 .unwrap(),
             ),
             (
-                ProviderConnectionId::OPENAI_PLATFORM,
+                ProviderConnectionId::OpenAiPlatform,
                 "openai",
                 "openai-local",
                 ward_pulse_openai_dashboard_snapshot_result_json,
@@ -633,7 +635,7 @@ mod tests {
                 }),
             ),
             (
-                ProviderConnectionId::ANTHROPIC_PLAN,
+                ProviderConnectionId::AnthropicPlan,
                 "claude",
                 "claude-local",
                 ward_pulse_claude_dashboard_snapshot_result_json,
@@ -643,7 +645,7 @@ mod tests {
                 .unwrap(),
             ),
             (
-                ProviderConnectionId::ANTHROPIC_PLATFORM,
+                ProviderConnectionId::AnthropicPlatform,
                 "claude",
                 "anthropic-local",
                 ward_pulse_anthropic_dashboard_snapshot_result_json,
@@ -655,7 +657,7 @@ mod tests {
                 }),
             ),
             (
-                ProviderConnectionId::CURSOR_PLAN,
+                ProviderConnectionId::CursorPlan,
                 "cursor",
                 "cursor-local",
                 ward_pulse_cursor_plan_dashboard_snapshot_result_json,
@@ -665,7 +667,7 @@ mod tests {
                 .unwrap(),
             ),
             (
-                ProviderConnectionId::CURSOR_PLATFORM,
+                ProviderConnectionId::CursorPlatform,
                 "cursor",
                 "cursor-team-local",
                 ward_pulse_cursor_platform_dashboard_snapshot_result_json,
@@ -704,14 +706,14 @@ mod tests {
             assert_eq!(account["provider"], tag);
             assert_eq!(account["connection"], id.storage_key());
             let expected_allowances: &[&str] = match id {
-                ProviderConnectionId::OPENAI_PLAN => &["codex-primary", "codex-purchased-credits"],
-                ProviderConnectionId::ANTHROPIC_PLAN => &[
+                ProviderConnectionId::OpenAiPlan => &["codex-primary", "codex-purchased-credits"],
+                ProviderConnectionId::AnthropicPlan => &[
                     "claude-five-hour",
                     "claude-seven-day",
                     "claude-seven-day-opus",
                     "claude-extra-usage",
                 ],
-                ProviderConnectionId::CURSOR_PLAN => &[
+                ProviderConnectionId::CursorPlan => &[
                     "cursor-plan-models",
                     "cursor-plan-other",
                     "cursor-on-demand",
@@ -729,7 +731,7 @@ mod tests {
             // Only a completed-days source carries its exclusive coverage end.
             assert_eq!(
                 account.get("budgetCoverageEndExclusive"),
-                (id == ProviderConnectionId::ANTHROPIC_PLATFORM)
+                (id == ProviderConnectionId::AnthropicPlatform)
                     .then_some(&json!("2026-07-19T00:00:00Z")),
                 "{}",
                 id.storage_key()
@@ -795,7 +797,7 @@ mod tests {
         let today = calculate_budget_state(BudgetPeriod::Today, usd(4), usd(10_000), None);
         let account = ProviderSnapshot {
             account_id: "openai-platform-local".to_owned(),
-            source: ProviderSource::connection(ProviderConnectionId::OPENAI_PLATFORM),
+            source: ProviderSource::connection(ProviderConnectionId::OpenAiPlatform),
             history_owner: None,
             status: today.status,
             today,
@@ -1156,7 +1158,11 @@ mod tests {
             serde_json::from_str(envelope["budgetDeclarationsJson"].as_str().unwrap()).unwrap();
         let current_day =
             json!({"periods": ["today", "week", "month"], "spendCoverage": "currentDay"});
-        let none = json!({"periods": [], "spendCoverage": "currentDay"});
+        let with_floor = |mut declaration: Value, seconds| {
+            declaration["automaticPollMinimumSeconds"] = json!(seconds);
+            declaration
+        };
+        let none = with_floor(json!({"periods": [], "spendCoverage": "currentDay"}), 300);
         assert_eq!(
             envelope,
             json!({"status": "success", "budgetDeclarationsJson": envelope["budgetDeclarationsJson"]})
@@ -1165,11 +1171,11 @@ mod tests {
             declarations,
             json!({
                 "openai.plan": none,
-                "openai.platform": current_day,
+                "openai.platform": with_floor(current_day.clone(), 300),
                 "anthropic.plan": none,
-                "anthropic.platform": {"periods": ["week", "month"], "spendCoverage": "completedDays"},
+                "anthropic.platform": with_floor(json!({"periods": ["week", "month"], "spendCoverage": "completedDays"}), 60),
                 "cursor.plan": none,
-                "cursor.platform": current_day,
+                "cursor.platform": with_floor(current_day.clone(), 300),
                 "mock.plan": current_day,
             })
         );

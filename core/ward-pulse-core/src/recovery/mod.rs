@@ -78,9 +78,7 @@ pub fn reconcile_plan_recoveries(
         }
     }
     for entry in &mut remembered {
-        let current = snapshot
-            .accounts
-            .iter()
+        let current = recovery_accounts(snapshot)
             .find(|account| {
                 account.account_id == entry.key.account_id
                     && account.history_owner == entry.key.history_owner
@@ -104,7 +102,7 @@ pub fn reconcile_plan_recoveries(
         if !pending.iter().any(|previous| previous.key == entry.key) {
             continue;
         }
-        let mut accounts = snapshot.accounts.iter().filter(|account| {
+        let mut accounts = recovery_accounts(snapshot).filter(|account| {
             account.account_id == entry.key.account_id
                 && account.history_owner == entry.key.history_owner
         });
@@ -139,6 +137,14 @@ pub fn reconcile_plan_recoveries(
         pending: remembered,
         recoveries,
     }
+}
+
+fn recovery_accounts(snapshot: &DashboardSnapshot) -> impl Iterator<Item = &ProviderSnapshot> {
+    snapshot.accounts.iter().filter(|account| {
+        account
+            .source
+            .can_observe_recovery(account.history_owner.as_ref())
+    })
 }
 
 fn applicable_capacity_is_usable(account: &ProviderSnapshot, entry: &PendingRecovery) -> bool {
@@ -221,9 +227,7 @@ pub struct PlanRecovery {
 
 /// Plan windows with nothing left in them — what to remember until the next poll.
 pub fn exhausted_windows(snapshot: &DashboardSnapshot) -> Vec<WindowKey> {
-    snapshot
-        .accounts
-        .iter()
+    recovery_accounts(snapshot)
         .flat_map(|account| {
             account
                 .allowances
@@ -767,6 +771,40 @@ mod tests {
         // Legacy history stays unbound rather than being adopted on first sync.
         next.history_owner = Some(owner);
         assert!(plan_recoveries(&[key("fixed-id", "weekly")], &snapshot(vec![next])).is_empty());
+    }
+
+    #[test]
+    fn new_plan_siblings_require_their_own_bound_recovery_owner() {
+        use crate::model::{ProviderConnectionId, ProviderSource};
+
+        let apps = ProviderConnectionId::GoogleGeminiAppsPlan;
+        let antigravity = ProviderConnectionId::GoogleAntigravityPlan;
+        let mut exhausted = account("shared-account", vec![allowance("weekly", Some(100.0))]);
+        exhausted.source = ProviderSource::connection(apps);
+        let mut available = account("shared-account", vec![allowance("weekly", Some(20.0))]);
+        available.source = ProviderSource::connection(antigravity);
+
+        assert!(exhausted_windows(&snapshot(vec![exhausted.clone()])).is_empty());
+        let legacy = key("shared-account", "weekly");
+        assert!(plan_recoveries(&[legacy], &snapshot(vec![available.clone()])).is_empty());
+
+        // Even the same credential digest belongs to separate history partitions.
+        let owner = |id: ProviderConnectionId| HistoryOwner {
+            connection: id.storage_key().into(),
+            identity: "a".repeat(64),
+        };
+        exhausted.history_owner = Some(owner(apps));
+        let remembered = exhausted_windows(&snapshot(vec![exhausted]));
+        assert_eq!(remembered.len(), 1);
+        for sibling_owner in [Some(owner(antigravity)), Some(owner(apps))] {
+            available.history_owner = sibling_owner;
+            assert!(plan_recoveries(&remembered, &snapshot(vec![available.clone()])).is_empty());
+        }
+
+        available.source = ProviderSource::connection(apps);
+        let recoveries = plan_recoveries(&remembered, &snapshot(vec![available]));
+        assert_eq!(recoveries.len(), 1);
+        assert_eq!(recoveries[0].history_owner, Some(owner(apps)));
     }
 
     #[test]

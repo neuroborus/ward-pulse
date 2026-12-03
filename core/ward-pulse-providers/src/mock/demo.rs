@@ -170,8 +170,7 @@ fn multi_provider_dashboard(
         .collect();
     if matches!(variant, DemoVariant::Product) {
         accounts.retain(|account| {
-            account.source.origin()
-                != SourceOrigin::Connection(ProviderConnectionId::ANTHROPIC_PLAN)
+            account.source.origin() != SourceOrigin::Connection(ProviderConnectionId::AnthropicPlan)
         });
     }
 
@@ -179,7 +178,7 @@ fn multi_provider_dashboard(
     if let (280, Some(anchor), DemoVariant::Debug) = (seed, anchor, variant) {
         for account in &mut accounts {
             match account.source.origin() {
-                SourceOrigin::Connection(ProviderConnectionId::OPENAI_PLAN) => {
+                SourceOrigin::Connection(ProviderConnectionId::OpenAiPlan) => {
                     if let Some(window) = account
                         .allowances
                         .iter_mut()
@@ -189,7 +188,7 @@ fn multi_provider_dashboard(
                         window.status = percent_status(window.used_percent);
                     }
                 }
-                SourceOrigin::Connection(ProviderConnectionId::ANTHROPIC_PLAN) => {
+                SourceOrigin::Connection(ProviderConnectionId::AnthropicPlan) => {
                     if let Some(window) = account
                         .allowances
                         .iter_mut()
@@ -201,7 +200,7 @@ fn multi_provider_dashboard(
                         window.status = percent_status(window.used_percent);
                     }
                 }
-                SourceOrigin::Connection(ProviderConnectionId::CURSOR_PLAN) => {
+                SourceOrigin::Connection(ProviderConnectionId::CursorPlan) => {
                     account
                         .allowances
                         .retain(|meter| meter.id != "cursor-on-demand");
@@ -402,10 +401,9 @@ fn budget_target(budget: &BudgetState, drawn: f64) -> Option<(Money, f64)> {
 /// only its known periods decide health; with none known it keeps the adapter status.
 fn worst_budget_status(account: &ProviderSnapshot) -> ProviderStatus {
     let completed_days = match account.source.origin() {
-        SourceOrigin::Connection(id) => {
-            connection_capabilities(id).budget_spend_coverage == BudgetSpendCoverage::CompletedDays
-        }
-        SourceOrigin::Mock | SourceOrigin::UnresolvedLegacy => false,
+        SourceOrigin::Connection(id) => connection_capabilities(id)
+            .is_some_and(|caps| caps.budget_spend_coverage == BudgetSpendCoverage::CompletedDays),
+        SourceOrigin::Mock | SourceOrigin::Unresolved => false,
     };
     let statuses: Vec<_> = [&account.today, &account.week, &account.month]
         .into_iter()

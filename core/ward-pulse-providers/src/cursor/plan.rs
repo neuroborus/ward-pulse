@@ -177,7 +177,7 @@ pub fn cursor_plan_snapshot_from_report_json(
             account_id: report
                 .account_id
                 .unwrap_or_else(|| "cursor-local".to_string()),
-            source: ProviderSource::connection(ProviderConnectionId::CURSOR_PLAN),
+            source: ProviderSource::connection(ProviderConnectionId::CursorPlan),
             history_owner: None,
             status,
             today: unknown_budget(BudgetPeriod::Today),

@@ -1,7 +1,10 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:ward_pulse_bindings/ward_pulse_bindings.dart'
+    show loadBudgetDeclarationsJson;
+
 import '../dashboard/dashboard_models.dart';
-import 'provider_connection.dart';
 
 /// Source key of the bundled mock data, which has no Providers connection.
 const mockBudgetSourceKey = 'mock.plan';
@@ -21,11 +24,15 @@ final class BudgetDeclaration {
   BudgetDeclaration({
     required Iterable<String> periods,
     required this.spendCoverage,
+    this.automaticPollMinimum,
   }) : periods = List.unmodifiable(periods);
 
   /// [BudgetState.period] names in display order.
   final List<String> periods;
   final BudgetSpendCoverage spendCoverage;
+
+  /// Null for sources without automatic polling.
+  final Duration? automaticPollMinimum;
 }
 
 /// Each source's [BudgetDeclaration], keyed by connection storage key.
@@ -35,6 +42,15 @@ final class BudgetDeclaration {
 final class BudgetDeclarations {
   BudgetDeclarations(Map<String, BudgetDeclaration> bySource)
     : _bySource = Map.unmodifiable(bySource);
+
+  /// Shared per-isolate declaration feed for foreground and headless work.
+  static BudgetDeclarations get current => debugOverride ?? _current;
+  static final _current = BudgetDeclarations.fromJson(
+    loadBudgetDeclarationsJson(),
+  );
+
+  @visibleForTesting
+  static BudgetDeclarations? debugOverride;
 
   /// Parses `loadBudgetDeclarationsJson()` output.
   factory BudgetDeclarations.fromJson(String json) {
@@ -57,35 +73,31 @@ final class BudgetDeclarations {
   bool countsCompletedDays(String sourceKey) =>
       _bySource[sourceKey]?.spendCoverage == BudgetSpendCoverage.completedDays;
 
+  Duration? automaticPollMinimumOf(String sourceKey) =>
+      _bySource[sourceKey]?.automaticPollMinimum;
+
   /// The source whose declaration speaks for [account], or null.
-  ///
-  /// An explicit connection key must belong to the account's provider token;
-  /// without one, only tokens that name a single source resolve.
   String? sourceKeyOf(ProviderSnapshot account) {
-    final key = account.connection;
-    if (key == null) {
-      return switch (account.provider) {
-        'openai' => ProviderConnections.openAiPlatform.storageKey,
-        'codex' => ProviderConnections.codexPlan.storageKey,
-        'mock' => mockBudgetSourceKey,
-        _ => null,
-      };
+    if (account.provider == 'mock' &&
+        (account.connection == null ||
+            account.connection == mockBudgetSourceKey)) {
+      return mockBudgetSourceKey;
     }
-    final provider =
-        key == mockBudgetSourceKey
-            ? 'mock'
-            : ProviderConnectionId.fromStorageKey(key)?.legacyProvider;
-    return provider == account.provider ? key : null;
+    return account.source?.storageKey;
   }
 }
 
-BudgetDeclaration _declarationFromJson(Map<String, dynamic> json) =>
-    BudgetDeclaration(
-      periods: (json['periods'] as List).cast<String>(),
-      spendCoverage: BudgetSpendCoverage.values.byName(
-        json['spendCoverage'] as String,
-      ),
-    );
+BudgetDeclaration _declarationFromJson(Map<String, dynamic> json) {
+  final seconds = json['automaticPollMinimumSeconds'];
+  return BudgetDeclaration(
+    periods: (json['periods'] as List).cast<String>(),
+    spendCoverage: BudgetSpendCoverage.values.byName(
+      json['spendCoverage'] as String,
+    ),
+    automaticPollMinimum:
+        seconds is int && seconds > 0 ? Duration(seconds: seconds) : null,
+  );
+}
 
 /// `Through YYYY-MM-DD UTC`: the last UTC day a completed-days source counted.
 String budgetCoverageText(DateTime endExclusive) {

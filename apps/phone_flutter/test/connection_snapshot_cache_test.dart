@@ -121,6 +121,101 @@ void main() {
         (_) =>
             const DashboardLoadException(issue: DashboardSyncIssue.rateLimited),
   );
+  test(
+    'changing a scoped credential fences a late report and keeps its sibling',
+    () async {
+      const first = ProviderConnectionId.googleGeminiAppsPlan;
+      const second = ProviderConnectionId.googleAntigravityPlan;
+      ConnectionCredentialStorage scoped(
+        ProviderConnectionId source,
+        String owner,
+      ) => ConnectionCredentialStorage(
+        connection: source.storageKey,
+        legacyKey: 'wardpulse.${source.storageKey}.secret',
+        principal: (bundle) => (jsonDecode(bundle) as Map)['scope'] as String,
+        storage: secure,
+        platform: bridge.platform(owner),
+      );
+      String bundle(String scope) =>
+          jsonEncode({'scope': scope, 'credential': 'synthetic-credential'});
+
+      final encoded =
+          File(
+            '../../fixtures/snapshots/dashboard_google.json',
+          ).readAsStringSync();
+      final sample = DashboardSnapshot.fromJsonString(encoded);
+      DashboardSnapshot report(ProviderConnectionId source) =>
+          sample.withAccounts([
+            ProviderSnapshot.fromJson({
+              ...sample.accounts.single.toJson(),
+              'connection': source.storageKey,
+            }),
+          ]);
+
+      ConnectionSnapshotCache cache(
+        ProviderConnectionId source,
+        ConnectionCredentialStorage store,
+        String owner,
+      ) => ConnectionSnapshotCache(
+        connection: source.storageKey,
+        platform: bridge.platform(owner),
+        readCredentialVersion: () async => (await store.read())?.version,
+      );
+
+      final foreground = scoped(first, 'foreground');
+      final headless = scoped(first, 'headless');
+      final sibling = scoped(second, 'sibling');
+      final firstCache = cache(first, foreground, 'foreground');
+      final siblingCache = cache(second, sibling, 'sibling');
+      await foreground.write(bundle('scope-a'));
+      await sibling.write(bundle('scope-a'));
+      final original = (await foreground.read())!.version;
+      final siblingVersion = (await sibling.read())!.version;
+      expect(await firstCache.store(report(first), original), isTrue);
+      expect(await siblingCache.store(report(second), siblingVersion), isTrue);
+      expect(
+        (await firstCache.capture()).snapshot!.accounts.single.historyOwner,
+        isNot(
+          (await siblingCache.capture()).snapshot!.accounts.single.historyOwner,
+        ),
+      );
+
+      final entered = Completer<void>();
+      final response = Completer<void>();
+      final lateResult = headless.serializeFetch(() async {
+        final version = (await headless.read())!.version;
+        entered.complete();
+        await response.future;
+        return cache(
+          first,
+          headless,
+          'headless',
+        ).storeOrdered(report(first), version);
+      });
+
+      try {
+        await Future.any([entered.future, lateResult.then<void>((_) {})]);
+        await foreground.write(bundle('scope-b'));
+        final replacement = (await foreground.read())!;
+        expect(replacement.value, bundle('scope-b'));
+        expect(replacement.version.generation, isNot(original.generation));
+        expect(
+          replacement.version.values['identity'],
+          isNot(original.values['identity']),
+        );
+        expect((await firstCache.capture()).snapshot, isNull);
+        expect((await sibling.read())!.version.values, siblingVersion.values);
+        expect(
+          (await siblingCache.capture()).snapshot!.accounts.single.source,
+          second,
+        );
+      } finally {
+        response.complete();
+        expect((await lateResult).status, SnapshotWriteStatus.superseded);
+      }
+    },
+  );
+
   AutomaticPollContext automatic() => AutomaticPollContext(
     readInterval: () async => const Duration(minutes: 5),
   );
@@ -2038,13 +2133,13 @@ void main() {
           wrongAccount[field] =
               field == 'provider'
                   ? 'mock'
-                  : ProviderConnectionId(
-                    provider: id.provider,
-                    kind:
-                        id.kind == ConnectionKind.plan
-                            ? ConnectionKind.platform
-                            : ConnectionKind.plan,
-                  ).storageKey;
+                  : ProviderConnectionId.values
+                      .firstWhere(
+                        (sibling) =>
+                            sibling.provider == id.provider &&
+                            sibling.kind != id.kind,
+                      )
+                      .storageKey;
           final rejected = DashboardSnapshot.fromJson(wrong);
           expect(
             snapshots.owns(rejected),

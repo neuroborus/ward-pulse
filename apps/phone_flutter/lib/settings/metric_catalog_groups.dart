@@ -138,11 +138,7 @@ ProviderConnectionId? _connectionOfAllowanceProvider(String? provider) {
 String _connectionHeading(ProviderConnectionId connection) {
   return switch (connection.kind) {
     ConnectionKind.platform => providerFamilyLabel(connection.provider),
-    ConnectionKind.plan => switch (connection.provider) {
-      ProviderFamily.openai => 'Codex',
-      ProviderFamily.anthropic => 'Claude',
-      ProviderFamily.cursor => 'Cursor',
-    },
+    ConnectionKind.plan => providerDisplayLabel(connection.wireProvider),
   };
 }
 

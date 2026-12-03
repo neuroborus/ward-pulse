@@ -1,14 +1,9 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'provider_connection.dart';
 import 'provider_connection_row.dart';
 
-/// Claude plan sign-in, token refresh and reporting run only in Debug builds.
-///
-/// Profile and Release builds pause the connection, with the same Debug
-/// criterion as Mock data. No runtime setting reenables it.
-const claudePlanPausedInBuild = !kDebugMode;
+export 'claude_plan_policy.dart' show claudePlanPausedInBuild;
 
 const claudePlanPauseExplanation =
     'Claude plan sign-in and monitoring are paused. '

@@ -34,6 +34,7 @@ Future<void> main() async {
       codexAccountService: live.codexAccountService,
       claudeAccountService: live.claudeAccountService,
       claudePlanPaused: live.claudePlanPaused,
+      enabledConnections: live.enabledConnections,
       refreshIntervalStore: SecureRefreshIntervalPreferenceStore(),
       watchRingPreferenceStore: SecureWatchRingPreferenceStore(),
       phoneWidgetPreferenceStore: SecurePhoneWidgetPreferenceStore(),

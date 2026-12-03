@@ -165,7 +165,7 @@ pub fn openai_provider_snapshot_from_report_json(
     let month = report.budget_state(BudgetPeriod::Month, report.month_start, &cost_by_bucket)?;
     let provider_snapshot = ProviderSnapshot {
         account_id: report.account_id,
-        source: ProviderSource::connection(ProviderConnectionId::OPENAI_PLATFORM),
+        source: ProviderSource::connection(ProviderConnectionId::OpenAiPlatform),
         history_owner: None,
         status: ProviderStatus::Ok,
         today,

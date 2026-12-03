@@ -241,7 +241,7 @@ final class _WardPulseBindings {
     );
   }
 
-  /// Budget periods and spend coverage each source declares, by connection.
+  /// Budget periods, spend coverage and optional automatic floor by connection.
   String loadBudgetDeclarationsJson() {
     return _decodeResultJson(
       _budgetDeclarationsResultJson(),
@@ -357,8 +357,7 @@ String reconcilePlanRecoveriesJson(String snapshotJson, String pendingJson) {
   return _bindings.reconcilePlanRecoveriesJson(snapshotJson, pendingJson);
 }
 
-/// Each source's declared budget periods and spend coverage, keyed by
-/// connection storage key.
+/// Each source's budget and automatic polling declarations by connection.
 String loadBudgetDeclarationsJson() {
   return _bindings.loadBudgetDeclarationsJson();
 }

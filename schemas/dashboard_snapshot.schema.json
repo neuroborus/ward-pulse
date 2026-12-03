@@ -115,7 +115,7 @@
       "enum": ["ok", "warning", "error", "rateLimited", "authRequired", "stale", "unknown"]
     },
     "providerKind": {
-      "enum": ["openai", "codex", "claude", "cursor", "mock"]
+      "enum": ["openai", "codex", "claude", "cursor", "mock", "openrouter", "google", "deepseek"]
     },
     "creditSource": {
       "enum": ["provider", "promo", "manual", "unknown"]
@@ -251,7 +251,7 @@
         "connection": {
           "type": "string",
           "minLength": 1,
-          "description": "Owning connection key. Absent on snapshots built before adapters stamped it; alerts then fall back to the provider's plan."
+          "description": "Owning connection key. Legacy snapshots can omit it and retain their historical alert fallback. New provider tokens require a matching key to resolve a source."
         },
         "historyOwner": { "$ref": "#/$defs/historyOwner" },
         "status": { "$ref": "#/$defs/providerStatus" },

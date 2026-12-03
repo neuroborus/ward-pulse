@@ -16,6 +16,7 @@ import 'package:ward_pulse_phone/sync/codex_account_client.dart';
 import 'package:ward_pulse_phone/sync/data_mode.dart';
 import 'package:ward_pulse_phone/sync/provider_reporting.dart';
 
+import 'budget_declarations_test_support.dart';
 import 'connection_cache_test_support.dart';
 
 const _debug = DataModePolicy(debugBuild: true);
@@ -44,6 +45,7 @@ ClaudeAccountClient _claude(_Client client) => ClaudeAccountClient(
 );
 
 void main() {
+  setUp(injectBudgetDeclarations);
   group('operation fencing', () {
     test('a dispatch lease lasts only until the send is initiated', () async {
       final authority = MemoryDataModeAuthority();

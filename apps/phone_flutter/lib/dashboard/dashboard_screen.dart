@@ -1001,11 +1001,8 @@ class _ProviderDashboardSectionView extends StatelessWidget {
 /// Only catalog/provider copy is eligible: raw connection and account IDs stay
 /// private, and a sibling's data never supplies a missing connection identity.
 String _dashboardSourceLabel(ProviderSnapshot account) {
-  final connection = ProviderConnectionId.fromStorageKey(
-    account.connection ?? '',
-  );
-  if (connection != null &&
-      connection.provider == providerFamilyOf(account.provider)) {
+  final connection = account.connection == null ? null : account.source;
+  if (connection != null) {
     for (final metadata in providerConnectionCatalog()) {
       if (metadata.id == connection) {
         return metadata.sourceTitle;

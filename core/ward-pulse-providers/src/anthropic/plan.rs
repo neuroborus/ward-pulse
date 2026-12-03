@@ -177,7 +177,7 @@ pub fn claude_provider_snapshot_from_report_json(
             account_id: report
                 .account_id
                 .unwrap_or_else(|| "claude-local".to_string()),
-            source: ProviderSource::connection(ProviderConnectionId::ANTHROPIC_PLAN),
+            source: ProviderSource::connection(ProviderConnectionId::AnthropicPlan),
             history_owner: None,
             status,
             today: unknown_budget(BudgetPeriod::Today),

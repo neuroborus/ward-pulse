@@ -460,22 +460,29 @@ mod tests {
     }
 
     #[test]
-    fn six_sources_keep_their_exact_legacy_boundary() {
-        let tags = ["codex", "openai", "claude", "claude", "cursor", "cursor"];
-        let keys = [
-            "openai.plan",
-            "openai.platform",
-            "anthropic.plan",
-            "anthropic.platform",
-            "cursor.plan",
-            "cursor.platform",
+    fn sources_keep_distinct_keys_and_exact_wire_tokens() {
+        let cases = [
+            ("openai.plan", "codex"),
+            ("openai.platform", "openai"),
+            ("anthropic.plan", "claude"),
+            ("anthropic.platform", "claude"),
+            ("cursor.plan", "cursor"),
+            ("cursor.platform", "cursor"),
+            ("openrouter.plan", "openrouter"),
+            ("openrouter.platform", "openrouter"),
+            ("google.gemini-apps.plan", "google"),
+            ("google.antigravity.plan", "google"),
+            ("google.gemini-api.platform", "google"),
+            ("deepseek.plan", "deepseek"),
+            ("deepseek.platform", "deepseek"),
         ];
-        for ((id, tag), key) in ProviderConnectionId::ALL.into_iter().zip(tags).zip(keys) {
+        assert_eq!(cases.len(), ProviderConnectionId::ALL.len());
+        for (key, tag) in cases {
+            let id = ProviderConnectionId::from_storage_key(key).unwrap();
             assert_eq!(id.storage_key(), key);
-            assert_eq!(ProviderConnectionId::from_storage_key(key), Some(id));
             let source = ProviderSource::connection(id);
             assert_eq!(source.origin(), SourceOrigin::Connection(id));
-            assert_eq!(source.provider().family(), Some(id.family));
+            assert_eq!(source.provider().family(), Some(id.family()));
             let encoded = serde_json::to_value(&source).unwrap();
             assert_eq!(
                 encoded,
@@ -505,14 +512,14 @@ mod tests {
         for (tag, origin) in [
             (
                 "openai",
-                SourceOrigin::Connection(ProviderConnectionId::OPENAI_PLATFORM),
+                SourceOrigin::Connection(ProviderConnectionId::OpenAiPlatform),
             ),
             (
                 "codex",
-                SourceOrigin::Connection(ProviderConnectionId::OPENAI_PLAN),
+                SourceOrigin::Connection(ProviderConnectionId::OpenAiPlan),
             ),
-            ("claude", SourceOrigin::UnresolvedLegacy),
-            ("cursor", SourceOrigin::UnresolvedLegacy),
+            ("claude", SourceOrigin::Unresolved),
+            ("cursor", SourceOrigin::Unresolved),
             ("mock", SourceOrigin::Mock),
         ] {
             for connection in [
@@ -528,7 +535,7 @@ mod tests {
                 }
                 let snapshot: ProviderSnapshot = serde_json::from_value(value.clone()).unwrap();
                 let expected = if connection.as_ref().is_some_and(|c| c.is_string()) {
-                    SourceOrigin::UnresolvedLegacy
+                    SourceOrigin::Unresolved
                 } else {
                     origin
                 };
@@ -543,11 +550,11 @@ mod tests {
                 };
                 assert_eq!(
                     snapshot.source.alert_connection(),
-                    if connection.as_ref().is_some_and(|c| c.is_string()) {
+                    Some(if connection.as_ref().is_some_and(|c| c.is_string()) {
                         "future.source"
                     } else {
                         fallback
-                    }
+                    })
                 );
                 if connection == Some(serde_json::Value::Null) {
                     value.as_object_mut().unwrap().remove("connection");
@@ -557,9 +564,25 @@ mod tests {
         }
         let mismatched = serde_json::json!({"provider": "claude", "connection": "openai.plan"});
         let source: ProviderSource = serde_json::from_value(mismatched.clone()).unwrap();
-        assert_eq!(source.origin(), SourceOrigin::UnresolvedLegacy);
+        assert_eq!(source.origin(), SourceOrigin::Unresolved);
         assert_eq!(source.provider().family(), Some(ProviderFamily::Anthropic));
         assert_eq!(serde_json::to_value(source).unwrap(), mismatched);
+    }
+
+    #[test]
+    fn explicit_google_snapshot_round_trips() {
+        let encoded: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../fixtures/snapshots/dashboard_google.json"
+        ))
+        .unwrap();
+        let snapshot: DashboardSnapshot = serde_json::from_value(encoded.clone()).unwrap();
+        let account = &snapshot.accounts[0];
+        assert_eq!(
+            account.source.origin(),
+            SourceOrigin::Connection(ProviderConnectionId::GoogleGeminiApiPlatform)
+        );
+        assert_eq!(account.buckets[0].requests, Some(12));
+        assert_eq!(serde_json::to_value(snapshot).unwrap(), encoded);
     }
 
     #[test]
@@ -569,6 +592,9 @@ mod tests {
             ("codex", Some(ProviderFamily::OpenAi)),
             ("claude", Some(ProviderFamily::Anthropic)),
             ("cursor", Some(ProviderFamily::Cursor)),
+            ("openrouter", Some(ProviderFamily::OpenRouter)),
+            ("google", Some(ProviderFamily::Google)),
+            ("deepseek", Some(ProviderFamily::DeepSeek)),
             ("mock", None),
         ] {
             let value = serde_json::json!({"id": "account", "provider": tag, "displayName": "Local", "workspaceName": null, "maskedCredential": null, "enabled": true, "budget": null});

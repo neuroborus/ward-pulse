@@ -1445,7 +1445,7 @@ void main() {
       ];
       await show(tester, snapshotOf(accounts.reversed.toList()));
 
-      for (final family in ProviderFamily.values) {
+      for (final family in cases.map((entry) => entry.$1.provider).toSet()) {
         expect(find.text(providerFamilyLabel(family)), findsOneWidget);
       }
       expect(find.byType(Badge), findsNothing);

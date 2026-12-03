@@ -200,7 +200,7 @@ pub fn anthropic_provider_snapshot_from_report_json(
         generated_at: report.generated_at.clone(),
         provider_snapshot: ProviderSnapshot {
             account_id: report.account_id,
-            source: ProviderSource::connection(ProviderConnectionId::ANTHROPIC_PLATFORM),
+            source: ProviderSource::connection(ProviderConnectionId::AnthropicPlatform),
             history_owner: None,
             status: ProviderStatus::Ok,
             today,

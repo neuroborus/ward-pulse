@@ -153,7 +153,7 @@ pub fn cursor_platform_snapshot_from_report_json(
         generated_at: report.generated_at.clone(),
         provider_snapshot: ProviderSnapshot {
             account_id: report.account_id,
-            source: ProviderSource::connection(ProviderConnectionId::CURSOR_PLATFORM),
+            source: ProviderSource::connection(ProviderConnectionId::CursorPlatform),
             history_owner: None,
             status,
             today: calculate_budget_state(BudgetPeriod::Today, spend[0].clone(), None, None),

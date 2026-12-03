@@ -1,12 +1,8 @@
 import '../sync/poll_cadence.dart';
+import 'claude_plan_policy.dart';
 
-/// Homogeneous phone-side connection identity for Settings and display metadata.
-///
-/// Each provider exposes up to two connection kinds (`plan` and `platform`). The
-/// optional [ProviderConnection.displayName] is plain metadata for API-key
-/// connections and feeds the product `ProviderAccount.display_name` concept
-/// without traveling to the watch or into secure credential values.
-enum ProviderFamily { openai, anthropic, cursor }
+/// A presentation group shared by sources with independent authorization.
+enum ProviderFamily { openai, anthropic, cursor, openrouter, google, deepseek }
 
 enum ConnectionKind { plan, platform }
 
@@ -20,72 +16,145 @@ String? validateAnthropicReportingKey(String value) =>
         ? 'Replace this Console Admin key.'
         : null;
 
-final class ProviderConnectionId {
-  const ProviderConnectionId({required this.provider, required this.kind});
+/// A reporting source, independent of its presentation family and kind.
+enum ProviderConnectionId {
+  codexPlan(ProviderFamily.openai, ConnectionKind.plan, 'openai.plan', 'codex'),
+  openAiPlatform(
+    ProviderFamily.openai,
+    ConnectionKind.platform,
+    'openai.platform',
+    'openai',
+  ),
+  claudePlan(
+    ProviderFamily.anthropic,
+    ConnectionKind.plan,
+    'anthropic.plan',
+    'claude',
+  ),
+  anthropicPlatform(
+    ProviderFamily.anthropic,
+    ConnectionKind.platform,
+    'anthropic.platform',
+    'claude',
+  ),
+  cursorPlan(
+    ProviderFamily.cursor,
+    ConnectionKind.plan,
+    'cursor.plan',
+    'cursor',
+  ),
+  cursorPlatform(
+    ProviderFamily.cursor,
+    ConnectionKind.platform,
+    'cursor.platform',
+    'cursor',
+  ),
+  openRouterPlan(
+    ProviderFamily.openrouter,
+    ConnectionKind.plan,
+    'openrouter.plan',
+    'openrouter',
+  ),
+  openRouterPlatform(
+    ProviderFamily.openrouter,
+    ConnectionKind.platform,
+    'openrouter.platform',
+    'openrouter',
+  ),
+  googleGeminiAppsPlan(
+    ProviderFamily.google,
+    ConnectionKind.plan,
+    'google.gemini-apps.plan',
+    'google',
+  ),
+  googleAntigravityPlan(
+    ProviderFamily.google,
+    ConnectionKind.plan,
+    'google.antigravity.plan',
+    'google',
+  ),
+  googleGeminiApiPlatform(
+    ProviderFamily.google,
+    ConnectionKind.platform,
+    'google.gemini-api.platform',
+    'google',
+  ),
+  deepSeekPlan(
+    ProviderFamily.deepseek,
+    ConnectionKind.plan,
+    'deepseek.plan',
+    'deepseek',
+  ),
+  deepSeekPlatform(
+    ProviderFamily.deepseek,
+    ConnectionKind.platform,
+    'deepseek.platform',
+    'deepseek',
+  );
+
+  const ProviderConnectionId(
+    this.provider,
+    this.kind,
+    this.storageKey,
+    this.wireProvider,
+  );
 
   final ProviderFamily provider;
   final ConnectionKind kind;
+  final String storageKey;
+  final String wireProvider;
 
-  String get storageKey => '${provider.name}.${kind.name}';
+  static final _byKey = {for (final id in values) id.storageKey: id};
 
-  /// Inverse of [storageKey]; null when the key names no known connection.
-  static ProviderConnectionId? fromStorageKey(String key) {
-    final parts = key.split('.');
-    if (parts.length != 2) {
-      return null;
+  /// Decodes a key, including reserved sources with no phone route.
+  static ProviderConnectionId? fromStorageKey(String key) => _byKey[key];
+
+  /// Resolves an account source, with historical inference for unique tokens.
+  static ProviderConnectionId? fromSnapshot(String provider, String? key) {
+    if (key == null) {
+      return switch (provider) {
+        'openai' => openAiPlatform,
+        'codex' => codexPlan,
+        _ => null,
+      };
     }
-    final provider = ProviderFamily.values.asNameMap()[parts.first];
-    final kind = ConnectionKind.values.asNameMap()[parts.last];
-    if (provider == null || kind == null) {
-      return null;
-    }
-    return ProviderConnectionId(provider: provider, kind: kind);
+    final id = fromStorageKey(key);
+    return id?.wireProvider == provider ? id : null;
   }
 
-  /// Compatibility provider token carried by accounts this connection owns.
-  String get legacyProvider => switch ((provider, kind)) {
-    (ProviderFamily.openai, ConnectionKind.plan) => 'codex',
-    (ProviderFamily.openai, ConnectionKind.platform) => 'openai',
-    (ProviderFamily.anthropic, _) => 'claude',
-    (ProviderFamily.cursor, _) => 'cursor',
+  /// Matches historical alert routing while requiring new tokens to name a source.
+  static String? alertKey(String provider, String? key) {
+    final fallback = _legacyAlertKey(provider);
+    if (key == null) return fallback;
+    final id = fromStorageKey(key);
+    if (fallback == null ||
+        (id != null && _legacyAlertKey(id.wireProvider) == null)) {
+      return id?.wireProvider == provider ? key : null;
+    }
+    return key;
+  }
+
+  static bool usesLegacyIdentity(String provider) =>
+      _legacyAlertKey(provider) != null;
+
+  static String? _legacyAlertKey(String provider) => switch (provider) {
+    'codex' => codexPlan.storageKey,
+    'openai' => openAiPlatform.storageKey,
+    'claude' => claudePlan.storageKey,
+    'cursor' => cursorPlan.storageKey,
+    'mock' => 'mock.plan',
+    _ => null,
   };
-
-  @override
-  bool operator ==(Object other) =>
-      other is ProviderConnectionId &&
-      other.provider == provider &&
-      other.kind == kind;
-
-  @override
-  int get hashCode => Object.hash(provider, kind);
 }
 
 /// Canonical connection identities shared by Settings, storage, and sync.
 abstract final class ProviderConnections {
-  static const codexPlan = ProviderConnectionId(
-    provider: ProviderFamily.openai,
-    kind: ConnectionKind.plan,
-  );
-  static const openAiPlatform = ProviderConnectionId(
-    provider: ProviderFamily.openai,
-    kind: ConnectionKind.platform,
-  );
-  static const claudePlan = ProviderConnectionId(
-    provider: ProviderFamily.anthropic,
-    kind: ConnectionKind.plan,
-  );
-  static const anthropicPlatform = ProviderConnectionId(
-    provider: ProviderFamily.anthropic,
-    kind: ConnectionKind.platform,
-  );
-  static const cursorPlan = ProviderConnectionId(
-    provider: ProviderFamily.cursor,
-    kind: ConnectionKind.plan,
-  );
-  static const cursorPlatform = ProviderConnectionId(
-    provider: ProviderFamily.cursor,
-    kind: ConnectionKind.platform,
-  );
+  static const codexPlan = ProviderConnectionId.codexPlan;
+  static const openAiPlatform = ProviderConnectionId.openAiPlatform;
+  static const claudePlan = ProviderConnectionId.claudePlan;
+  static const anthropicPlatform = ProviderConnectionId.anthropicPlatform;
+  static const cursorPlan = ProviderConnectionId.cursorPlan;
+  static const cursorPlatform = ProviderConnectionId.cursorPlatform;
 }
 
 final class ProviderConnection {
@@ -189,6 +258,18 @@ List<ProviderConnection> providerConnectionCatalog({
   ];
 }
 
+/// Effective registrations shared by repository wiring and automatic polling.
+Set<ProviderConnectionId> livePhoneConnections({
+  bool claudePlanPaused = claudePlanPausedInBuild,
+}) => Set.unmodifiable([
+  ProviderConnections.codexPlan,
+  ProviderConnections.openAiPlatform,
+  if (!claudePlanPaused) ProviderConnections.claudePlan,
+  ProviderConnections.anthropicPlatform,
+  ProviderConnections.cursorPlan,
+  ProviderConnections.cursorPlatform,
+]);
+
 /// The family a snapshot's provider belongs to, or `null` for one this build
 /// does not know.
 ///
@@ -197,13 +278,15 @@ List<ProviderConnection> providerConnectionCatalog({
 /// Providers tab shows one card per family, so this is how account data reaches
 /// the card that speaks for it.
 ///
-/// The pickers read the same strings one step finer, down to the connection
-/// (`metric_catalog_groups.dart`). A new provider belongs in both.
+/// Family recognition does not qualify a source or register a phone route.
 ProviderFamily? providerFamilyOf(String provider) {
   return switch (provider) {
     'openai' || 'codex' => ProviderFamily.openai,
     'anthropic' || 'claude' => ProviderFamily.anthropic,
     'cursor' => ProviderFamily.cursor,
+    'openrouter' => ProviderFamily.openrouter,
+    'google' => ProviderFamily.google,
+    'deepseek' => ProviderFamily.deepseek,
     _ => null,
   };
 }
@@ -213,6 +296,9 @@ String providerFamilyLabel(ProviderFamily provider) {
     ProviderFamily.openai => 'OpenAI',
     ProviderFamily.anthropic => 'Anthropic',
     ProviderFamily.cursor => 'Cursor',
+    ProviderFamily.openrouter => 'OpenRouter',
+    ProviderFamily.google => 'Google',
+    ProviderFamily.deepseek => 'DeepSeek',
   };
 }
 

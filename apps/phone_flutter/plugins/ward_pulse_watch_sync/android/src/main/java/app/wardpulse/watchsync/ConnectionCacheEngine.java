@@ -29,8 +29,11 @@ public final class ConnectionCacheEngine {
         Map<String, String> read();
         boolean commit(Map<String, String> values);
     }
+    // Lifecycle namespaces, independent of adapter and phone route registration.
     private static final Set<String> CONNECTIONS = new HashSet<>(Arrays.asList(
-        "openai.plan", "openai.platform", "anthropic.plan", "anthropic.platform", "cursor.plan", "cursor.platform"));
+        "openai.plan", "openai.platform", "anthropic.plan", "anthropic.platform", "cursor.plan", "cursor.platform",
+        "openrouter.plan", "openrouter.platform", "google.gemini-apps.plan", "google.antigravity.plan",
+        "google.gemini-api.platform", "deepseek.plan", "deepseek.platform"));
     private static final List<String> NOTICE_KEYS = Arrays.asList("committedConnection", "rejectionEvent", "rejectionDismissed");
     private static final List<String> SNAPSHOT_KEYS = Arrays.asList(
         "snapshot", "snapshotAt", "snapshotVersion", "snapshotTimeUnit", "snapshotEra", "snapshotClockAt",

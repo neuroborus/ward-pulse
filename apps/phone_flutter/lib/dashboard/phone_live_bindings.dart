@@ -1,7 +1,4 @@
-import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-import 'package:ward_pulse_bindings/ward_pulse_bindings.dart'
-    show loadBudgetDeclarationsJson;
 
 import '../providers/budget_declarations.dart';
 import '../providers/connection_lifecycle.dart';
@@ -32,27 +29,28 @@ final class PhoneLiveBindings {
     required this.repository,
     this.rejectionNotices = const NativeConnectionRejectionNoticeStore(),
     this.claudePlanPaused = claudePlanPausedInBuild,
+    Set<ProviderConnectionId>? enabledConnections,
     this.cachePlatform = const MethodChannelConnectionCachePlatform(),
     Future<void> Function()? retireClaudePlan,
-  }) : _retireClaudePlan = retireClaudePlan;
+  }) : _retireClaudePlan = retireClaudePlan,
+       _enabledConnections = enabledConnections;
 
   /// Each source's declared budget periods, loaded once per isolate on first
   /// use; foreground and headless surfaces share this default.
   static BudgetDeclarations get budgetDeclarations =>
-      debugBudgetDeclarationsOverride ?? _budgetDeclarations;
-  static final _budgetDeclarations = BudgetDeclarations.fromJson(
-    loadBudgetDeclarationsJson(),
-  );
-
-  /// Replaces [budgetDeclarations] so tests never load them over FFI.
-  @visibleForTesting
-  static BudgetDeclarations? debugBudgetDeclarationsOverride;
+      BudgetDeclarations.current;
 
   final ProviderCredentialStore credentialStore;
   final CodexAccountService codexAccountService;
   final ClaudeAccountService claudeAccountService;
   final DashboardRepository repository;
   final ConnectionRejectionNoticeStore rejectionNotices;
+
+  final Set<ProviderConnectionId>? _enabledConnections;
+
+  Set<ProviderConnectionId> get enabledConnections =>
+      _enabledConnections ??
+      livePhoneConnections(claudePlanPaused: claudePlanPaused);
 
   /// The native engine these bindings prove provenance against.
   final ConnectionCachePlatform cachePlatform;
@@ -101,14 +99,8 @@ final class PhoneLiveBindings {
       platform: platform,
     );
     final caches = <String, ConnectionSnapshotCache>{};
-    for (final id in [
-      ProviderConnections.codexPlan,
-      ProviderConnections.openAiPlatform,
-      if (!claudePlanPaused) ProviderConnections.claudePlan,
-      ProviderConnections.anthropicPlatform,
-      ProviderConnections.cursorPlan,
-      ProviderConnections.cursorPlatform,
-    ]) {
+    final routes = livePhoneConnections(claudePlanPaused: claudePlanPaused);
+    for (final id in routes) {
       caches[id.storageKey] = ConnectionSnapshotCache(
         connection: id.storageKey,
         platform: platform,
@@ -127,21 +119,28 @@ final class PhoneLiveBindings {
     );
     // Paused builds keep the no-network service and register no Claude source.
     final ClaudeAccountService claudeAccountService =
-        claudePlanPaused
-            ? const EmptyClaudeAccountService()
-            : MobileClaudeAccountService(
+        routes.contains(ProviderConnections.claudePlan)
+            ? MobileClaudeAccountService(
               store: claudeStore,
               client: claudeClient,
-            );
-    final openAiAndCodex = codexDashboardRepository(
-      accountService: codexAccountService,
-      cache: caches[ProviderConnections.codexPlan.storageKey],
-      fallback: openAiDashboardRepository(
-        credentialStore: credentialStore,
-        client: openAiClient,
-        cache: caches[ProviderConnections.openAiPlatform.storageKey],
-      ),
-    );
+            )
+            : const EmptyClaudeAccountService();
+    final openAi =
+        routes.contains(ProviderConnections.openAiPlatform)
+            ? openAiDashboardRepository(
+              credentialStore: credentialStore,
+              client: openAiClient,
+              cache: caches[ProviderConnections.openAiPlatform.storageKey],
+            )
+            : const NoProvidersDashboardRepository();
+    final openAiAndCodex =
+        routes.contains(ProviderConnections.codexPlan)
+            ? codexDashboardRepository(
+              accountService: codexAccountService,
+              cache: caches[ProviderConnections.codexPlan.storageKey],
+              fallback: openAi,
+            )
+            : openAi;
     return PhoneLiveBindings(
       rejectionNotices: NativeConnectionRejectionNoticeStore(
         platform: platform,
@@ -151,6 +150,7 @@ final class PhoneLiveBindings {
       codexAccountService: codexAccountService,
       claudeAccountService: claudeAccountService,
       claudePlanPaused: claudePlanPaused,
+      enabledConnections: routes,
       cachePlatform: platform,
       retireClaudePlan: claudePlanPaused ? claudeStore.retire : null,
       repository: buildLiveProviderStack(
@@ -160,7 +160,8 @@ final class PhoneLiveBindings {
         cursorSessionClient: cursorClient,
         cursorReportingClient: cursorReportingClient,
         credentialStore: credentialStore,
-        claudeAccountService: claudePlanPaused ? null : claudeAccountService,
+        claudeAccountService: claudeAccountService,
+        enabledConnections: routes,
         openAiAndCodex: openAiAndCodex,
       ),
     );

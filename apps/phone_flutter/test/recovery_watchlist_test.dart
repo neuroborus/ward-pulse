@@ -30,6 +30,130 @@ void main() {
   setUp(AndroidFlutterLocalNotificationsPlugin.registerWith);
 
   test(
+    'unresolved new providers cannot claim ownership or schedule recovery',
+    () async {
+      final at = DateTime.utc(2026, 12, 3);
+      final source = _withAllowances(
+        DashboardSnapshot.fromJsonString(
+          File(
+            '../../fixtures/snapshots/dashboard_today.json',
+          ).readAsStringSync(),
+        ),
+        {'weekly': at.add(const Duration(hours: 1))},
+      );
+      final version = CredentialVersion({
+        'generation': '1',
+        'revision': '1',
+        'epoch': '0',
+        'identity': 'synthetic-owner',
+        'committedConnection': 'synthetic-connection',
+      });
+      final engine = _RecoveryEngine();
+
+      for (final connection in [null, 'google.future.plan', 'openai.plan']) {
+        final owner =
+            HistoryOwner.fromVersion(connection ?? 'openai.plan', version)!;
+        final account = {
+          ...source.accounts.single.toJson(),
+          'provider': 'google',
+          'connection': connection,
+        };
+        final unresolved = source.withAccounts([
+          ProviderSnapshot.fromJson(account),
+        ]);
+        final claimed = unresolved
+            .withAccounts([
+              ProviderSnapshot.fromJson({
+                ...account,
+                'historyOwner': owner.toJson(),
+              }),
+            ])
+            .withConnectionVersions({owner.connection: version.values});
+        expect(
+          await validateSnapshotSelection(claimed, engine),
+          isFalse,
+          reason: '$connection',
+        );
+        if (connection != null) {
+          expect(
+            await validateSnapshotSelection(
+              unresolved.withConnectionVersions({connection: version.values}),
+              engine,
+              allowUnstampedAccounts: true,
+            ),
+            isFalse,
+            reason: connection,
+          );
+        }
+
+        final store = _MemoryRecoveryWatchlistStore();
+        final wake = _RecordingWake();
+        await syncPlanRecoveries(
+          unresolved,
+          store,
+          const SilentRecoveryNotifier(),
+          wake,
+          now: () => at,
+          readWindows:
+              (snapshot) => [
+                for (final account in snapshot.accounts)
+                  (
+                    accountId: account.accountId,
+                    allowanceId: account.allowances.single.id,
+                    historyOwner: account.historyOwner,
+                  ),
+              ],
+          readRecoveries: (_, _) => [],
+          rethrowFailures: true,
+        );
+        expect(await store.read(), isEmpty, reason: '$connection');
+        expect(wake.booked, isEmpty, reason: '$connection');
+      }
+      expect(engine.proofs, isEmpty);
+      const sourceKey = 'google.gemini-apps.plan';
+      final matched = source
+          .withAccounts([
+            ProviderSnapshot.fromJson({
+              ...source.accounts.single.toJson(),
+              'provider': 'google',
+              'connection': sourceKey,
+              'historyOwner':
+                  HistoryOwner.fromVersion(sourceKey, version)!.toJson(),
+            }),
+          ])
+          .withConnectionVersions({sourceKey: version.values});
+      expect(await validateSnapshotSelection(matched, engine), isTrue);
+      expect(engine.proofs, hasLength(1));
+
+      final accepted = matched.accounts.single;
+      final siblings = matched.withAccounts([
+        accepted,
+        for (final owner in [null, accepted.historyOwner])
+          ProviderSnapshot.fromJson({
+            ...accepted.toJson(),
+            'connection': 'google.antigravity.plan',
+            'historyOwner': owner?.toJson(),
+          }),
+      ]);
+      var observations = 0;
+      await syncPlanRecoveries(
+        siblings,
+        _MemoryRecoveryWatchlistStore(),
+        const SilentRecoveryNotifier(),
+        _RecordingWake(),
+        readWindows: (snapshot) {
+          expect(snapshot.accounts, [accepted]);
+          observations++;
+          return [];
+        },
+        readRecoveries: (_, _) => [],
+        rethrowFailures: true,
+      );
+      expect(observations, 1);
+    },
+  );
+
+  test(
     'reconciliation persists context only in observed partitions before reload',
     () async {
       final storage = FakeSecureStorage();
@@ -78,6 +202,7 @@ void main() {
             ...source.accounts.first.toJson(),
             'accountId': 'a',
             'connection': owner.connection,
+            'provider': 'claude',
             'historyOwner': owner.toJson(),
           },
         ],
@@ -2201,6 +2326,7 @@ DashboardSnapshot _withAllowances(
         ...source.primaryAccount!.toJson(),
         'accountId': 'claude-local',
         'provider': 'claude',
+        'connection': null,
         'allowances': [
           for (final entry in resets.entries)
             {

@@ -133,17 +133,20 @@ Future<bool> validateSnapshotSelection(
     versions[outcome.connection.storageKey] = version.values;
   }
   for (final account in snapshot.accounts) {
-    final values = versions[account.connection];
+    final connection = account.lifecycleConnection;
+    if (connection == null &&
+        (account.historyOwner != null ||
+            versions.containsKey(account.connection))) {
+      return false;
+    }
+    final values = versions[connection];
     if (values != null && CredentialVersion(values).isAbsent) return false;
     // Cacheless reports can carry a credential version without a history owner.
     if (allowUnstampedAccounts && account.historyOwner == null) continue;
     final owner =
-        values == null || account.connection == null
+        values == null || connection == null
             ? null
-            : HistoryOwner.fromVersion(
-              account.connection!,
-              CredentialVersion(values),
-            );
+            : HistoryOwner.fromVersion(connection, CredentialVersion(values));
     if (account.historyOwner != owner) return false;
   }
   if (snapshot.snapshotOrdering.values.any(
@@ -201,12 +204,15 @@ final class ConnectionSnapshotCache {
   Future<bool> validSnapshot(DashboardSnapshot snapshot) =>
       validateSnapshotSelection(snapshot, _platform);
 
-  bool owns(DashboardSnapshot snapshot) => snapshot.accounts.every(
-    (account) =>
-        account.connection == connection && account.provider == _provider,
-  );
-  String get _provider =>
-      ProviderConnectionId.fromStorageKey(connection)?.legacyProvider ?? '';
+  bool owns(DashboardSnapshot snapshot) {
+    final source = ProviderConnectionId.fromStorageKey(connection);
+    return source != null &&
+        snapshot.accounts.every(
+          (account) =>
+              account.connection == connection && account.source == source,
+        );
+  }
+
   DashboardSnapshot parse(String encoded) {
     final json = jsonDecode(encoded);
     _validate(json);

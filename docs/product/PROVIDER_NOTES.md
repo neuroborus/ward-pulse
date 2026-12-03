@@ -12,7 +12,7 @@ Provider integrations should be added one at a time. The initial implementation 
 
 The order can change when API access, account type, or reporting endpoints make another provider a better first real integration.
 
-[Provider candidate research](PROVIDER_CANDIDATES.md) owns the proposed OpenRouter, Gemini and DeepSeek scope and pending integration checks.
+[Provider reporting](PROVIDER_REPORTING.md) owns implemented OpenRouter, Google and DeepSeek contracts and pending checks. See the [candidate research](PROVIDER_CANDIDATES.md) for first-party evidence and test costs.
 
 ## Integration Contract
 
@@ -33,11 +33,10 @@ Platform code owns transport, TLS, background scheduling, secure credential retr
 
 ### Family, source and compatibility identity
 
-`ProviderFamily`, `ConnectionKind` and `ProviderConnectionId` in
-`core/ward-pulse-core/src/model/identity.rs` mirror the phone family/kind pair.
-`ProviderSource` distinguishes a known connection, synthetic Mock and unresolved legacy origin.
-The private Serde boundary retains each original provider tag and optional connection;
-family/source fields are internal and introduce no schema or persisted encoding change.
+The Rust and Dart `ProviderConnectionId` enums name exact reporting sources. Each entry
+declares its family, kind, storage key and wire token. Family and kind alone do not identify
+a source. `ProviderSource` distinguishes a known source, synthetic Mock and an unresolved
+record. The Serde boundary retains the original provider tag and optional connection key.
 
 | Family | Source | Connection | Encoded provider |
 | --- | --- | --- | --- |
@@ -48,19 +47,21 @@ family/source fields are internal and introduce no schema or persisted encoding 
 | Cursor | Plan | `cursor.plan` | `cursor` |
 | Cursor | Team reporting | `cursor.platform` | `cursor` |
 
-Old account records need no source. Connectionless OpenAI/Codex snapshots retain their historical
-source distinction, while Claude/Cursor stay unresolved. Omitted/null connections keep the
-existing omission behavior. Unknown explicit keys and mismatched tag/key pairs round-trip
-without becoming a known source. Alert lookup prefers an explicit key; otherwise the legacy
-openai/codex/claude/cursor/mock fallback remains respectively `openai.platform`, `openai.plan`,
-`anthropic.plan`, `cursor.plan`, `mock.plan`. That fallback does not establish origin.
+Old account records need no source. Connectionless OpenAI/Codex snapshots still resolve,
+while Claude/Cursor stay unresolved. Omitted/null connections keep the existing omission
+behavior. Unknown explicit keys and mismatched tag/key pairs round-trip without resolving.
+New tokens need an exact matching key for lifecycle ownership and alert routing. Plan
+recovery also requires a history owner bound to that source. Legacy unowned recovery stays valid.
+Legacy alerts retain their explicit key or the historical `openai.platform`, `openai.plan`,
+`anthropic.plan`, `cursor.plan`, and `mock.plan` fallbacks for their respective tokens.
+A mismatched legacy tag cannot address a new source.
 
 Account IDs, credential/session keys, authorization, `HistoryOwner` and currentness remain
-independent. Family grouping grants no sibling access. Cache ownership still requires both
-the exact connection and legacy provider token. Alert-condition provider tokens and canonical
-key JSON, consumed markers, recovery ownership and remembered necessary constraints remain
-unchanged. FFI names, envelopes and string allocation ownership, phone labels and selections,
-ring/metric IDs and Wear schema version 9 are unchanged.
+independent. Family grouping grants no sibling access. A cache requires the exact source
+key and wire token. Existing condition keys, consumed markers, recovery ownership, ring IDs
+and Wear v9/v10 receipts retain their encodings. FFI keeps its entry points, envelopes and
+string allocation ownership. [Provider reporting](PROVIDER_REPORTING.md#source-registration) lists
+reserved keys and registration.
 
 `connection_capabilities` in `core/ward-pulse-providers/src/lib.rs` selects source-owned
 descriptors from the family `plan.rs` and `platform.rs` modules, with no family union.
@@ -71,8 +72,9 @@ tokens, requests or cost. Anthropic reporting supports cost, tokens, daily/hourl
 daily cost, usage model and workspace breakdowns, without credits or requests. Cursor Team
 supports cost, requests and daily usage/cost without plan credits or tokens. Optional missing
 values do not disable supported descriptors. Synthetic Mock capabilities remain separate.
-`guidance` in `core/ward-pulse-providers/src/poll.rs` uses the shared connection identity,
-preserving each floor and the non-clamping Cursor Team freshness note.
+One adapter registration supplies capabilities and optional polling guidance. FFI exports
+registered adapter declarations plus Mock. Automatic polling uses the effective live
+phone routes and declared floors. The Cursor Team freshness note stays non-clamping.
 
 Existing normalization and tests live under `openai/{plan,platform}.rs`,
 `anthropic/{plan,platform}.rs` and `cursor/{plan,platform}.rs` in
@@ -218,7 +220,8 @@ comments, and are the single source of truth for cadence:
 - one global refresh slider from 5 to 60 minutes (strictest hard floor rounded up), segmented as
   5–15 by 1 minute, 15–30 by 5, and 30–60 by 10, so a single global cadence already satisfies
   every per-connection floor;
-- `effective_interval = max(user_setting, provider_minimum)` per connection;
+- `effective_interval = max(user_setting, provider_minimum)` for enabled automatic routes;
+  a foreground-only adapter can declare metrics without automatic cadence;
 - automatic starts share a durable native admission anchor across foreground and headless
   engines. Startup, timer and periodic work use the current slider preference after queued
   ownership is obtained. Failed admitted attempts consume spacing. Denied claims record no
@@ -252,7 +255,7 @@ a running agent.
 
 ## Connection grouping
 
-Every family on the **Providers** tab is one section. Supported connection kinds are:
+The **Providers** tab groups registered rows by family, with Plan above Platform. Supported kinds are:
 
 - `plan`: subscription or allowance reads (Codex device-code OAuth; Claude Code PKCE OAuth
   with authorization-code paste from the callback page; Cursor dashboard WebView sign-in that

@@ -55,10 +55,15 @@ warning. Android Clear storage removes the event with the other local records. F
 and snapshot writes retain confirmed data without fencing valid credentials. Failed in-memory
 preference commits must not leak notice fields into subsequent whole-map writes.
 
-Credential changes commit a generation barrier and discard the matching cache before awaiting
-secure-storage writes/deletes. Immutable key references keep abandoned older SDK operations
-from clobbering a newer login. Cancelled reconnect restores the prior immutable credential
-under a fresh generation; first-time cancellation stays unconnected. Pending/unknown operations
+Credentials, reporting scope, generations, cache, history, refresh and rejection status
+belong to the exact source key. A scoped route commits its selected scope and credential
+together in the same encrypted value and derives its local owner from the accepted scope
+and principal. A scope change uses the reconnect generation barrier. The barrier discards
+that source's cache before secure-storage writes or deletes, so late results under the old
+scope cannot replace it or update a sibling's history, status or alerts. Immutable key
+references keep abandoned older SDK operations from clobbering a newer login. Cancelled
+reconnect restores the prior immutable credential under a fresh generation. First-time
+cancellation stays unconnected. Pending/unknown operations
 fail closed. Explicit reconnect can recover them without selecting an uncertain candidate.
 After a failed activation, whole-map writes for healthy sibling connections preserve the
 confirmed prior lifecycle state, so restart cannot select the unconfirmed credential slot.

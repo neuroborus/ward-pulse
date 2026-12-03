@@ -27,6 +27,7 @@ DashboardRepository buildLiveProviderStack({
   required ClaudeAccountService? claudeAccountService,
   required DashboardRepository openAiAndCodex,
   Map<String, ConnectionSnapshotCache> caches = const {},
+  Set<ProviderConnectionId>? enabledConnections,
   ProviderSyncLogger logger = const DeveloperProviderSyncLogger(),
   DateTime Function()? clock,
   AnthropicReportingClient? anthropicReportingClient,
@@ -37,6 +38,9 @@ DashboardRepository buildLiveProviderStack({
       normalizeCursorPlatformReportJson,
   DashboardSnapshotMerger mergeSnapshots = mergeDashboardSnapshotsJson,
 }) {
+  final routes =
+      enabledConnections ??
+      livePhoneConnections(claudePlanPaused: claudeAccountService == null);
   final now = clock ?? DateTime.now;
   final anthropicClient =
       anthropicReportingClient ?? AnthropicReportingClient();
@@ -44,15 +48,16 @@ DashboardRepository buildLiveProviderStack({
   final cursorPlatformClient = cursorReportingClient ?? CursorPlatformClient();
 
   DashboardRepository connect({
-    required String connection,
+    required ProviderConnectionId connection,
     required DashboardRepository fallback,
     required ReportNormalizer normalizeReport,
     ConnectionReportLoader? loadReport,
     Future<String> Function(String credential)? loadCredentialReport,
   }) {
+    if (!routes.contains(connection)) return fallback;
     return MergingConnectionRepository(
-      cache: caches[connection],
-      connection: ProviderConnectionId.fromStorageKey(connection),
+      cache: caches[connection.storageKey],
+      connection: connection,
       credentialStore: credentialStore,
       loadCredentialReport: loadCredentialReport,
       mergeSnapshots: mergeSnapshots,
@@ -129,7 +134,7 @@ DashboardRepository buildLiveProviderStack({
   }
 
   final anthropic = connect(
-    connection: ProviderConnections.anthropicPlatform.storageKey,
+    connection: ProviderConnections.anthropicPlatform,
     fallback: openAiAndCodex,
     normalizeReport: normalizeAnthropicReport,
     loadCredentialReport: (key) async {
@@ -153,7 +158,8 @@ DashboardRepository buildLiveProviderStack({
   );
 
   final claude =
-      claudeAccountService == null
+      claudeAccountService == null ||
+              !routes.contains(ProviderConnections.claudePlan)
           ? anthropic
           : claudeDashboardRepository(
             accountService: claudeAccountService,
@@ -164,7 +170,7 @@ DashboardRepository buildLiveProviderStack({
           );
 
   final cursorTeam = connect(
-    connection: ProviderConnections.cursorPlatform.storageKey,
+    connection: ProviderConnections.cursorPlatform,
     fallback: claude,
     normalizeReport: normalizeCursorPlatformReport,
     loadCredentialReport: (key) async {
@@ -189,7 +195,7 @@ DashboardRepository buildLiveProviderStack({
   );
 
   return connect(
-    connection: ProviderConnections.cursorPlan.storageKey,
+    connection: ProviderConnections.cursorPlan,
     fallback: cursorTeam,
     normalizeReport: normalizeCursorPlanReportJson,
     loadReport: planReport(

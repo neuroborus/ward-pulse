@@ -1,6 +1,9 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ward_pulse_phone/dashboard/connection_snapshot_cache.dart';
+import 'package:ward_pulse_phone/dashboard/dashboard_models.dart';
 import 'package:ward_pulse_phone/providers/provider_connection.dart';
 import 'package:ward_pulse_phone/sync/poll_cadence.dart';
 
@@ -55,6 +58,87 @@ void main() {
     expect(ProviderConnectionId.fromStorageKey('anthropic'), isNull);
   });
 
+  test('reserved keys decode independently without appearing in Providers', () {
+    const keys = {
+      'openrouter.plan': 'openrouter',
+      'openrouter.platform': 'openrouter',
+      'google.gemini-apps.plan': 'google',
+      'google.antigravity.plan': 'google',
+      'google.gemini-api.platform': 'google',
+      'deepseek.plan': 'deepseek',
+      'deepseek.platform': 'deepseek',
+    };
+    final sources = <ProviderConnectionId>{};
+    for (final MapEntry(key: key, value: token) in keys.entries) {
+      final source = ProviderConnectionId.fromStorageKey(key)!;
+      expect(sources.add(source), isTrue);
+      expect(source.wireProvider, token);
+      expect(source.storageKey, key);
+      expect(livePhoneConnections(), isNot(contains(source)));
+    }
+    expect(
+      sources.length + providerConnectionCatalog().length,
+      ProviderConnectionId.values.length,
+    );
+  });
+
+  test(
+    'explicit Google snapshot round-trips and alone qualifies its cache',
+    () {
+      final fixture = File('../../fixtures/snapshots/dashboard_google.json');
+      final json =
+          jsonDecode(fixture.readAsStringSync()) as Map<String, dynamic>;
+      final snapshot = DashboardSnapshot.fromJson(json);
+      final account = snapshot.accounts.single;
+      const source = ProviderConnectionId.googleGeminiApiPlatform;
+      final cache = ConnectionSnapshotCache(
+        connection: source.storageKey,
+        readCredentialVersion: () async => null,
+      );
+      expect(account.source, source);
+      expect(account.buckets.single.requests, 12);
+      expect(account.toJson()['provider'], 'google');
+      expect(account.toJson()['connection'], source.storageKey);
+      expect(
+        cache.parse(snapshot.toJsonString()).accounts.single.source,
+        source,
+      );
+
+      for (final key in [null, 'openai.plan', 'google.future.platform']) {
+        final value = {
+          ...(account.toJson()..remove('connection')),
+          if (key != null) 'connection': key,
+        };
+        final unresolved = ProviderSnapshot.fromJson(value);
+        expect(unresolved.source, isNull);
+        expect(unresolved.toJson(), value);
+        expect(cache.owns(snapshot.withAccounts([unresolved])), isFalse);
+        expect(ProviderConnectionId.alertKey(unresolved.provider, key), isNull);
+      }
+    },
+  );
+
+  test('legacy inference preserves explicit unknown and mismatched keys', () {
+    expect(
+      ProviderConnectionId.fromSnapshot('openai', null),
+      ProviderConnections.openAiPlatform,
+    );
+    expect(
+      ProviderConnectionId.fromSnapshot('codex', null),
+      ProviderConnections.codexPlan,
+    );
+    expect(ProviderConnectionId.fromSnapshot('claude', null), isNull);
+    expect(ProviderConnectionId.alertKey('claude', null), 'anthropic.plan');
+    for (final key in ['future.plan', 'openai.plan']) {
+      expect(ProviderConnectionId.fromSnapshot('claude', key), isNull);
+      expect(ProviderConnectionId.alertKey('claude', key), key);
+    }
+    expect(
+      ProviderConnectionId.alertKey('claude', 'google.gemini-apps.plan'),
+      isNull,
+    );
+  });
+
   test('plan sign-in rows omit pasted-secret hints', () {
     for (final connection in providerConnectionCatalog()) {
       final signInPlan =
@@ -88,7 +172,7 @@ void main() {
     }
   });
 
-  test('Rust alert rules key off catalog storage keys', () {
+  test('legacy catalog keeps the Rust storage keys', () {
     final catalogKeys =
         providerConnectionCatalog()
             .map((connection) => connection.id.storageKey)

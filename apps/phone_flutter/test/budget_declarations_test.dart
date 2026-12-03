@@ -30,6 +30,11 @@ void main() {
         reason: key,
       );
       expect(
+        loaded.automaticPollMinimumOf(key),
+        shippedBudgetDeclarations.automaticPollMinimumOf(key),
+        reason: key,
+      );
+      expect(
         loaded.countsCompletedDays(key),
         shippedBudgetDeclarations.countsCompletedDays(key),
         reason: key,

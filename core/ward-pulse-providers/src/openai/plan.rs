@@ -153,7 +153,7 @@ pub fn codex_provider_snapshot_from_report_json(
     let unknown_budget = |period| calculate_budget_state(period, None, None, None);
     let provider_snapshot = ProviderSnapshot {
         account_id: "codex-local".to_string(),
-        source: ProviderSource::connection(ProviderConnectionId::OPENAI_PLAN),
+        source: ProviderSource::connection(ProviderConnectionId::OpenAiPlan),
         history_owner: None,
         status,
         today: unknown_budget(BudgetPeriod::Today),

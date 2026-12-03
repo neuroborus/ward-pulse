@@ -198,7 +198,10 @@ Future<ProviderSyncWork?> loadProviderSyncWork(
   if (!await owner.isLive()) return null;
   final DashboardSnapshot loaded;
   try {
-    loaded = await poll.run(live.repository.load);
+    loaded = await poll.run(
+      live.repository.load,
+      enabledConnections: live.enabledConnections,
+    );
   } catch (error) {
     // Keep rejected-load absence evidence alongside every admitted credential.
     final failure = DashboardSnapshot.empty()
@@ -392,6 +395,7 @@ Future<ProviderSyncWork?> loadProviderSyncWork(
         readWindows: readWindows,
         rethrowFailures: true,
         poll: poll,
+        enabledConnections: live.enabledConnections,
         isCurrent: isCurrent,
       );
     },

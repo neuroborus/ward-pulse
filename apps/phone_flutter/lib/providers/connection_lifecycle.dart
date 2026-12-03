@@ -316,9 +316,20 @@ final class ConnectionCredentialStorage
     AutomaticPollContext context,
     CredentialVersion expected,
   ) async {
+    final Duration? interval;
+    try {
+      interval = await context.interval(connection);
+    } catch (_) {
+      throw AutomaticPollUnavailable(connection, expected);
+    }
+    if (interval == null) {
+      final skipped = AutomaticPollSkipped(connection, expected, null);
+      context.skipped[connection] = skipped;
+      throw skipped;
+    }
+
     final Map<String, Object?> result;
     try {
-      final interval = await context.interval(connection);
       result = Map<String, Object?>.from(
         (await platform.invoke('claimAutomatic', {
               'connection': connection,

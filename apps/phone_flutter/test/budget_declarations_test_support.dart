@@ -1,14 +1,15 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ward_pulse_phone/dashboard/phone_live_bindings.dart';
 import 'package:ward_pulse_phone/providers/budget_declarations.dart';
 
 final _currentDay = BudgetDeclaration(
   periods: const ['today', 'week', 'month'],
   spendCoverage: BudgetSpendCoverage.currentDay,
+  automaticPollMinimum: const Duration(minutes: 5),
 );
 final _none = BudgetDeclaration(
   periods: const [],
   spendCoverage: BudgetSpendCoverage.currentDay,
+  automaticPollMinimum: const Duration(minutes: 5),
 );
 
 /// The declarations the Rust adapters publish, injected so a test does not
@@ -26,10 +27,14 @@ BudgetDeclarations budgetDeclarationsWith([
     'anthropic.platform': BudgetDeclaration(
       periods: const ['week', 'month'],
       spendCoverage: BudgetSpendCoverage.completedDays,
+      automaticPollMinimum: const Duration(minutes: 1),
     ),
     'cursor.plan': _none,
     'cursor.platform': _currentDay,
-    mockBudgetSourceKey: _currentDay,
+    mockBudgetSourceKey: BudgetDeclaration(
+      periods: _currentDay.periods,
+      spendCoverage: _currentDay.spendCoverage,
+    ),
     ...overrides,
   });
 }
@@ -39,13 +44,13 @@ final anthropicTodayDeclared = budgetDeclarationsWith({
   'anthropic.platform': BudgetDeclaration(
     periods: const ['today', 'week', 'month'],
     spendCoverage: BudgetSpendCoverage.completedDays,
+    automaticPollMinimum: const Duration(minutes: 1),
   ),
 });
 
 /// Serves [declarations], or [shippedBudgetDeclarations], wherever the app
-/// reads [PhoneLiveBindings.budgetDeclarations] until the current test ends.
+/// reads [BudgetDeclarations.current] until the current test ends.
 void injectBudgetDeclarations([BudgetDeclarations? declarations]) {
-  PhoneLiveBindings.debugBudgetDeclarationsOverride =
-      declarations ?? shippedBudgetDeclarations;
-  addTearDown(() => PhoneLiveBindings.debugBudgetDeclarationsOverride = null);
+  BudgetDeclarations.debugOverride = declarations ?? shippedBudgetDeclarations;
+  addTearDown(() => BudgetDeclarations.debugOverride = null);
 }

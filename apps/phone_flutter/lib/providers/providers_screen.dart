@@ -563,16 +563,9 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
   List<String> _budgetPeriods(ProviderConnectionId connection) =>
       PhoneLiveBindings.budgetDeclarations.periodsOf(connection.storageKey);
 
-  // Match core alerts::connection_key: fallback only when identity is absent.
+  // Keep the historical alert route for legacy snapshots.
   String? _connectionKey(ProviderSnapshot account) =>
-      account.connection ??
-      switch (account.provider) {
-        'codex' => ProviderConnections.codexPlan.storageKey,
-        'openai' => ProviderConnections.openAiPlatform.storageKey,
-        'claude' => ProviderConnections.claudePlan.storageKey,
-        'cursor' => ProviderConnections.cursorPlan.storageKey,
-        _ => null,
-      };
+      ProviderConnectionId.alertKey(account.provider, account.connection);
 
   Future<void> _editConnectionBudget(ProviderConnection connection) async {
     final revision = widget.alertContextRevision;
@@ -835,7 +828,9 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
   @override
   Widget build(BuildContext context) {
     final catalog = providerConnectionCatalog(platformLabels: _labels);
-    final families = ProviderFamily.values.toList()..sort(_compareFamilies);
+    final families =
+        catalog.map((entry) => entry.id.provider).toSet().toList()
+          ..sort(_compareFamilies);
 
     return PullToRefreshList(
       onRefresh: widget.onRefresh,
@@ -853,11 +848,20 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 _ProviderSectionHeader(title: providerFamilyLabel(provider)),
-                for (final connection in catalog.where(
-                  (entry) => entry.id.provider == provider,
-                )) ...[
-                  if (connection.id.kind == ConnectionKind.platform)
-                    const Divider(height: 1),
+                for (final (index, connection)
+                    in (catalog
+                            .where((entry) => entry.id.provider == provider)
+                            .toList()
+                          ..sort((left, right) {
+                            final kind = left.id.kind.index.compareTo(
+                              right.id.kind.index,
+                            );
+                            return kind != 0
+                                ? kind
+                                : left.id.index.compareTo(right.id.index);
+                          }))
+                        .indexed) ...[
+                  if (index != 0) const Divider(height: 1),
                   Focus(
                     key: _rowKeys.putIfAbsent(connection.id, GlobalKey.new),
                     focusNode: _rowFocus.putIfAbsent(

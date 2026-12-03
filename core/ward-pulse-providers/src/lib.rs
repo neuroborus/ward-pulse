@@ -12,7 +12,7 @@ pub use anthropic as claude;
 pub use openai::plan as codex;
 
 use serde::Serialize;
-use ward_pulse_core::model::{BudgetPeriod, ConnectionKind, ProviderConnectionId, ProviderFamily};
+use ward_pulse_core::model::{BudgetPeriod, ProviderConnectionId};
 
 pub use mock::{
     debug_multi_provider_dashboard, debug_multi_provider_dashboard_json, mock_provider_snapshot,
@@ -71,15 +71,58 @@ pub struct ProviderCapabilities {
 pub(crate) const ALL_BUDGET_PERIODS: &[BudgetPeriod] =
     &[BudgetPeriod::Today, BudgetPeriod::Week, BudgetPeriod::Month];
 
+struct AdapterRegistration {
+    capabilities: ProviderCapabilities,
+    automatic_poll: Option<poll::Guidance>,
+}
+
+const fn adapter(connection: ProviderConnectionId) -> Option<AdapterRegistration> {
+    use poll::*;
+    use ProviderConnectionId::*;
+
+    let (capabilities, automatic_poll) = match connection {
+        OpenAiPlan => (
+            openai::plan::CAPABILITIES,
+            Some(Guidance::with_floor(CODEX_PLAN_MIN_POLL)),
+        ),
+        OpenAiPlatform => (
+            openai::platform::CAPABILITIES,
+            Some(Guidance::with_floor(OPENAI_PLATFORM_MIN_POLL)),
+        ),
+        AnthropicPlan => (
+            anthropic::plan::CAPABILITIES,
+            Some(Guidance::with_floor(CLAUDE_PLAN_MIN_POLL)),
+        ),
+        AnthropicPlatform => (
+            anthropic::platform::CAPABILITIES,
+            Some(Guidance::with_floor(ANTHROPIC_PLATFORM_MIN_POLL)),
+        ),
+        CursorPlan => (
+            cursor::plan::CAPABILITIES,
+            Some(Guidance::with_floor(CURSOR_PLAN_MIN_POLL)),
+        ),
+        CursorPlatform => (
+            cursor::platform::CAPABILITIES,
+            Some(Guidance {
+                min_interval: CURSOR_PLATFORM_MIN_POLL,
+                freshness_note: Some(CURSOR_USAGE_FRESHNESS_NOTE),
+            }),
+        ),
+        _ => return None,
+    };
+    Some(AdapterRegistration {
+        capabilities,
+        automatic_poll,
+    })
+}
+
 /// Capabilities belong to a source, never to a union of sibling connections.
-pub const fn connection_capabilities(connection: ProviderConnectionId) -> ProviderCapabilities {
-    match (connection.family, connection.kind) {
-        (ProviderFamily::OpenAi, ConnectionKind::Plan) => openai::plan::CAPABILITIES,
-        (ProviderFamily::OpenAi, ConnectionKind::Platform) => openai::platform::CAPABILITIES,
-        (ProviderFamily::Anthropic, ConnectionKind::Plan) => anthropic::plan::CAPABILITIES,
-        (ProviderFamily::Anthropic, ConnectionKind::Platform) => anthropic::platform::CAPABILITIES,
-        (ProviderFamily::Cursor, ConnectionKind::Plan) => cursor::plan::CAPABILITIES,
-        (ProviderFamily::Cursor, ConnectionKind::Platform) => cursor::platform::CAPABILITIES,
+pub const fn connection_capabilities(
+    connection: ProviderConnectionId,
+) -> Option<ProviderCapabilities> {
+    match adapter(connection) {
+        Some(adapter) => Some(adapter.capabilities),
+        None => None,
     }
 }
 
@@ -95,6 +138,23 @@ mod tests {
     use ward_pulse_core::model::DashboardSnapshot;
     use ward_pulse_core::time::DateTimeUtc;
     use ward_pulse_core::{build_dashboard_snapshot, reconcile_plan_recoveries, PendingRecovery};
+
+    #[test]
+    fn reserved_sources_have_neither_adapter_nor_poll_floor() {
+        for key in [
+            "openrouter.plan",
+            "openrouter.platform",
+            "google.gemini-apps.plan",
+            "google.antigravity.plan",
+            "google.gemini-api.platform",
+            "deepseek.plan",
+            "deepseek.platform",
+        ] {
+            let id = ProviderConnectionId::from_storage_key(key).unwrap();
+            assert!(connection_capabilities(id).is_none());
+            assert!(poll::guidance(id).is_none());
+        }
+    }
 
     fn codex_recovery_snapshot(report: &Value) -> DashboardSnapshot {
         let parsed = codex::codex_provider_snapshot_from_report_json(&report.to_string()).unwrap();
@@ -278,7 +338,7 @@ mod tests {
 
     #[test]
     fn distinguishes_usage_and_cost_reporting() {
-        let openai = connection_capabilities(ProviderConnectionId::OPENAI_PLATFORM);
+        let openai = connection_capabilities(ProviderConnectionId::OpenAiPlatform).unwrap();
         assert_eq!(
             (openai.usage_buckets, openai.cost_buckets),
             (
@@ -301,7 +361,7 @@ mod tests {
             (BucketCapabilities::NONE, BucketCapabilities::NONE)
         );
 
-        let codex = connection_capabilities(ProviderConnectionId::OPENAI_PLAN);
+        let codex = connection_capabilities(ProviderConnectionId::OpenAiPlan).unwrap();
         assert_eq!(codex.usage_buckets, BucketCapabilities::DAILY);
         assert!(codex.supports_tokens);
         assert!(codex.supports_credits);
@@ -317,10 +377,10 @@ mod tests {
     #[test]
     fn distinguishes_plan_and_reporting_capabilities() {
         for id in [
-            ProviderConnectionId::ANTHROPIC_PLAN,
-            ProviderConnectionId::CURSOR_PLAN,
+            ProviderConnectionId::AnthropicPlan,
+            ProviderConnectionId::CursorPlan,
         ] {
-            let plan = connection_capabilities(id);
+            let plan = connection_capabilities(id).unwrap();
             assert!(plan.supports_credits);
             assert!(!plan.supports_cost);
             assert!(!plan.supports_tokens);
@@ -332,7 +392,7 @@ mod tests {
             assert!(!plan.supports_workspace_breakdown);
             assert!(!plan.supports_active_agents);
         }
-        let anthropic = connection_capabilities(ProviderConnectionId::ANTHROPIC_PLATFORM);
+        let anthropic = connection_capabilities(ProviderConnectionId::AnthropicPlatform).unwrap();
         assert!(anthropic.supports_cost);
         assert!(anthropic.supports_tokens);
         assert!(!anthropic.supports_requests);
@@ -346,7 +406,7 @@ mod tests {
         assert!(anthropic.supports_workspace_breakdown);
         assert!(!anthropic.supports_cost_model_breakdown);
         assert!(!anthropic.supports_active_agents);
-        let cursor = connection_capabilities(ProviderConnectionId::CURSOR_PLATFORM);
+        let cursor = connection_capabilities(ProviderConnectionId::CursorPlatform).unwrap();
         assert!(cursor.supports_cost);
         assert!(cursor.supports_requests);
         assert!(!cursor.supports_credits);

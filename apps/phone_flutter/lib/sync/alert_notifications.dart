@@ -203,7 +203,7 @@ String _alertProviderLabel(DashboardSnapshot snapshot, AlertConditionKey key) {
   if (key.target is! BudgetAlertTarget ||
       connection == null ||
       connection.kind != ConnectionKind.platform ||
-      connection.legacyProvider != key.provider)
+      connection.wireProvider != key.provider)
     return legacy;
   for (final account in snapshot.accounts) {
     if (account.provider == key.provider &&

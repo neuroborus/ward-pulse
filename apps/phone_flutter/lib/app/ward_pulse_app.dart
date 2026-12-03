@@ -58,6 +58,7 @@ class WardPulseApp extends StatelessWidget {
     this.codexAccountService = const EmptyCodexAccountService(),
     this.claudeAccountService = const EmptyClaudeAccountService(),
     this.claudePlanPaused = claudePlanPausedInBuild,
+    this.enabledConnections,
     this.refreshIntervalStore = const DefaultRefreshIntervalPreferenceStore(),
     this.watchRingPreferenceStore = const DefaultWatchRingPreferenceStore(),
     this.phoneWidgetPreferenceStore = const DefaultPhoneWidgetPreferenceStore(),
@@ -94,6 +95,7 @@ class WardPulseApp extends StatelessWidget {
   final CodexAccountService codexAccountService;
   final ClaudeAccountService claudeAccountService;
   final bool claudePlanPaused;
+  final Set<ProviderConnectionId>? enabledConnections;
   final RefreshIntervalPreferenceStore refreshIntervalStore;
   final WatchRingPreferenceStore watchRingPreferenceStore;
   final PhoneWidgetPreferenceStore phoneWidgetPreferenceStore;
@@ -139,6 +141,7 @@ class WardPulseApp extends StatelessWidget {
         codexAccountService: codexAccountService,
         claudeAccountService: claudeAccountService,
         claudePlanPaused: claudePlanPaused,
+        enabledConnections: enabledConnections,
         refreshIntervalStore: refreshIntervalStore,
         watchRingPreferenceStore: watchRingPreferenceStore,
         phoneWidgetPreferenceStore: phoneWidgetPreferenceStore,
@@ -179,6 +182,7 @@ class DashboardHost extends StatefulWidget {
     required this.codexAccountService,
     required this.claudeAccountService,
     this.claudePlanPaused = claudePlanPausedInBuild,
+    this.enabledConnections,
     required this.refreshIntervalStore,
     required this.watchRingPreferenceStore,
     required this.phoneWidgetPreferenceStore,
@@ -213,6 +217,7 @@ class DashboardHost extends StatefulWidget {
   final CodexAccountService codexAccountService;
   final ClaudeAccountService claudeAccountService;
   final bool claudePlanPaused;
+  final Set<ProviderConnectionId>? enabledConnections;
   final RefreshIntervalPreferenceStore refreshIntervalStore;
   final WatchRingPreferenceStore watchRingPreferenceStore;
   final PhoneWidgetPreferenceStore phoneWidgetPreferenceStore;
@@ -1817,7 +1822,12 @@ class _DashboardHostState extends State<DashboardHost>
     _replyOwnershipChanged();
   }
 
+  Set<ProviderConnectionId> get _enabledConnections =>
+      widget.enabledConnections ??
+      livePhoneConnections(claudePlanPaused: widget.claudePlanPaused);
+
   AutomaticPollContext _automaticPoll() => AutomaticPollContext(
+    enabledConnections: _enabledConnections,
     readInterval:
         () async => (await widget.refreshIntervalStore.read()).interval,
   );
@@ -1884,6 +1894,7 @@ class _DashboardHostState extends State<DashboardHost>
         // A cache-only claim reports native dispatch anchors without
         // admitting or advancing them.
         final cadence = AutomaticPollContext(
+          enabledConnections: _enabledConnections,
           readInterval: () async => ManualRefreshWindow.floor,
         );
         final DashboardSnapshot probed;
@@ -2238,6 +2249,7 @@ class _DashboardHostState extends State<DashboardHost>
           readRecoveries: widget.readPlanRecoveries,
           readWindows: widget.readExhaustedWindows,
           poll: acceptance.poll,
+          enabledConnections: _enabledConnections,
           isCurrent: isCurrent,
         ),
       );

@@ -161,21 +161,16 @@ final class ConnectionReportingOutcome {
       'Edit or remove the saved key to try again.',
   };
 
-  String get connectionLabel => switch ((
-    connection.provider,
-    connection.kind,
-  )) {
-    (ProviderFamily.openai, ConnectionKind.platform) =>
-      'OpenAI · Platform reporting',
-    (ProviderFamily.anthropic, ConnectionKind.platform) =>
-      'Anthropic · Organization reporting',
-    (ProviderFamily.cursor, ConnectionKind.platform) =>
-      'Cursor · Team Admin API',
-    (ProviderFamily.openai, ConnectionKind.plan) => 'OpenAI · Codex plan',
-    (ProviderFamily.anthropic, ConnectionKind.plan) =>
-      'Anthropic · Claude plan',
-    (ProviderFamily.cursor, ConnectionKind.plan) => 'Cursor · Cursor plan',
-  };
+  String get connectionLabel {
+    for (final entry in providerConnectionCatalog()) {
+      if (entry.id == connection) {
+        return connection.kind == ConnectionKind.plan
+            ? '${providerFamilyLabel(connection.provider)} · ${entry.title}'
+            : entry.sourceTitle;
+      }
+    }
+    return '${providerFamilyLabel(connection.provider)} ${connectionKindLabel(connection.kind)}';
+  }
 }
 
 enum ProviderStatus {
@@ -658,6 +653,26 @@ class ProviderSnapshot {
   };
 
   String get providerLabel => providerDisplayLabel(provider);
+
+  ProviderConnectionId? get source =>
+      ProviderConnectionId.fromSnapshot(provider, connection);
+
+  /// Native ownership requires an explicit, matching source key.
+  String? get lifecycleConnection =>
+      connection == null ? null : source?.storageKey;
+
+  /// New sources need a source-bound history owner to observe plan recovery.
+  bool get hasRecoveryIdentity {
+    if (ProviderConnectionId.usesLegacyIdentity(provider)) {
+      return ProviderConnectionId.alertKey(provider, connection) != null;
+    }
+    final key = lifecycleConnection;
+    final owner = historyOwner;
+    return key != null &&
+        owner != null &&
+        owner.connection == key &&
+        owner.identity.trim().isNotEmpty;
+  }
 
   ProviderSnapshot _withStatus(ProviderStatus value) {
     return ProviderSnapshot(
@@ -1362,6 +1377,9 @@ String providerDisplayLabel(String provider) => switch (provider) {
   'claude' => 'Claude',
   'cursor' => 'Cursor',
   'mock' => 'Mock',
+  'openrouter' ||
+  'google' ||
+  'deepseek' => providerFamilyLabel(providerFamilyOf(provider)!),
   _ => provider,
 };
 
