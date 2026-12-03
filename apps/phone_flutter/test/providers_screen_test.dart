@@ -15,6 +15,7 @@ import 'package:ward_pulse_phone/providers/alert_threshold_dialogs.dart';
 import 'package:ward_pulse_phone/providers/budget_declarations.dart';
 import 'package:ward_pulse_phone/providers/codex_account_service.dart';
 import 'package:ward_pulse_phone/providers/credential_dialog.dart';
+import 'package:ward_pulse_phone/providers/gemini_monitoring_row.dart';
 import 'package:ward_pulse_phone/providers/provider_connection.dart';
 import 'package:ward_pulse_phone/providers/connection_lifecycle.dart';
 import 'package:ward_pulse_phone/providers/provider_connection_row.dart';
@@ -28,6 +29,62 @@ import 'budget_declarations_test_support.dart';
 
 void main() {
   setUp(injectBudgetDeclarations);
+
+  testWidgets('staged Monitoring actions are issued only by explicit taps', (
+    tester,
+  ) async {
+    final requests = <GeminiMonitoringIntent>[];
+    var changed = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: GeminiMonitoringRow(
+            onAction: (intent, {onSelectionCommitted}) async {
+              requests.add(intent);
+              if (requests.length == 1) {
+                onSelectionCommitted!();
+                throw StateError('First report unavailable.');
+              }
+              return DashboardSnapshot.empty();
+            },
+            onReportChanged: () => changed++,
+          ),
+        ),
+      ),
+    );
+    expect(requests, isEmpty);
+    await tester.tap(find.text('Set up'));
+    await tester.pumpAndSettle();
+    expect(requests, isEmpty);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(requests, isEmpty);
+    await tester.tap(find.text('Set up'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Google account'),
+      'synthetic-account',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Project ID'),
+      'project-example',
+    );
+    await tester.tap(find.text('Authorize'));
+    await tester.pumpAndSettle();
+    expect(requests, hasLength(1));
+    expect(requests.single.consume(allowTestReceipt: false), (
+      accountId: 'synthetic-account',
+      projectId: 'project-example',
+    ));
+    expect(requests.single.consume(allowTestReceipt: false), isNull);
+    expect(changed, 1);
+    expect(find.text('Gemini API monitoring unavailable'), findsOneWidget);
+    await tester.tap(find.text('Refresh Gemini API'));
+    await tester.pumpAndSettle();
+    expect(requests, hasLength(2));
+    expect(requests.last, isNot(same(requests.first)));
+    expect(changed, 2);
+  });
 
   testWidgets(
     'paused Claude Connect explains the policy without opening sign-in',

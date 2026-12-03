@@ -9,6 +9,7 @@ import 'package:ward_pulse_phone/dashboard/dashboard_models.dart';
 import 'package:ward_pulse_phone/providers/provider_connection.dart';
 import 'package:ward_pulse_phone/providers/scoped_reporting_credential.dart';
 import 'package:ward_pulse_phone/sync/data_mode.dart';
+import 'package:ward_pulse_phone/sync/gemini_monitoring.dart';
 import 'package:ward_pulse_phone/sync/provider_reporting.dart';
 import 'package:ward_pulse_phone/sync/provider_reporting_clients.dart';
 import 'package:ward_pulse_phone/sync/report_period.dart';
@@ -16,6 +17,117 @@ import 'package:ward_pulse_phone/sync/report_period.dart';
 import 'cursor_billing_test_support.dart';
 
 void main() {
+  const monitoringPath = '/v3/projects/project-example/timeSeries';
+  test('Monitoring scopes each page to the same completed UTC range', () async {
+    final transport = _FakeTransport({
+      monitoringPath: [
+        _response('{"nextPageToken":"next&cursor"}'),
+        _response('{}'),
+      ],
+    });
+    final requestedAt = DateTime.parse('2024-03-01T04:30:00+05:00');
+    final retrievedAt = requestedAt.add(const Duration(hours: 1));
+    final clock = [requestedAt, retrievedAt].iterator;
+    final report = await GeminiMonitoringClient(
+      http: ProviderReportingHttp(transport: transport),
+      clock: () {
+        clock.moveNext();
+        return clock.current;
+      },
+    ).fetchReport(
+      projectId: 'project-example',
+      accessToken: 'synthetic-grant',
+      confirmCurrent: () async {},
+    );
+    final requests = transport.requests;
+    expect(requests, hasLength(2));
+    for (final request in requests) {
+      expect(request.method, 'GET');
+      expect(request.uri.scheme, 'https');
+      expect(request.uri.host, 'monitoring.googleapis.com');
+      expect(request.uri.path, monitoringPath);
+      expect(request.headers, {'Authorization': 'Bearer synthetic-grant'});
+      expect(
+        request.uri.queryParameters,
+        containsPair('interval.startTime', '2024-01-30T00:00:00.000Z'),
+      );
+      expect(
+        request.uri.queryParameters,
+        containsPair('interval.endTime', '2024-02-29T00:00:00.000Z'),
+      );
+      expect(
+        request.uri.queryParameters,
+        containsPair('aggregation.alignmentPeriod', '86400s'),
+      );
+      expect(
+        request.uri.queryParameters,
+        containsPair('aggregation.perSeriesAligner', 'ALIGN_SUM'),
+      );
+      expect(
+        request.uri.queryParameters['filter'],
+        'project = "project-example" AND '
+        'resource.type = "consumed_api" AND '
+        'resource.labels.service = "generativelanguage.googleapis.com" AND '
+        'metric.type = "serviceruntime.googleapis.com/api/request_count"',
+      );
+    }
+    expect(requests.first.uri.queryParameters, isNot(contains('pageToken')));
+    expect(requests.last.uri.queryParameters['pageToken'], 'next&cursor');
+    final envelope = jsonDecode(report) as Map<String, dynamic>;
+    expect(envelope['requestedAtMicros'], requestedAt.microsecondsSinceEpoch);
+    expect(envelope['retrievedAtMicros'], retrievedAt.microsecondsSinceEpoch);
+    expect(envelope['pages'], [
+      {'responseJson': '{"nextPageToken":"next&cursor"}'},
+      {'pageToken': 'next&cursor', 'responseJson': '{}'},
+    ]);
+  });
+
+  test(
+    'Monitoring rejects repeated cursors and bounds retries across pages',
+    () async {
+      const limited = ProviderHttpResponse(
+        statusCode: HttpStatus.tooManyRequests,
+        headers: {'retry-after': '0'},
+        body: '',
+      );
+      for (final (pages, expectedSends) in [
+        (
+          [
+            _response('{"nextPageToken":"repeated"}'),
+            _response('{"nextPageToken":"repeated"}'),
+          ],
+          2,
+        ),
+        (
+          [
+            for (var index = 0; index < 19; index++)
+              _response(jsonEncode({'nextPageToken': 'page-$index'})),
+            limited,
+            _response('{}'),
+          ],
+          20,
+        ),
+      ]) {
+        final transport = _FakeTransport({monitoringPath: pages});
+        final client = GeminiMonitoringClient(
+          http: ProviderReportingHttp(
+            transport: transport,
+            delay: (_) async {},
+          ),
+        );
+        await expectLater(
+          client.fetchReport(
+            projectId: 'project-example',
+            accessToken: 'synthetic-grant',
+            confirmCurrent: () async {},
+          ),
+          throwsA(isA<ProviderReportingException>()),
+        );
+        expect(transport.requests, hasLength(expectedSends));
+      }
+    },
+  );
+
   test(
     'workspace activity retries only the scoped GET with bounded waits',
     () async {

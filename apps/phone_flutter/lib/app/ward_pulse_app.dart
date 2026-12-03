@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import '../dashboard/apply_alert_settings.dart';
 import '../dashboard/dashboard_models.dart';
+import '../dashboard/gemini_monitoring_connection.dart';
 import '../dashboard/dashboard_repository.dart';
 import '../dashboard/dashboard_screen.dart';
 import '../dashboard/plan_recoveries.dart';
@@ -59,6 +60,7 @@ class WardPulseApp extends StatelessWidget {
     this.claudeAccountService = const EmptyClaudeAccountService(),
     this.claudePlanPaused = claudePlanPausedInBuild,
     this.enabledConnections,
+    this.geminiMonitoringAction,
     this.refreshIntervalStore = const DefaultRefreshIntervalPreferenceStore(),
     this.watchRingPreferenceStore = const DefaultWatchRingPreferenceStore(),
     this.phoneWidgetPreferenceStore = const DefaultPhoneWidgetPreferenceStore(),
@@ -96,6 +98,7 @@ class WardPulseApp extends StatelessWidget {
   final ClaudeAccountService claudeAccountService;
   final bool claudePlanPaused;
   final Set<ProviderConnectionId>? enabledConnections;
+  final GeminiMonitoringAction? geminiMonitoringAction;
   final RefreshIntervalPreferenceStore refreshIntervalStore;
   final WatchRingPreferenceStore watchRingPreferenceStore;
   final PhoneWidgetPreferenceStore phoneWidgetPreferenceStore;
@@ -142,6 +145,7 @@ class WardPulseApp extends StatelessWidget {
         claudeAccountService: claudeAccountService,
         claudePlanPaused: claudePlanPaused,
         enabledConnections: enabledConnections,
+        geminiMonitoringAction: geminiMonitoringAction,
         refreshIntervalStore: refreshIntervalStore,
         watchRingPreferenceStore: watchRingPreferenceStore,
         phoneWidgetPreferenceStore: phoneWidgetPreferenceStore,
@@ -183,6 +187,7 @@ class DashboardHost extends StatefulWidget {
     required this.claudeAccountService,
     this.claudePlanPaused = claudePlanPausedInBuild,
     this.enabledConnections,
+    this.geminiMonitoringAction,
     required this.refreshIntervalStore,
     required this.watchRingPreferenceStore,
     required this.phoneWidgetPreferenceStore,
@@ -218,6 +223,7 @@ class DashboardHost extends StatefulWidget {
   final ClaudeAccountService claudeAccountService;
   final bool claudePlanPaused;
   final Set<ProviderConnectionId>? enabledConnections;
+  final GeminiMonitoringAction? geminiMonitoringAction;
   final RefreshIntervalPreferenceStore refreshIntervalStore;
   final WatchRingPreferenceStore watchRingPreferenceStore;
   final PhoneWidgetPreferenceStore phoneWidgetPreferenceStore;
@@ -2144,16 +2150,19 @@ class _DashboardHostState extends State<DashboardHost>
         final update = entry.value;
         final key = id.storageKey;
         final stamp = snapshot.connectionVersions[key];
-        if (poll?.observes(key) != false ||
+        if ((!operation.cacheOnly && poll?.observes(key) != false) ||
             stamp == null ||
             update.credentialVersion?.sameCache(CredentialVersion(stamp)) !=
                 true) {
           retired.add(id);
           continue;
         }
-        if (!snapshot.snapshotOrdering.containsKey(key)) continue;
-        // The repository supplies any failure feedback that survives a checked
-        // skip. A prior live success keeps its original verification proof.
+        if (!operation.cacheOnly &&
+            !snapshot.snapshotOrdering.containsKey(key)) {
+          continue;
+        }
+        // The repository supplies failure feedback from retained data. Keep
+        // prior live success only while its original proof still qualifies.
         final outcome = update.outcome;
         if (!observed.containsKey(id) &&
             outcome?.category == ReportingOutcomeCategory.success &&
@@ -3031,12 +3040,22 @@ class _DashboardHostState extends State<DashboardHost>
   }
 
   void _onCredentialsChanged() {
+    if (!mounted) return;
     widget.repository.invalidate();
     if (_mode.synthetic) return;
     _loadRevision++;
     _surfaceRevision++;
     _acceptance = null;
     _reload(forCredentialChange: true);
+  }
+
+  void _reconcileGeminiMonitoring() {
+    if (!mounted || _mode.synthetic) return;
+    setState(() {
+      _surfaceRevision++;
+      _acceptance = null;
+      _snapshot = _loadSnapshot(cacheOnly: true);
+    });
   }
 
   /// Worst status each family is reporting, for the Providers order.
@@ -3162,6 +3181,11 @@ class _DashboardHostState extends State<DashboardHost>
                 claudeAccountService: widget.claudeAccountService,
                 claudePlanPaused: widget.claudePlanPaused,
                 onCredentialsChanged: _onCredentialsChanged,
+                geminiMonitoringAction:
+                    _mode == DataMode.live
+                        ? widget.geminiMonitoringAction
+                        : null,
+                onGeminiMonitoringChanged: _reconcileGeminiMonitoring,
                 onSaveReportingCredential: _saveReportingCredential,
                 reportingUpdates: Map.unmodifiable(_reportingUpdates),
                 isSnapshotCurrent: widget.repository.isSnapshotCurrent,

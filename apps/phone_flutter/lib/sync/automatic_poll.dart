@@ -32,7 +32,7 @@ final class AutomaticPollContext {
           ? (Zone.current[_routesKey] as Set<ProviderConnectionId>?) ??
               _enabledConnections
           : _enabledConnections;
-  final skipped = <String, AutomaticPollSkipped>{};
+  final skipped = <String, ConnectionCacheRead>{};
   final attempted = <String>{};
   final admittedVersions = <String, CredentialVersion>{};
   final retainedAccountIds = <String, Set<String>>{};
@@ -101,22 +101,33 @@ final class AutomaticPollContext {
   bool observes(String connection) => !skipped.containsKey(connection);
 }
 
-/// A denied automatic start is neither a provider response nor a failure.
-final class AutomaticPollSkipped implements Exception {
-  const AutomaticPollSkipped(
-    this.connection,
-    this.version,
-    this.nextEligible, {
-    this.cacheOrder,
-  });
+/// Selects cached data without a provider response or failure.
+sealed class ConnectionCacheRead implements Exception {
+  const ConnectionCacheRead(this.connection, this.version, {this.cacheOrder});
   final String connection;
   final CredentialVersion version;
+  DateTime? get nextEligible => null;
+
+  /// The native cache order observed at admission, when available.
+  final String? cacheOrder;
+}
+
+final class ForegroundReportNotRequested extends ConnectionCacheRead {
+  const ForegroundReportNotRequested(super.connection, super.version);
+}
+
+/// A denied automatic start is neither a provider response nor a failure.
+final class AutomaticPollSkipped extends ConnectionCacheRead {
+  const AutomaticPollSkipped(
+    super.connection,
+    super.version,
+    this.nextEligible, {
+    super.cacheOrder,
+  });
 
   /// Null when the route has no automatic cadence.
+  @override
   final DateTime? nextEligible;
-
-  /// The native cache ordering observed when this request was denied.
-  final String? cacheOrder;
 }
 
 final class AutomaticPollUnavailable implements Exception {

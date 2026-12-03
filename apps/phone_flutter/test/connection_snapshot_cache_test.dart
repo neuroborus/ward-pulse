@@ -13,6 +13,7 @@ import 'package:ward_pulse_phone/dashboard/codex_dashboard_repository.dart';
 import 'package:ward_pulse_phone/dashboard/connection_snapshot_cache.dart';
 import 'package:ward_pulse_phone/dashboard/dashboard_models.dart';
 import 'package:ward_pulse_phone/dashboard/dashboard_repository.dart';
+import 'package:ward_pulse_phone/dashboard/gemini_monitoring_connection.dart';
 import 'package:ward_pulse_phone/dashboard/merging_connection_repository.dart';
 import 'package:ward_pulse_phone/providers/connection_lifecycle.dart';
 import 'package:ward_pulse_phone/providers/codex_account_service.dart';
@@ -31,8 +32,10 @@ import 'package:ward_pulse_phone/dashboard/openai_dashboard_repository.dart';
 import 'package:ward_pulse_phone/dashboard/live_provider_stack.dart';
 import 'package:ward_pulse_phone/providers/provider_connection.dart';
 import 'package:ward_pulse_phone/providers/provider_credential_store.dart';
+import 'package:ward_pulse_phone/providers/gemini_monitoring_row.dart';
 import 'package:ward_pulse_phone/providers/claude_account_service.dart';
 import 'package:ward_pulse_phone/sync/openai_reporting_client.dart';
+import 'package:ward_pulse_phone/sync/gemini_monitoring.dart';
 import 'package:ward_pulse_phone/sync/provider_reporting.dart';
 import 'package:ward_pulse_phone/sync/provider_reporting_clients.dart';
 
@@ -219,6 +222,795 @@ void main() {
   AutomaticPollContext automatic() => AutomaticPollContext(
     readInterval: () async => const Duration(minutes: 5),
   );
+
+  group('Gemini foreground reporting', () {
+    const source = GeminiMonitoringConnection.source;
+    const account = 'chosen-google-account';
+    const project = 'project-example';
+    const grantToken = 'synthetic-monitoring-grant';
+    late SecureProviderCredentialStore store;
+    late ConnectionSnapshotCache reportCache;
+    late ObservingCachePlatform observed;
+    late MethodChannelDataModeAuthority authority;
+    late _MonitoringActivity activity;
+    late _MonitoringTransport transport;
+    late GeminiMonitoringAuthorizer authorize;
+    late GeminiMonitoringConnection connection;
+    late DateTime now;
+
+    Future<DashboardSnapshot> setup({
+      required String accountId,
+      required String projectId,
+    }) => connection.action.invoke(
+      GeminiMonitoringIntent.test(accountId: accountId, projectId: projectId),
+    );
+    Future<DashboardSnapshot> refresh() =>
+        connection.action.invoke(GeminiMonitoringIntent.test());
+
+    GeminiMonitoringGrant grant(GeminiMonitoringConsent request) =>
+        GeminiMonitoringGrant(
+          request: request,
+          accountId: request.accountId,
+          scopes: request.scopes,
+          accessToken: grantToken,
+        );
+
+    setUp(() async {
+      final platform =
+          observed = ObservingCachePlatform(bridge.platform('activity'));
+      store = SecureProviderCredentialStore(
+        storage: secure,
+        platform: platform,
+      );
+      reportCache = cache('activity', source.storageKey, platform: platform);
+      authority = MethodChannelDataModeAuthority(
+        platform: platform,
+        legacy: SecureDebugDataPreferenceStore(storage: secure),
+      );
+      activity = _MonitoringActivity(bridge);
+      transport = _MonitoringTransport();
+      now = DateTime.utc(2024, 3, 1, 0, 3);
+      await bridge.invoke('test', 'setClock', {
+        'value': now.millisecondsSinceEpoch,
+      });
+      authorize = (request) async => grant(request);
+      connection = GeminiMonitoringConnection(
+        credentialStore: store,
+        cache: reportCache,
+        authorize: (request) => authorize(request),
+        modeAuthority: authority,
+        activity: activity,
+        client: GeminiMonitoringClient(
+          http: ProviderReportingHttp(transport: transport),
+          clock: () => now,
+        ),
+      );
+    });
+
+    test(
+      'accepted consent saves only the selection and background loads read the cache',
+      () async {
+        transport.reply = (uri) async {
+          final page = uri.queryParameters.containsKey('pageToken') ? 2 : 1;
+          return ProviderHttpResponse(
+            statusCode: HttpStatus.ok,
+            headers: const {},
+            body:
+                File(
+                  '../../fixtures/providers/google/gemini_monitoring_page_$page.json',
+                ).readAsStringSync(),
+          );
+        };
+        await expectLater(
+          connection.action.invoke(null),
+          throwsA(isA<GeminiMonitoringUnavailable>()),
+        );
+        expect(activity.current, isNull);
+        final nativeActivityConnection = GeminiMonitoringConnection(
+          credentialStore: store,
+          cache: reportCache,
+          authorize: (_) async => fail('A fabricated receipt reached consent.'),
+          modeAuthority: authority,
+        );
+        await expectLater(
+          nativeActivityConnection.action.invoke(GeminiMonitoringIntent.test()),
+          throwsA(isA<GeminiMonitoringUnavailable>()),
+        );
+        final intent = GeminiMonitoringIntent.test(
+          accountId: account,
+          projectId: project,
+        );
+        final loaded = await connection.action.invoke(intent);
+        await expectLater(
+          connection.action.invoke(intent),
+          throwsA(isA<GeminiMonitoringUnavailable>()),
+        );
+        final report = loaded.accounts.single;
+        expect(report.source, source);
+        expect(report.lastSuccessfulSyncAt, now);
+        expect(report.buckets.first.requests, 11);
+        expect(report.buckets.last.requests, 0);
+        expect(jsonDecode((await store.readSecret(source))!), {
+          'accountId': account,
+          'projectId': project,
+        });
+        expect(
+          secure.values.values.any((value) => value.contains(grantToken)),
+          isFalse,
+        );
+        expect(loaded.toJsonString(), isNot(contains(account)));
+        expect(loaded.toJsonString(), isNot(contains(project)));
+        expect(activity.current, isNull);
+
+        final cached = GeminiMonitoringConnection.cachedRepository(
+          credentialStore: store,
+          cache: reportCache,
+          fallback: const NoProvidersDashboardRepository(),
+        );
+        final background = await authority.begin(cacheOnly: true);
+        expect((await cached.load()).accounts.single.lastSuccessfulSyncAt, now);
+        final poll = automatic();
+        expect(
+          (await background.run(
+            () => poll.run(cached.load),
+          )).accounts.single.lastSuccessfulSyncAt,
+          now,
+        );
+        expect(poll.whollySkipped, isTrue);
+        expect(poll.observes(source.storageKey), isFalse);
+        expect(poll.automaticAt, isEmpty);
+        expect(poll.retainedAccountIds[source.storageKey], {report.accountId});
+        final mixed = automatic();
+        final siblingId = ProviderConnections.openAiPlatform.storageKey;
+        final sibling = owned(
+          'activity',
+          siblingId,
+          (_) async => _snapshot('openai', siblingId, now, 20).toJsonString(),
+        );
+        await store.writeSecret(
+          ProviderConnections.openAiPlatform,
+          'synthetic-key',
+        );
+        final mixedRepository = GeminiMonitoringConnection.cachedRepository(
+          credentialStore: store,
+          cache: reportCache,
+          fallback: sibling,
+        );
+        final mixedSnapshot = await mixed.run(mixedRepository.load);
+        expect(
+          mixedSnapshot.accounts.map((account) => account.provider),
+          unorderedEquals(['google', 'openai']),
+        );
+        expect(mixed.whollySkipped, isFalse);
+        expect(mixed.observes(source.storageKey), isFalse);
+        expect(mixed.attempted, {siblingId});
+        await expectLater(
+          background.run(refresh),
+          throwsA(isA<GeminiMonitoringUnavailable>()),
+        );
+        expect(transport.requests, hasLength(2));
+
+        final firstSuccess = now;
+        now = now.add(const Duration(hours: 1));
+        await bridge.invoke('test', 'setClock', {
+          'value': now.millisecondsSinceEpoch,
+        });
+        transport.reply =
+            (_) async => const ProviderHttpResponse(
+              statusCode: HttpStatus.ok,
+              headers: {},
+              body: '{"executionErrors":[{"code":13}]}',
+            );
+        final stale = (await refresh()).accounts.single;
+        expect(stale.status, ProviderStatus.stale);
+        expect(stale.lastSuccessfulSyncAt, firstSuccess);
+        expect(stale.buckets.first.requests, 11);
+        expect(
+          (await reportCache.capture()).snapshot?.generatedAt,
+          firstSuccess,
+        );
+        await bridge.invoke('test', 'restart', {});
+        final coldCache = GeminiMonitoringConnection.cachedRepository(
+          credentialStore: store,
+          cache: reportCache,
+          fallback: const NoProvidersDashboardRepository(),
+        );
+        final retained =
+            (await automatic().run(coldCache.load)).accounts.single;
+        expect(retained.status, ProviderStatus.stale);
+        expect(retained.lastSuccessfulSyncAt, firstSuccess);
+        transport.reply =
+            (_) async => const ProviderHttpResponse(
+              statusCode: HttpStatus.ok,
+              headers: {},
+              body: '{}',
+            );
+        expect((await refresh()).accounts.single.status, ProviderStatus.ok);
+        final recovered = (await coldCache.load()).accounts.single;
+        expect(recovered.status, ProviderStatus.ok);
+        expect(recovered.lastSuccessfulSyncAt, now);
+      },
+    );
+
+    test(
+      'denial and mismatched consent cannot replace an existing selection',
+      () async {
+        final existing = jsonEncode({
+          'accountId': account,
+          'projectId': project,
+        });
+        await store.writeSecret(source, existing);
+        final before = (await store.readVersion(source))!;
+        for (final (replyAccount, scopes, staleReceipt) in [
+          (null, const <String>{}, false),
+          ('other-google-account', const {geminiMonitoringScope}, false),
+          (account, const <String>{}, false),
+          (account, const {geminiMonitoringScope}, true),
+        ]) {
+          authorize =
+              (request) async =>
+                  replyAccount == null
+                      ? null
+                      : GeminiMonitoringGrant(
+                        request:
+                            staleReceipt
+                                ? GeminiMonitoringConsent(
+                                  accountId: request.accountId,
+                                  projectId: request.projectId,
+                                )
+                                : request,
+                        accountId: replyAccount,
+                        scopes: scopes,
+                        accessToken: grantToken,
+                      );
+          await expectLater(
+            setup(accountId: account, projectId: 'replacement-project'),
+            throwsA(isA<GeminiMonitoringUnavailable>()),
+          );
+          expect((await store.readVersion(source))!.values, before.values);
+          expect(await store.readSecret(source), existing);
+        }
+        expect(transport.requests, isEmpty);
+        expect(activity.current, isNull);
+      },
+    );
+
+    test(
+      'late consent cannot replace a newer project or outlive the Activity',
+      () async {
+        await store.writeSecret(
+          source,
+          jsonEncode({'accountId': account, 'projectId': project}),
+        );
+        for (final leaveActivity in [false, true]) {
+          final entered = Completer<GeminiMonitoringConsent>();
+          final complete = Completer<GeminiMonitoringGrant>();
+          authorize = (request) {
+            entered.complete(request);
+            return complete.future;
+          };
+          final pending = setup(
+            accountId: account,
+            projectId: 'pending-project',
+          );
+          final result = expectLater(
+            pending,
+            throwsA(
+              leaveActivity
+                  ? isA<GeminiMonitoringUnavailable>()
+                  : isA<ConnectionFetchRetired>(),
+            ),
+          );
+          final request = await Future.any([
+            entered.future,
+            result.then<GeminiMonitoringConsent>(
+              (_) => fail('Consent did not start.'),
+            ),
+          ]);
+          try {
+            if (leaveActivity) {
+              await activity.pause();
+            } else {
+              await store.writeSecret(
+                source,
+                jsonEncode({
+                  'accountId': account,
+                  'projectId': 'newer-project',
+                }),
+              );
+            }
+          } finally {
+            complete.complete(grant(request));
+            await result;
+          }
+          expect(
+            jsonDecode((await store.readSecret(source))!)['projectId'],
+            'newer-project',
+          );
+        }
+        expect(transport.requests, isEmpty);
+      },
+    );
+
+    test(
+      'a page returned after a project change cannot publish or continue',
+      () async {
+        await store.writeSecret(
+          source,
+          jsonEncode({'accountId': account, 'projectId': project}),
+        );
+        final entered = Completer<void>();
+        final page = Completer<ProviderHttpResponse>();
+        transport.reply = (_) {
+          entered.complete();
+          return page.future;
+        };
+        final pending = refresh();
+        final result = expectLater(
+          pending,
+          throwsA(isA<DashboardLoadException>()),
+        );
+        await Future.any([
+          entered.future,
+          result.then((_) => fail('The request did not dispatch.')),
+        ]);
+        try {
+          await store.writeSecret(
+            source,
+            jsonEncode({'accountId': account, 'projectId': 'newer-project'}),
+          );
+        } finally {
+          page.complete(
+            const ProviderHttpResponse(
+              statusCode: HttpStatus.ok,
+              headers: {},
+              body: '{"nextPageToken":"in-flight-cursor"}',
+            ),
+          );
+          await result;
+        }
+        expect(transport.requests, hasLength(1));
+        expect((await reportCache.capture()).snapshot, isNull);
+      },
+    );
+
+    test(
+      'a pause during dispatch ownership checks prevents the send',
+      () async {
+        await store.writeSecret(
+          source,
+          jsonEncode({'accountId': account, 'projectId': project}),
+        );
+        final entered = Completer<void>();
+        final release = Completer<void>();
+        observed.beforeInvoke = (method, arguments) async {
+          if (transport.opens == 1 &&
+              method == 'admitForegroundDispatch' &&
+              !entered.isCompleted) {
+            entered.complete();
+            await release.future;
+          }
+        };
+        final pending = expectLater(
+          refresh(),
+          throwsA(isA<GeminiMonitoringUnavailable>()),
+        );
+        try {
+          await Future.any([
+            entered.future,
+            pending.then((_) => fail('The dispatch check did not start.')),
+          ]);
+          await activity.pause();
+        } finally {
+          release.complete();
+          await pending;
+        }
+        expect(transport.requests, isEmpty);
+        expect((await reportCache.capture()).snapshot, isNull);
+      },
+    );
+
+    test(
+      'a scope replacement during the Activity check prevents the send',
+      () async {
+        await store.writeSecret(
+          source,
+          jsonEncode({'accountId': account, 'projectId': project}),
+        );
+        final entered = Completer<void>();
+        final release = Completer<void>();
+        activity.beforeCheck = () async {
+          if (transport.opens == 1 && !entered.isCompleted) {
+            entered.complete();
+            await release.future;
+          }
+        };
+        final pending = expectLater(
+          refresh(),
+          throwsA(isA<DashboardLoadException>()),
+        );
+        try {
+          await Future.any([
+            entered.future,
+            pending.then(
+              (_) => fail('The final Activity check did not start.'),
+            ),
+          ]);
+          await store.writeSecret(
+            source,
+            jsonEncode({'accountId': account, 'projectId': 'newer-project'}),
+          );
+        } finally {
+          release.complete();
+          await pending;
+        }
+        expect(transport.requests, isEmpty);
+        expect((await reportCache.capture()).snapshot, isNull);
+      },
+    );
+
+    test('a paused Activity cannot enter a queued reconnect barrier', () async {
+      transport.reply =
+          (_) async => const ProviderHttpResponse(
+            statusCode: HttpStatus.ok,
+            headers: {},
+            body: '{}',
+          );
+      await setup(accountId: account, projectId: project);
+      final previous = (await reportCache.capture());
+      final consent = Completer<GeminiMonitoringConsent>();
+      final grantReply = Completer<GeminiMonitoringGrant>();
+      authorize = (request) {
+        consent.complete(request);
+        return grantReply.future;
+      };
+      final pending = expectLater(
+        setup(accountId: account, projectId: 'replacement-project'),
+        throwsA(isA<GeminiMonitoringUnavailable>()),
+      );
+      final request = await Future.any([
+        consent.future,
+        pending.then<GeminiMonitoringConsent>(
+          (_) => fail('Consent did not start.'),
+        ),
+      ]);
+      final lease =
+          await bridge.invoke('other', 'acquire', {
+                'connection': source.storageKey,
+                'action': 'read',
+              })
+              as Map;
+      final queued = Completer<void>();
+      observed.beforeInvoke = (method, arguments) {
+        if (method == 'acquire' && arguments['action'] == 'reconnect') {
+          bridge.onInvoke = (_) {
+            bridge.onInvoke = null;
+            queued.complete();
+          };
+        }
+      };
+      try {
+        grantReply.complete(grant(request));
+        await Future.any([
+          queued.future,
+          pending.then((_) => fail('Reconnect did not enter the queue.')),
+        ]);
+        await activity.pause();
+      } finally {
+        bridge.onInvoke = null;
+        await bridge.invoke('other', 'finish', {
+          'connection': source.storageKey,
+          'lease': lease['lease'],
+          'operation': 'release',
+        });
+        await pending;
+      }
+      final retained = await reportCache.capture();
+      expect(retained.version?.values, previous.version?.values);
+      expect(retained.record?.rowId, previous.record?.rowId);
+      expect(retained.snapshot?.generatedAt, previous.snapshot!.generatedAt);
+      expect(transport.requests, hasLength(1));
+    });
+
+    test(
+      'a failed stale write after clock rollback retains the confirmed row',
+      () async {
+        transport.reply =
+            (_) async => const ProviderHttpResponse(
+              statusCode: HttpStatus.ok,
+              headers: {},
+              body: '{}',
+            );
+        await setup(accountId: account, projectId: project);
+        final successful = await reportCache.capture();
+        int? attemptEra;
+        observed.onComplete = (method, _, result) {
+          if (method == 'stampFetch' && result is Map)
+            attemptEra = result['era'] as int;
+        };
+        now = now.subtract(const Duration(minutes: 1));
+        await bridge.invoke('test', 'setClock', {
+          'value': now.millisecondsSinceEpoch,
+        });
+        await bridge.invoke('test', 'failCommit', {'value': true});
+        transport.reply =
+            (_) async => const ProviderHttpResponse(
+              statusCode: HttpStatus.ok,
+              headers: {},
+              body: '{"executionErrors":[{"code":13}]}',
+            );
+        try {
+          expect(
+            (await refresh()).accounts.single.status,
+            ProviderStatus.stale,
+          );
+          expect(attemptEra, greaterThan(successful.record!.era!));
+          final cached = GeminiMonitoringConnection.cachedRepository(
+            credentialStore: store,
+            cache: reportCache,
+            fallback: const NoProvidersDashboardRepository(),
+          );
+          final retained = (await cached.load()).accounts.single;
+          expect(retained.status, ProviderStatus.stale);
+          expect(
+            retained.lastSuccessfulSyncAt,
+            successful.snapshot!.generatedAt,
+          );
+          final capture = await reportCache.capture();
+          expect(capture.minimumEra, successful.minimumEra);
+          expect(capture.record?.era, successful.record?.era);
+        } finally {
+          await bridge.invoke('test', 'failCommit', {'value': false});
+        }
+      },
+    );
+
+    test(
+      'a successful Gemini read survives a failed write during cache-only reconciliation',
+      () async {
+        const siblingId = ProviderConnections.openAiPlatform;
+        var siblingReads = 0;
+        final sibling = owned('activity', siblingId.storageKey, (_) async {
+          siblingReads++;
+          return _snapshot(
+            'openai',
+            siblingId.storageKey,
+            now,
+            20,
+          ).toJsonString();
+        });
+        await store.writeSecret(siblingId, 'synthetic-key');
+        await sibling.load();
+        transport.reply =
+            (_) async => const ProviderHttpResponse(
+              statusCode: HttpStatus.ok,
+              headers: {},
+              body: '{}',
+            );
+        await setup(accountId: account, projectId: project);
+        final durableAt = now;
+        now = now.add(const Duration(minutes: 5));
+        await bridge.invoke('test', 'setClock', {
+          'value': now.millisecondsSinceEpoch,
+        });
+        final aggregate = GeminiMonitoringConnection.cachedRepository(
+          credentialStore: store,
+          cache: reportCache,
+          fallback: sibling,
+        );
+        Future<DashboardSnapshot> readCached() async =>
+            (await authority.begin(cacheOnly: true)).run(aggregate.load);
+
+        await bridge.invoke('test', 'failCommit', {'value': true});
+        try {
+          expect((await refresh()).accounts.single.lastSuccessfulSyncAt, now);
+          expect(
+            (await reportCache.capture()).snapshot?.generatedAt,
+            durableAt,
+          );
+          final selected = await readCached();
+          expect(await aggregate.isSnapshotCurrent(selected), isTrue);
+          expect(
+            selected.accounts
+                .singleWhere((account) => account.source == source)
+                .lastSuccessfulSyncAt,
+            now,
+          );
+          expect(
+            selected.accounts.map((account) => account.source),
+            unorderedEquals([source, siblingId]),
+          );
+        } finally {
+          await bridge.invoke('test', 'failCommit', {'value': false});
+        }
+
+        await store.writeSecret(
+          source,
+          jsonEncode({
+            'accountId': account,
+            'projectId': 'replacement-project',
+          }),
+        );
+        expect((await readCached()).accounts.single.source, siblingId);
+        expect(siblingReads, 1);
+      },
+    );
+
+    test(
+      'a failed replacement and a Gemini-only refresh reconcile cached siblings',
+      () async {
+        const siblingId = ProviderConnections.openAiPlatform;
+        var siblingReads = 0;
+        final sibling = owned('activity', siblingId.storageKey, (_) async {
+          siblingReads++;
+          return _snapshot(
+            'openai',
+            siblingId.storageKey,
+            now,
+            20,
+          ).toJsonString();
+        });
+        await store.writeSecret(siblingId, 'synthetic-key');
+        await sibling.load();
+        const success = ProviderHttpResponse(
+          statusCode: HttpStatus.ok,
+          headers: {},
+          body: '{}',
+        );
+        transport.reply = (_) async => success;
+        await setup(accountId: account, projectId: project);
+        final aggregate = GeminiMonitoringConnection.cachedRepository(
+          credentialStore: store,
+          cache: reportCache,
+          fallback: sibling,
+        );
+        Future<DashboardSnapshot> readCached() async =>
+            (await authority.begin(cacheOnly: true)).run(aggregate.load);
+        expect((await readCached()).accounts, hasLength(2));
+
+        final requested = Completer<void>();
+        final reply = Completer<ProviderHttpResponse>();
+        transport.reply = (_) {
+          requested.complete();
+          return reply.future;
+        };
+        Future<DashboardSnapshot>? committed;
+        final pending = expectLater(
+          connection.action.invoke(
+            GeminiMonitoringIntent.test(
+              accountId: account,
+              projectId: 'replacement-project',
+            ),
+            onSelectionCommitted: () => committed = readCached(),
+          ),
+          throwsA(isA<DashboardLoadException>()),
+        );
+        try {
+          await Future.any([
+            requested.future,
+            pending.then((_) => fail('The replacement read did not start.')),
+          ]);
+          expect(committed, isNotNull);
+          final reconciled = await committed!;
+          expect(reconciled.accounts.single.source, siblingId);
+        } finally {
+          reply.complete(
+            const ProviderHttpResponse(
+              statusCode: HttpStatus.forbidden,
+              headers: {},
+              body: '',
+            ),
+          );
+          await pending;
+        }
+
+        transport.reply = (_) async => success;
+        await refresh();
+        expect(
+          (await readCached()).accounts.map((account) => account.source),
+          unorderedEquals([source, siblingId]),
+        );
+        expect(
+          transport.requests.last.path,
+          '/v3/projects/replacement-project/timeSeries',
+        );
+        expect(siblingReads, 1);
+      },
+    );
+
+    test(
+      'a pause during secure storage does not activate the selection',
+      () async {
+        final previous = jsonEncode({
+          'accountId': account,
+          'projectId': project,
+        });
+        await store.writeSecret(source, previous);
+        final entered = Completer<void>();
+        final release = Completer<void>();
+        secure.beforeWrite = (_) {
+          entered.complete();
+          return release.future;
+        };
+        final pending = expectLater(
+          setup(accountId: account, projectId: 'replacement-project'),
+          throwsA(isA<GeminiMonitoringUnavailable>()),
+        );
+        try {
+          await Future.any([
+            entered.future,
+            pending.then((_) => fail('The selection write did not start.')),
+          ]);
+          await activity.pause();
+        } finally {
+          release.complete();
+          await pending;
+        }
+        expect(await store.readSecret(source), previous);
+        expect(transport.requests, isEmpty);
+      },
+    );
+
+    test(
+      'explicit setup recovers a pending reconnect and fences superseded consent',
+      () async {
+        final interrupted = store.credentialAccess(source)!;
+        await interrupted.beginReconnect();
+        expect(await store.readSecret(source), isNull);
+        final entered = Completer<GeminiMonitoringConsent>();
+        final release = Completer<GeminiMonitoringGrant>();
+        authorize = (request) {
+          entered.complete(request);
+          return release.future;
+        };
+        final pending = expectLater(
+          setup(accountId: account, projectId: 'superseded-project'),
+          throwsA(isA<ConnectionFetchRetired>()),
+        );
+        final request = await Future.any([
+          entered.future,
+          pending.then<GeminiMonitoringConsent>(
+            (_) => fail('Consent did not start.'),
+          ),
+        ]);
+        late CredentialVersion newer;
+        try {
+          newer = await interrupted.beginReconnect();
+        } finally {
+          release.complete(grant(request));
+          await pending;
+        }
+        expect(transport.requests, isEmpty);
+        await interrupted.observeLifecycle((mode, version) {
+          expect(mode, 'pending');
+          expect(version?.values, newer.values);
+        });
+
+        authorize = (request) async => grant(request);
+        transport.reply =
+            (_) async => const ProviderHttpResponse(
+              statusCode: HttpStatus.ok,
+              headers: {},
+              body: '{}',
+            );
+        expect(
+          (await setup(
+            accountId: account,
+            projectId: project,
+          )).accounts.single.source,
+          source,
+        );
+        expect(
+          jsonDecode((await store.readSecret(source))!)['projectId'],
+          project,
+        );
+        expect(
+          (await store.readVersion(source))?.generation,
+          isNot(newer.generation),
+        );
+      },
+    );
+  });
 
   test(
     'a positive mode reply delivered after ABA cannot seed the RAM fallback',
@@ -6476,6 +7268,68 @@ final class _ObservedDashboardRepository extends DashboardRepository {
   @override
   Future<bool> isSnapshotCurrent(DashboardSnapshot snapshot) =>
       delegate.isSnapshotCurrent(snapshot);
+}
+
+final class _MonitoringActivity implements GeminiMonitoringActivity {
+  _MonitoringActivity(this.bridge);
+
+  final NativeCacheTestBridge bridge;
+  String? current;
+  Future<void> Function()? beforeCheck;
+  var _issued = 0;
+
+  @override
+  Future<String?> begin() async {
+    if (current != null) return null;
+    final ticket = current = 'ticket-${++_issued}';
+    await bridge.invoke('test', 'setActivity', {'ticket': ticket});
+    return ticket;
+  }
+
+  @override
+  Future<bool> isCurrent(String ticket) async {
+    final valid = current == ticket;
+    await beforeCheck?.call();
+    return valid;
+  }
+
+  @override
+  Future<void> end(String ticket) async {
+    if (current == ticket) await pause();
+  }
+
+  Future<void> pause() async {
+    current = null;
+    await bridge.invoke('test', 'setActivity', {});
+  }
+}
+
+final class _MonitoringTransport with BufferedReportingTestTransport {
+  late Future<ProviderHttpResponse> Function(Uri) reply;
+  final requests = <Uri>[];
+  int opens = 0;
+
+  @override
+  Future<ProviderStreamRequest> openGet(Uri uri) {
+    opens++;
+    return super.openGet(uri);
+  }
+
+  @override
+  Future<ProviderHttpResponse> get(
+    Uri uri, {
+    required Map<String, String> headers,
+  }) {
+    requests.add(uri);
+    return reply(uri);
+  }
+
+  @override
+  Future<ProviderHttpResponse> post(
+    Uri uri, {
+    required Map<String, String> headers,
+    String? body,
+  }) => throw StateError('Expected a Monitoring GET.');
 }
 
 final class _EmptyReportingTransport with BufferedReportingTestTransport {

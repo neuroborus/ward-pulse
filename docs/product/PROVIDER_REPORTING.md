@@ -19,7 +19,8 @@ adapter or phone route is available.
 
 OpenRouter Platform has a registered adapter and a Debug phone route for manual and
 automatic refresh in Live mode. Gemini API Platform has a registered request-history
-adapter with the phone route still gated. The other keys remain reserved.
+adapter and reads its phone cache. Its foreground authorization route remains gated.
+The other keys remain reserved.
 Their keys identify independent [local lifecycle scopes](SECURITY_MODEL.md#connection-storage-and-recovery).
 The sanitized [Google snapshot](../../fixtures/snapshots/dashboard_google.json) exercises
 the wire contract. The request reading is synthetic.
@@ -81,8 +82,42 @@ latest closed day if the request fell within the three-minute visibility delay.
 The Dashboard leaves those gaps visible and shows a range total only when every
 day has a reported count. The declaration supports daily requests. Cost, tokens,
 model breakdown, budgets, credits and automatic polling are outside this contract.
-Live project scope, method and status coverage, visibility delay and Android
-authorization remain pending.
+For staged testing, a Debug build with an injected account-bound authorizer shows
+setup and refresh controls in Providers. Each tap supplies a one-use action receipt.
+Startup, automatic refresh, headless and Wear requests can read the cache without
+claiming cadence or treating the cached report as newly observed. The request names
+the selected project in both the
+`/v3/projects/{project}/timeSeries` path and the `project` selector. It asks for
+full time series with `86400s` per-series `ALIGN_SUM` and leaves aggregation across
+series to the adapter. The whole read shares a 30-second deadline and an 8 MiB
+response budget across at most 20 GET sends, including rate-limit retries.
+Repeated cursors and incomplete reads are rejected. A failed read for the same scope
+marks the retained report stale without changing its retrieval time. Cache-only loads
+preserve that status until a successful read or a connection change.
+After a replacement selection commits, the Dashboard reconciles against the new scope
+even if its first read fails. Explicit Gemini actions reconcile sibling sources from cache.
+
+### Android authorization gate
+
+The official [AuthorizationRequest.Builder](https://developers.google.com/android/reference/com/google/android/gms/auth/api/identity/AuthorizationRequest.Builder)
+documents `setAccount(Account)` for the request. The
+[AuthorizationResult](https://developers.google.com/android/reference/com/google/android/gms/auth/api/identity/AuthorizationResult)
+interface supplies the granted scopes and access token. Qualification still needs
+documented evidence that the resulting `monitoring.read` grant belongs to the account
+chosen on Android, including after consent resolution. A request account and a successful
+project read alone leave grant identity unverified. The native authorizer remains gated
+and `com.google.android.gms:play-services-auth` is unpinned pending that qualification.
+The [Monitoring security boundary](SECURITY_MODEL.md#gemini-api-monitoring) applies to
+injected grants.
+
+Before activation, qualify a compatible SDK and the
+[Android Google account chooser](https://developer.android.com/reference/android/accounts/AccountManager),
+bind the chosen account with `setAccount(Account)`, and qualify consent under the
+intended Android signing identity. With separate authorization, verify two selected
+accounts with disjoint project access. Compare a scoped read with known Gemini
+Developer API traffic and confirm exclusion of the second project's traffic from a shared
+metrics scope. Verify paging, method and status coverage, and the visibility delay. Complete
+any applicable OAuth production approval before enabling the route.
 
 ## Pending acceptance
 
@@ -95,7 +130,7 @@ authorization remain pending.
   Attribute costs to the actual biller and count only OpenRouter-billed usage as
   OpenRouter spend. The Plan counter's scope, enforcement and rollover remain separate
   gates. [OpenRouter research](PROVIDER_CANDIDATES.md#openrouter)
-- **Google.** Verify project-scoped Monitoring reads and Android account consent for
+- **Google.** Complete the [Android authorization gate](#android-authorization-gate) for
   Gemini API. Verify account binding, supported collection paths and applicable windows
   independently for Gemini Apps and Antigravity. [Google Gemini research](PROVIDER_CANDIDATES.md#google-gemini)
 - **DeepSeek.** Obtain provider confirmation of the wallet credential and naming model,

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../providers/budget_declarations.dart';
@@ -6,6 +7,8 @@ import '../providers/provider_connection.dart';
 import '../providers/connection_rejection_notice.dart';
 import '../sync/claude_account_client.dart';
 import '../sync/codex_account_client.dart';
+import '../sync/data_mode.dart';
+import '../sync/gemini_monitoring.dart';
 import '../sync/openai_reporting_client.dart';
 import '../sync/provider_reporting_clients.dart';
 import 'connection_snapshot_cache.dart';
@@ -17,6 +20,7 @@ import '../providers/codex_account_store.dart';
 import '../providers/provider_credential_store.dart';
 import 'codex_dashboard_repository.dart';
 import 'dashboard_repository.dart';
+import 'gemini_monitoring_connection.dart';
 import 'live_provider_stack.dart';
 import 'openai_dashboard_repository.dart';
 
@@ -31,6 +35,7 @@ final class PhoneLiveBindings {
     this.claudePlanPaused = claudePlanPausedInBuild,
     Set<ProviderConnectionId>? enabledConnections,
     this.cachePlatform = const MethodChannelConnectionCachePlatform(),
+    this.geminiMonitoring,
     Future<void> Function()? retireClaudePlan,
   }) : _retireClaudePlan = retireClaudePlan,
        _enabledConnections = enabledConnections;
@@ -45,6 +50,7 @@ final class PhoneLiveBindings {
   final ClaudeAccountService claudeAccountService;
   final DashboardRepository repository;
   final ConnectionRejectionNoticeStore rejectionNotices;
+  final GeminiMonitoringConnection? geminiMonitoring;
 
   final Set<ProviderConnectionId>? _enabledConnections;
 
@@ -83,6 +89,7 @@ final class PhoneLiveBindings {
     CursorPlanClient? cursorClient,
     CursorPlatformClient? cursorReportingClient,
     OpenRouterReportingClient? openRouterClient,
+    GeminiMonitoringAuthorizer? geminiAuthorizer,
     DateTime Function()? clock,
   }) {
     final platform =
@@ -142,6 +149,12 @@ final class PhoneLiveBindings {
               fallback: openAi,
             )
             : openAi;
+    const gemini = GeminiMonitoringConnection.source;
+    final geminiCache = ConnectionSnapshotCache(
+      connection: gemini.storageKey,
+      platform: platform,
+      readCredentialVersion: () => credentialStore.readVersion(gemini),
+    );
     return PhoneLiveBindings(
       rejectionNotices: NativeConnectionRejectionNoticeStore(
         platform: platform,
@@ -154,17 +167,33 @@ final class PhoneLiveBindings {
       enabledConnections: routes,
       cachePlatform: platform,
       retireClaudePlan: claudePlanPaused ? claudeStore.retire : null,
-      repository: buildLiveProviderStack(
-        clock: clock,
-        caches: caches,
-        anthropicReportingClient: anthropicClient,
-        cursorSessionClient: cursorClient,
-        cursorReportingClient: cursorReportingClient,
-        openRouterReportingClient: openRouterClient,
+      geminiMonitoring:
+          !kDebugMode || geminiAuthorizer == null
+              ? null
+              : GeminiMonitoringConnection(
+                credentialStore: credentialStore,
+                cache: geminiCache,
+                authorize: geminiAuthorizer,
+                modeAuthority: MethodChannelDataModeAuthority(
+                  platform: platform,
+                ),
+                client: GeminiMonitoringClient(clock: clock),
+              ),
+      repository: GeminiMonitoringConnection.cachedRepository(
         credentialStore: credentialStore,
-        claudeAccountService: claudeAccountService,
-        enabledConnections: routes,
-        openAiAndCodex: openAiAndCodex,
+        cache: geminiCache,
+        fallback: buildLiveProviderStack(
+          clock: clock,
+          caches: caches,
+          anthropicReportingClient: anthropicClient,
+          cursorSessionClient: cursorClient,
+          cursorReportingClient: cursorReportingClient,
+          openRouterReportingClient: openRouterClient,
+          credentialStore: credentialStore,
+          claudeAccountService: claudeAccountService,
+          enabledConnections: routes,
+          openAiAndCodex: openAiAndCodex,
+        ),
       ),
     );
   }

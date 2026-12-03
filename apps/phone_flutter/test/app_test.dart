@@ -7047,6 +7047,88 @@ void main() {
     expect(requests, 3);
   });
 
+  testWidgets(
+    'Gemini cache reconciliation preserves only current sibling reporting access',
+    (tester) async {
+      const id = ProviderConnections.openAiPlatform;
+      final key = id.storageKey;
+      final store = _MemoryCredentialStore('synthetic-key');
+      final version = store.version(id);
+      final initial = _surfaceSelectionSnapshot();
+      final payload = (
+        era: 0,
+        generatedAtMicros: initial.generatedAt.microsecondsSinceEpoch,
+      );
+      final success = ConnectionReportingOutcome(
+        connection: id,
+        category: ReportingOutcomeCategory.success,
+        source: ReportingOutcomeSource.live,
+        freshness: ReportingOutcomeFreshness.current,
+        credentialVersion: version,
+      );
+      var liveReads = 0;
+      var cachedReads = 0;
+      var siblingProofCurrent = true;
+      final repository = _CountingDashboardRepository(
+        () {
+          final cacheOnly = DataModeOperation.current!.cacheOnly;
+          final snapshot = initial.withConnectionVersions(
+            {key: version.values},
+            snapshotOrdering: {
+              key: SnapshotOrdering(
+                payload: payload,
+                attemptEra: cacheOnly ? null : 0,
+              ),
+            },
+          );
+          if (cacheOnly) {
+            cachedReads++;
+            return snapshot;
+          }
+          liveReads++;
+          return snapshot.withReportingOutcomes([success]);
+        },
+        validateSnapshot:
+            (snapshot) async =>
+                snapshot.accounts.isNotEmpty ||
+                snapshot.reportingOutcomes.isEmpty ||
+                siblingProofCurrent,
+      );
+      await tester.pumpWidget(
+        WardPulseApp(
+          repository: repository,
+          credentialStore: store,
+          modeAuthority: MemoryDataModeAuthority(),
+          watchSyncService: _FakeWatchSyncService(),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Providers'));
+      await tester.pumpAndSettle();
+      final providers = find.byType(ProvidersScreen);
+      final row = find.widgetWithText(
+        ProviderConnectionRow,
+        'Platform reporting',
+      );
+      Finder status(String label) =>
+          find.descendant(of: row, matching: find.text(label));
+
+      expect(status('Connected'), findsOneWidget);
+      tester.widget<ProvidersScreen>(providers).onGeminiMonitoringChanged!();
+      await tester.pumpAndSettle();
+      expect(status('Connected'), findsOneWidget);
+      expect(cachedReads, 1);
+      expect(liveReads, 1);
+
+      siblingProofCurrent = false;
+      tester.widget<ProvidersScreen>(providers).onGeminiMonitoringChanged!();
+      await tester.pumpAndSettle();
+      expect(status('Not verified'), findsOneWidget);
+      expect(cachedReads, 2);
+      expect(liveReads, 1);
+    },
+  );
+
   testWidgets('a checked cadence skip preserves verified reporting access', (
     tester,
   ) async {

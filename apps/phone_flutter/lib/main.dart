@@ -35,6 +35,7 @@ Future<void> main() async {
       claudeAccountService: live.claudeAccountService,
       claudePlanPaused: live.claudePlanPaused,
       enabledConnections: live.enabledConnections,
+      geminiMonitoringAction: live.geminiMonitoring?.action,
       refreshIntervalStore: SecureRefreshIntervalPreferenceStore(),
       watchRingPreferenceStore: SecureWatchRingPreferenceStore(),
       phoneWidgetPreferenceStore: SecurePhoneWidgetPreferenceStore(),

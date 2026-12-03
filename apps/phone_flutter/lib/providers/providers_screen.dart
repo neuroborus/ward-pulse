@@ -4,6 +4,7 @@ import 'package:flutter/rendering.dart';
 import '../app/pull_to_refresh_list.dart';
 import '../app/surface_order.dart';
 import '../dashboard/dashboard_models.dart';
+import '../dashboard/gemini_monitoring_connection.dart';
 import '../dashboard/phone_live_bindings.dart';
 import '../settings/alert_threshold_preferences.dart';
 import 'alert_threshold_dialogs.dart';
@@ -14,6 +15,7 @@ import 'codex_account_row.dart';
 import 'codex_account_service.dart';
 import 'credential_dialog.dart';
 import 'cursor_plan_row.dart';
+import 'gemini_monitoring_row.dart';
 import 'provider_connection.dart';
 import 'provider_connection_row.dart';
 import 'provider_credential_store.dart';
@@ -31,6 +33,8 @@ class ProvidersScreen extends StatefulWidget {
     required this.onAlertThresholdsChanged,
     this.cursorPlanSignIn,
     this.onSaveReportingCredential,
+    this.geminiMonitoringAction,
+    this.onGeminiMonitoringChanged,
     this.reportingUpdates = const {},
     this.isSnapshotCurrent,
     this.savingConnections = const {},
@@ -47,6 +51,8 @@ class ProvidersScreen extends StatefulWidget {
   });
 
   final ProviderCredentialStore credentialStore;
+  final GeminiMonitoringAction? geminiMonitoringAction;
+  final VoidCallback? onGeminiMonitoringChanged;
   final Future<void> Function(ProviderConnectionId, CredentialChange)?
   onSaveReportingCredential;
   final Map<ProviderConnectionId, ConnectionReportingUpdate> reportingUpdates;
@@ -838,6 +844,12 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
     return PullToRefreshList(
       onRefresh: widget.onRefresh,
       children: [
+        if ((widget.geminiMonitoringAction, widget.onGeminiMonitoringChanged)
+            case (final action?, final onChanged?))
+          GeminiMonitoringRow(
+            onAction: action.invoke,
+            onReportChanged: onChanged,
+          ),
         if (widget.alertThresholds == null)
           const Card(
             child: ListTile(

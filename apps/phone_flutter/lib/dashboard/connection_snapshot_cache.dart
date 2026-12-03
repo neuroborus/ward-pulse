@@ -4,6 +4,7 @@ import '../providers/connection_lifecycle.dart';
 import '../providers/provider_connection.dart';
 import '../settings/recovery_notification_preferences.dart';
 import '../sync/data_mode.dart';
+import '../sync/foreground_activity.dart';
 import 'dashboard_models.dart';
 
 final class CapturedConnectionCache {
@@ -182,6 +183,36 @@ final class ConnectionSnapshotCache {
   final String connection;
   final Future<CredentialVersion?> Function() _readCredentialVersion;
   final ConnectionCachePlatform _platform;
+  ConnectionCacheRecord? _foregroundReport;
+
+  /// Shares the accepted report with cache-only loads when a write did not stick.
+  void retainForegroundReport(DashboardSnapshot snapshot) {
+    final order = snapshot.snapshotOrdering[connection];
+    final payload = order?.payload;
+    final observation = order?.cacheObservation;
+    _foregroundReport =
+        payload == null || observation == null || order?.confirmedRowId != null
+            ? null
+            : ConnectionCacheRecord(
+              snapshot,
+              era: payload.era,
+              cacheObservation: observation,
+            );
+  }
+
+  ConnectionCacheRecord? foregroundReportFor(CapturedConnectionCache? capture) {
+    final report = _foregroundReport;
+    final version = report?.snapshot.connectionVersions[connection];
+    if (report == null ||
+        version == null ||
+        capture == null ||
+        capture.version?.sameCache(CredentialVersion(version)) != true ||
+        report.cacheObservation != capture.observation ||
+        !report.isEligible(capture.minimumEra)) {
+      return null;
+    }
+    return report;
+  }
 
   Future<Object?> _invoke(
     String method,
@@ -316,6 +347,7 @@ final class ConnectionSnapshotCache {
     String? order;
     String? rowId;
     bool? nativeValid;
+    var stale = false;
     var legacyTimestamp = true;
     try {
       final reply = await _invoke('readSnapshot', version, {
@@ -329,6 +361,7 @@ final class ConnectionSnapshotCache {
         era = reply['era'] as int?;
         order = reply['order'] as String?;
         rowId = reply['rowId'] as String?;
+        stale = reply['stale'] == true;
         legacyTimestamp = reply['legacyTimestamp'] == true;
       } else {
         encoded = reply as String?;
@@ -384,7 +417,7 @@ final class ConnectionSnapshotCache {
       }
       return result(
         ConnectionCacheRecord(
-          stamp(snapshot, version),
+          stamp(stale ? snapshot.withStaleStatus() : snapshot, version),
           era: era,
           confirmed: true,
           rowId: rowId,
@@ -415,14 +448,17 @@ final class ConnectionSnapshotCache {
     DashboardSnapshot snapshot,
     CredentialVersion version, {
     ConnectionFetchStamp? fetchStamp,
+    ForegroundActivityProof? activity,
   }) async {
     if (!owns(snapshot))
       throw const FormatException('Invalid connection snapshot.');
     snapshot = stamp(snapshot, version);
     try {
+      if (activity != null) await activity.confirm();
       final reply = await _invoke('writeSnapshot', version, {
         'ordered': true,
         if (fetchStamp != null) 'stamp': fetchStamp.token,
+        if (activity != null) 'activityTicket': activity.ticket,
         'snapshot':
             connection == 'cursor.platform'
                 ? jsonEncode({
@@ -433,6 +469,9 @@ final class ConnectionSnapshotCache {
         'generatedAt': snapshot.generatedAt.microsecondsSinceEpoch,
       });
       if (reply is Map) {
+        if (reply['activityRetired'] == true) {
+          throw const ForegroundActivityRetired();
+        }
         return (
           status: SnapshotWriteStatus.values.byName(reply['status'] as String),
           minimumEra: reply['minimumEra'] as int?,
@@ -445,9 +484,33 @@ final class ConnectionSnapshotCache {
                 : SnapshotWriteStatus.older,
         minimumEra: null,
       );
+    } on ForegroundActivityRetired {
+      rethrow;
     } catch (_) {
       /* A live response remains usable when payload persistence fails. */
       return (status: SnapshotWriteStatus.storageFailure, minimumEra: null);
+    }
+  }
+
+  Future<void> markStale({
+    required ConnectionFetchStamp fetchStamp,
+    required ForegroundActivityProof activity,
+    required String retainedRow,
+  }) async {
+    await activity.confirm();
+    final Object? admitted;
+    try {
+      admitted = await _invoke('markSnapshotStale', fetchStamp.version, {
+        'stamp': fetchStamp.token,
+        'activityTicket': activity.ticket,
+        'retainedRow': retainedRow,
+      });
+    } catch (_) {
+      // The reporting failure still qualifies the already captured fallback.
+      return;
+    }
+    if (admitted == false) {
+      throw const ForegroundActivityRetired();
     }
   }
 

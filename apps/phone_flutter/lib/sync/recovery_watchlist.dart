@@ -203,7 +203,7 @@ Map<String, HistoryOwner?> _capturedOwners(
     add(entry.key, entry.value);
   }
   for (final entry
-      in poll?.skipped.entries ?? <MapEntry<String, AutomaticPollSkipped>>[]) {
+      in poll?.skipped.entries ?? <MapEntry<String, ConnectionCacheRead>>[]) {
     add(entry.key, entry.value.version);
   }
   final owners = {

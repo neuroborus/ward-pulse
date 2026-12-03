@@ -223,6 +223,26 @@ transaction over network waits.
   the key's read-only policy requires separate evidence. If that policy remains
   unverified, require [explicit publication acceptance](PROVIDER_REPORTING.md#pending-acceptance).
 
+## Gemini API Monitoring
+
+- The staged setup and refresh require a one-use receipt from an explicit Providers
+  action and an Activity ticket. Pausing or detaching the Activity retires its ticket.
+  Queued reconnects, selection activation and cache writes check that ticket at native
+  admission. Each GET checks the Activity, fetch owner and credential together before
+  dispatch. The returned grant must match the active consent request and the verified
+  selected account and include `https://www.googleapis.com/auth/monitoring.read`.
+- The phone commits only the verified account identifier and project together in local
+  encrypted storage. The existing reconnect fence retires the prior scope, and every
+  send and completed read checks the committed generation. A denied or mismatched
+  grant leaves the previous connection intact. Startup, automatic, headless and Wear
+  loads use the cache for this source.
+- The access token stays in memory for the read and goes only to the project-scoped
+  Cloud Monitoring GET, with redirects disabled. The Rust adapter receives the selected
+  project and response pages with a local account ID. The cache holds normalized data.
+  Keep tokens, provider account identifiers, project IDs and raw replies out of logs
+  and watch output. The [Android authorization gate](PROVIDER_REPORTING.md#android-authorization-gate)
+  remains pending. Staged runs use injected grants.
+
 ## Phone-to-Watch Sync
 
 - The Data Layer payload follows `schemas/watch_dashboard_summary.schema.json`, which owns its

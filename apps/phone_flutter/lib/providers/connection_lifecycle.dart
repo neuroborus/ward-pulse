@@ -7,6 +7,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../sync/automatic_poll.dart';
 import '../sync/data_mode.dart';
+import '../sync/foreground_activity.dart';
 
 /// Android owns atomic lifecycle/cache transactions across Flutter engines.
 abstract interface class ConnectionCachePlatform {
@@ -280,6 +281,21 @@ final class ConnectionCredentialStorage
       }) ==
       true;
 
+  Future<bool> admitForegroundDispatch(
+    CredentialVersion version,
+    ForegroundActivityProof activity,
+  ) async {
+    final ticket = _fetchTicket;
+    if (ticket == null) return false;
+    return await platform.invoke('admitForegroundDispatch', {
+          'connection': connection,
+          'fetchTicket': ticket,
+          'expected': version.values,
+          'activityTicket': activity.ticket,
+        }) ==
+        true;
+  }
+
   @override
   Future<void> admitAutomatic(CredentialVersion expected) async {
     // Cache-only work is always denied natively, even outside a poll, so it
@@ -467,6 +483,8 @@ final class ConnectionCredentialStorage
   Future<Map<String, Object?>> _begin(
     String action, [
     CredentialVersion? expected,
+    String? reconnectMode,
+    String? activityTicket,
   ]) async {
     final dataMode = DataModeOperation.current;
     final readGeneration = action == 'read' ? dataMode?.generation : null;
@@ -478,6 +496,7 @@ final class ConnectionCredentialStorage
     final result = await platform.invoke('acquire', {
       'connection': connection,
       'action': action,
+      if (activityTicket != null) 'activityTicket': activityTicket,
       if (readGeneration != null) 'generation': readGeneration,
       if (ticket != null &&
           (readGeneration != null ||
@@ -487,7 +506,11 @@ final class ConnectionCredentialStorage
               (action == 'delete' && expected != null)))
         'fetchTicket': ticket,
       if (settlementLease != null) 'settlementLease': settlementLease,
-      if (expected != null) 'expected': expected.values,
+      if (expected != null)
+        'expected': {
+          ...expected.values,
+          if (reconnectMode != null) 'reconnectMode': reconnectMode,
+        },
     });
     return Map<String, Object?>.from(result! as Map);
   }
@@ -496,12 +519,14 @@ final class ConnectionCredentialStorage
     Map<String, Object?> lease,
     String operation, [
     String? identity,
+    String? activityTicket,
   ]) async {
     final result = await platform.invoke('finish', {
       'connection': connection,
       'lease': lease['lease'],
       'operation': operation,
       if (identity != null) 'identity': identity,
+      if (activityTicket != null) 'activityTicket': activityTicket,
     });
     return Map<String, Object?>.from(result! as Map);
   }
@@ -692,15 +717,43 @@ final class ConnectionCredentialStorage
     return ticket;
   }
 
-  Future<bool> completeReconnect(String value, CredentialVersion ticket) async {
+  /// Opens a reconnect only against the state captured before consent.
+  Future<CredentialVersion?> beginReconnectIfCurrent(
+    CredentialVersion expected, {
+    required String mode,
+    required ForegroundActivityProof activity,
+  }) async {
+    final lease = await _begin('reconnect', expected, mode, activity.ticket);
+    if (lease['activityRetired'] == true) {
+      throw const ForegroundActivityRetired();
+    }
+    if (lease['accepted'] != true) return null;
+    await _release(lease);
+    return CredentialVersion.fromMap(lease);
+  }
+
+  Future<bool> completeReconnect(
+    String value,
+    CredentialVersion ticket, {
+    ForegroundActivityProof? activity,
+  }) async {
     final identity = _identity(value);
     final lease = await _begin('complete', ticket);
     if (lease['accepted'] != true) return false;
     var finished = false;
     try {
       await _storage.write(key: lease['writeSlot']! as String, value: value);
+      if (activity != null) await activity.confirm();
       finished = true;
-      await _finish(lease, 'activate', identity);
+      final state = await _finish(
+        lease,
+        'activate',
+        identity,
+        activity?.ticket,
+      );
+      if (state['activityRetired'] == true) {
+        throw const ForegroundActivityRetired();
+      }
       return true;
     } finally {
       if (!finished) await _release(lease);

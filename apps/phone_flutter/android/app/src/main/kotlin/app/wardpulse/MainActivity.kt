@@ -2,6 +2,7 @@ package app.wardpulse
 
 import android.content.Intent
 import android.util.Log
+import app.wardpulse.watchsync.ForegroundActivityTicket
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -11,12 +12,40 @@ class MainActivity : FlutterActivity() {
     private var pendingWatchRefresh: PendingWatchRefresh? = null
     private var watchRefreshReady = false
     private var navigationChannel: MethodChannel? = null
+    private var monitoringChannel: MethodChannel? = null
+    private var monitoringTicket: String? = null
+    private var resumed = false
     private val dashboardLaunch = DashboardLaunchRequest()
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         if (!flutterEngine.plugins.has(CursorSignInPlugin::class.java)) {
             flutterEngine.plugins.add(CursorSignInPlugin(flutterEngine))
+        }
+
+        monitoringChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "app.wardpulse/gemini_monitoring",
+        ).also { channel ->
+            channel.setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "begin" -> {
+                        val ticket = if (resumed && monitoringTicket == null) {
+                            ForegroundActivityTicket.begin().also { monitoringTicket = it }
+                        } else {
+                            null
+                        }
+                        result.success(ticket)
+                    }
+                    "valid" ->
+                        result.success(resumed && monitoringTicket != null && call.arguments == monitoringTicket)
+                    "end" -> {
+                        if (call.arguments == monitoringTicket) retireMonitoring()
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
         }
 
         recordWatchRefresh(intent)
@@ -64,7 +93,26 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        resumed = true
+    }
+
+    override fun onPause() {
+        resumed = false
+        retireMonitoring()
+        super.onPause()
+    }
+
+    private fun retireMonitoring() {
+        monitoringTicket?.let(ForegroundActivityTicket::end)
+        monitoringTicket = null
+    }
+
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        monitoringChannel?.setMethodCallHandler(null)
+        monitoringChannel = null
+        retireMonitoring()
         watchRefreshChannel?.setMethodCallHandler(null)
         watchRefreshChannel = null
         watchRefreshReady = false

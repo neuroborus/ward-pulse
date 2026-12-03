@@ -8,6 +8,7 @@ const _familyClaude = Color(0xFFE8915A);
 const _familyCursor = Color(0xFF67E8D4);
 const _familyOpenAi = Color(0xFF65D78A);
 const _familyOpenRouter = Color(0xFFDC4AA7);
+const _familyGoogle = Color(0xFF4086EF);
 
 /// The Cursor plan's own models — the one pool that leaves the family colour
 /// (`WATCH_RING_DESIGN.md`, Split band).
@@ -79,6 +80,7 @@ Color providerFamilyColor(String provider) {
     'claude' => _familyClaude,
     'cursor' => _familyCursor,
     'openrouter' => _familyOpenRouter,
+    'google' => _familyGoogle,
     'mock' => _familyMock,
     _ => familyFallbackColor,
   };

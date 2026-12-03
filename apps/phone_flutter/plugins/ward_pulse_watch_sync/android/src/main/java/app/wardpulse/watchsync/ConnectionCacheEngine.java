@@ -37,7 +37,7 @@ public final class ConnectionCacheEngine {
     private static final List<String> NOTICE_KEYS = Arrays.asList("committedConnection", "rejectionEvent", "rejectionDismissed");
     private static final List<String> SNAPSHOT_KEYS = Arrays.asList(
         "snapshot", "snapshotAt", "snapshotVersion", "snapshotTimeUnit", "snapshotEra", "snapshotClockAt",
-        "snapshotWriteId");
+        "snapshotWriteId", "snapshotStale");
     private final Backend backend;
     private final LongSupplier clock;
     private final Map<String, Lease> leases = new HashMap<>();
@@ -48,6 +48,7 @@ public final class ConnectionCacheEngine {
     private final Map<String, FetchLease> fetches = new HashMap<>();
     private final Map<String, ArrayDeque<FetchPending>> fetchQueues = new HashMap<>();
     private final Map<String, ClockOrder> clockOrders = new HashMap<>();
+    private final Map<String, String> unpersistedStaleRows = new HashMap<>();
     private final Mac stampMac = newStampMac();
     private static final List<String> MODES = Arrays.asList("live", "demo", "mock");
     private final Backend modeBackend;
@@ -588,7 +589,7 @@ public final class ConnectionCacheEngine {
             result.put("admitted", false);
             result.put("nextEligible", Math.max(now, Math.addExact(Math.min(anchor, now), intervalMillis)));
             if (anchored) result.put("automaticAt", Math.min(anchor, now));
-            result.put("order", cacheOrder(state, minimumEra(connection, state, confirmedEra(state))));
+            result.put("order", cacheOrder(connection, state, minimumEra(connection, state, confirmedEra(state))));
             return result;
         }
         if (anchored) {
@@ -600,7 +601,7 @@ public final class ConnectionCacheEngine {
                 if (anchor != previousAnchor) persistAutomaticAnchor(connection, state, anchor);
                 result.put("admitted", false); result.put("nextEligible", due); result.put("automaticAt", anchor);
                 Long confirmed = confirmedEra(state);
-                result.put("order", cacheOrder(state, minimumEra(connection, state, confirmed)));
+                result.put("order", cacheOrder(connection, state, minimumEra(connection, state, confirmed)));
                 return result;
             }
         }
@@ -780,6 +781,13 @@ public final class ConnectionCacheEngine {
         fetchQueues.remove(connection);
     }
 
+    /** Admit a foreground send while mode, fetch, credential and Activity still belong to it. */
+    public synchronized boolean admitForegroundDispatch(String owner, String connection, String ticket,
+            Map<String, String> expected, BooleanSupplier activityCurrent) {
+        return validFetch(owner, connection, ticket, true) && valid(connection, expected)
+            && activityCurrent.getAsBoolean();
+    }
+
     /** Capture the wall clock while this credential still owns the fetch. */
     public synchronized Map<String, Object> stampFetch(String owner, String connection, String ticket,
             Map<String, String> expected) {
@@ -843,10 +851,15 @@ public final class ConnectionCacheEngine {
     public synchronized void acquire(String owner, String connection, String action,
             Map<String, String> expected, String fetchTicket, Long readGeneration, String settlementLease,
             Consumer<Map<String, Object>> success, Consumer<Exception> failure) {
+        acquire(owner, connection, action, expected, fetchTicket, readGeneration, settlementLease, null, success, failure);
+    }
+    public synchronized void acquire(String owner, String connection, String action,
+            Map<String, String> expected, String fetchTicket, Long readGeneration, String settlementLease,
+            BooleanSupplier activityCurrent, Consumer<Map<String, Object>> success, Consumer<Exception> failure) {
         requireConnection(connection);
         if (readGeneration != null && !"read".equals(action))
             throw new IllegalArgumentException("Generation is only accepted for credential reads.");
-        Pending pending = new Pending(owner, connection, action, expected, fetchTicket, readGeneration, settlementLease,
+        Pending pending = new Pending(owner, connection, action, expected, fetchTicket, readGeneration, settlementLease, activityCurrent,
             success, failure);
         if (leases.containsKey(connection)) queues.computeIfAbsent(connection, ignored -> new ArrayDeque<>()).add(pending);
         else start(pending);
@@ -887,6 +900,16 @@ public final class ConnectionCacheEngine {
                     && state.get("generation").equals(pending.expected.get("generation"))
                     && state.get("revision").equals(pending.expected.get("revision"))
                 : same(state, pending.expected, true);
+            if ("reconnect".equals(pending.action) && pending.expected != null) {
+                String mode = state.get("mode");
+                matches = mode.equals(pending.expected.get("reconnectMode"))
+                    && (matches || (("deleted".equals(mode) || "pending".equals(mode))
+                    && !pending.expected.containsKey("absentRead") && !pending.expected.containsKey("conflict")
+                    && state.get("generation").equals(pending.expected.get("generation"))
+                    && state.get("revision").equals(pending.expected.get("revision"))
+                    && pending.expected.get("identity") == null))
+                    && Objects.equals(state.get("epoch"), pending.expected.get("epoch"));
+            }
             if (pending.expected != null && !matches) {
                 pending.success.accept(Collections.singletonMap("accepted", false)); next(connection); return;
             }
@@ -898,6 +921,9 @@ public final class ConnectionCacheEngine {
             Lease lease = new Lease(pending.owner, connection, unique(), pending.action, pending.fetchTicket,
                 generation != null);
             if ("reconnect".equals(pending.action)) {
+                if (pending.activityCurrent != null && !pending.activityCurrent.getAsBoolean()) {
+                    pending.success.accept(Collections.singletonMap("activityRetired", true)); next(connection); return;
+                }
                 if ("active".equals(state.get("mode"))) {
                     state.put("previousSlot", state.get("slot"));
                     state.put("previousIdentity", state.get("identity")); state.put("previousMode", "active");
@@ -1315,14 +1341,14 @@ public final class ConnectionCacheEngine {
                             long payloadEra = era.longValue();
                             if (floor != null && payloadEra < floor) return false;
                             if (payload.containsKey("rowId") && (!hasSnapshot(state)
-                                    || !snapshotRowId(state).equals(payload.get("rowId")))) return false;
+                                    || !snapshotRowId(connection, state).equals(payload.get("rowId")))) return false;
                             // Legacy rows compare by timestamp with unstamped live data.
                             long confirmedOrder = confirmed == null ? 0L : confirmed;
                             boolean comparable = confirmedOrder == payloadEra || (confirmed == null && payloadEra == -1L);
                             if (hasSnapshot(state) && comparable
                                     && snapshotMicros(state) > generatedAt.longValue()) return false;
                         }
-                        if (emptyOrder != null && !emptyOrder.equals(cacheOrder(state, floor))) return false;
+                        if (emptyOrder != null && !emptyOrder.equals(cacheOrder(connection, state, floor))) return false;
                     }
                     continue;
                 }
@@ -1363,10 +1389,11 @@ public final class ConnectionCacheEngine {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("valid", true);
         result.put("minimumEra", floor);
-        result.put("order", cacheOrder(state, floor));
+        result.put("order", cacheOrder(connection, state, floor));
         if (hasSnapshot(state)) {
             result.put("snapshot", state.get("snapshot"));
-            result.put("rowId", snapshotRowId(state));
+            result.put("rowId", snapshotRowId(connection, state));
+            result.put("stale", snapshotStale(connection, state));
             if (confirmedEra != null) result.put("era", confirmedEra);
             result.put("legacyTimestamp", !"microseconds".equals(state.get("snapshotTimeUnit")));
         }
@@ -1375,13 +1402,35 @@ public final class ConnectionCacheEngine {
     private static boolean hasSnapshot(Map<String, String> state) {
         return "1".equals(state.get("snapshotVersion")) && state.containsKey("snapshot");
     }
-    private static String cacheOrder(Map<String, String> state, Long floor) {
+    private String cacheOrder(String connection, Map<String, String> state, Long floor) {
         // A write replaces the payload identity even at an equal timestamp.
         // Upgrading timestamp precision leaves the confirmed payload in place.
-        return floor + ":" + (hasSnapshot(state) ? snapshotRowId(state) : "none");
+        return floor + ":" + (hasSnapshot(state) ? snapshotRowId(connection, state) : "none");
     }
-    private static String snapshotRowId(Map<String, String> state) {
-        return state.getOrDefault("snapshotWriteId", "legacy");
+    private String snapshotRowId(String connection, Map<String, String> state) {
+        return state.getOrDefault("snapshotWriteId", "legacy") + (snapshotStale(connection, state) ? ".stale" : "");
+    }
+    private boolean snapshotStale(String connection, Map<String, String> state) {
+        String row = state.get("snapshotWriteId");
+        return "true".equals(state.get("snapshotStale"))
+            || (row != null && row.equals(unpersistedStaleRows.get(connection)));
+    }
+
+    /** A failed attempt can mark its retained row without fencing earlier readings. */
+    public synchronized void markSnapshotStale(String owner, String connection, Map<String, String> expected,
+            String stamp, Long generation, String retainedRow) {
+        if (!liveCurrent(generation) || !valid(connection, expected)) return;
+        Map<String, String> state = state(connection);
+        String row = state.get("snapshotWriteId");
+        if (row == null || !hasSnapshot(state) || !retainedRow.equals(snapshotRowId(connection, state))) return;
+        Long era = stampedEra(owner, connection, state, stamp);
+        Long floor = minimumEra(connection, state, confirmedEra(state));
+        FetchLease fetch = fetches.get(connection);
+        if (era == null || (floor != null && era < floor) || fetch == null || !owner.equals(fetch.owner)
+                || !stamp.equals(fetchStamp(owner, connection, fetch.ticket, state, fetch.era, fetch.generation))) return;
+        state.put("snapshotStale", "true");
+        unpersistedStaleRows.put(connection, row);
+        if (commitSnapshot(connection, state, false)) unpersistedStaleRows.remove(connection);
     }
     public synchronized boolean writeSnapshot(String connection, Map<String, String> expected, String snapshot, long generatedAt) {
         return "stored".equals(writeSnapshotOrdered(null, connection, expected, snapshot, generatedAt, null).get("status"));
@@ -1418,6 +1467,7 @@ public final class ConnectionCacheEngine {
             return writeResult("older", minimumEra);
         state.put("snapshot", snapshot);
         state.put("snapshotWriteId", unique());
+        state.remove("snapshotStale");
         state.put("snapshotAt", Long.toString(generatedAt));
         state.put("snapshotVersion", "1");
         state.put("snapshotTimeUnit", "microseconds");
@@ -1427,6 +1477,7 @@ public final class ConnectionCacheEngine {
         }
         // Payload persistence is best effort and must not fence valid credentials.
         if (!commitSnapshot(connection, state, era != null)) return writeResult("storageFailure", minimumEra);
+        unpersistedStaleRows.remove(connection);
         if (era == null) observeLegacyTimestamp(connection, state, generatedAt);
         return writeResult("stored", minimumEra);
     }
@@ -1660,11 +1711,14 @@ public final class ConnectionCacheEngine {
     private static final class Pending {
         final String owner, connection, action, fetchTicket, settlementLease; final Map<String, String> expected;
         final Long readGeneration;
+        final BooleanSupplier activityCurrent;
         final Consumer<Map<String, Object>> success; final Consumer<Exception> failure;
         Pending(String owner, String connection, String action, Map<String, String> expected, String fetchTicket,
-                Long readGeneration, String settlementLease, Consumer<Map<String, Object>> success, Consumer<Exception> failure) {
+                Long readGeneration, String settlementLease, BooleanSupplier activityCurrent,
+                Consumer<Map<String, Object>> success, Consumer<Exception> failure) {
             this.owner = owner; this.connection = connection; this.action = action; this.expected = expected; this.fetchTicket = fetchTicket;
             this.readGeneration = readGeneration; this.settlementLease = settlementLease;
+            this.activityCurrent = activityCurrent;
             this.success = success; this.failure = failure;
         }
     }

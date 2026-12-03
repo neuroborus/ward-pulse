@@ -72,7 +72,7 @@ final class SecureProviderCredentialStore
         principal: (value) => value.trim(),
       );
   @override
-  ConnectionCredentialAccess? credentialAccess(ProviderConnectionId id) =>
+  ConnectionCredentialStorage? credentialAccess(ProviderConnectionId id) =>
       _isOAuth(id) ? null : _credentials(id);
 
   Future<CredentialVersion?> readVersion(ProviderConnectionId id) async =>

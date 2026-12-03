@@ -12,6 +12,7 @@ import java.util.Map;
 
 /** Test-only transport to exercise Dart adapters against the production Java engine. */
 public final class ConnectionCacheEngineBridge {
+    private static String activityTicket;
     static final class Disk implements ConnectionCacheEngine.Backend {
         Map<String, String> data = new HashMap<>(); boolean fail;
         public Map<String, String> read() { return new HashMap<>(data); }
@@ -43,13 +44,17 @@ public final class ConnectionCacheEngineBridge {
     }
     static void dispatch(String id, String method, String owner, Map<String, String> args) {
         String connection = args.get("connection");
+        String ticket = args.get("activityTicket");
         Map<String, String> collected = new HashMap<>();
         args.forEach((key, value) -> { if (key.startsWith("expected.")) collected.put(key.substring(9), value); });
         Map<String, String> expected = collected.isEmpty() ? null : collected;
         switch (method) {
             case "acquire": engine.acquire(owner, connection, args.get("action"), expected, args.get("fetchTicket"),
                 optionalLong(args.get("generation")), args.get("settlementLease"),
+                ticket == null ? null : () -> ticket.equals(activityTicket),
                 value -> response(id, value, false), error -> response(id, null, true)); return;
+            case "admitForegroundDispatch": response(id, engine.admitForegroundDispatch(owner, connection,
+                args.get("fetchTicket"), expected, () -> ticket.equals(activityTicket)), false); return;
             case "acquireFetch": engine.acquireFetch(owner, connection, optionalLong(args.get("generation")),
                 value -> response(id, value, false), error -> response(id, null, true)); return;
             case "releaseFetch": response(id, engine.releaseFetch(owner, connection, args.get("fetchTicket"),
@@ -59,7 +64,14 @@ public final class ConnectionCacheEngineBridge {
             case "claimAutomatic": response(id, engine.claimAutomatic(owner, connection, args.get("fetchTicket"), expected, Long.parseLong(args.get("intervalMillis")),
                 Boolean.parseBoolean(args.get("cacheOnly"))), false); return;
             case "stampFetch": response(id, engine.stampFetch(owner, connection, args.get("fetchTicket"), expected), false); return;
-            case "finish": response(id, engine.finish(owner, connection, args.get("lease"), args.get("operation"), args.get("identity")), false); return;
+            case "finish":
+                if (ticket != null && !ticket.equals(activityTicket)) {
+                    engine.finish(owner, connection, args.get("lease"), "release", null);
+                    response(id, Map.of("activityRetired", true), false);
+                } else {
+                    response(id, engine.finish(owner, connection, args.get("lease"), args.get("operation"), args.get("identity")), false);
+                }
+                return;
             case "prepareMigration": response(id, engine.prepareMigration(owner, connection, args.get("lease")), false); return;
             case "queueLegacyCleanup": engine.queueLegacyCleanup(owner, connection, args.get("lease")); response(id, null, false); return;
             case "acknowledgeCleanup": response(id, engine.acknowledgeCleanup(owner, connection, args.get("lease"),
@@ -108,6 +120,10 @@ public final class ConnectionCacheEngineBridge {
                 response(id, ordered ? row : row.get("snapshot"), false); return;
             }
             case "writeSnapshot": {
+                if (ticket != null && !ticket.equals(activityTicket)) {
+                    response(id, Map.of("activityRetired", true), false);
+                    return;
+                }
                 String snapshot = args.get("snapshot");
                 long generatedAt = Long.parseLong(args.get("generatedAt"));
                 boolean ordered = Boolean.parseBoolean(args.get("ordered"));
@@ -115,6 +131,11 @@ public final class ConnectionCacheEngineBridge {
                     ordered ? args.get("stamp") : null, optionalLong(args.get("generation")));
                 response(id, ordered ? write : "stored".equals(write.get("status")), false); return;
             }
+            case "markSnapshotStale":
+                boolean admitted = ticket.equals(activityTicket);
+                if (admitted) engine.markSnapshotStale(owner, connection, expected, args.get("stamp"),
+                    optionalLong(args.get("generation")), args.get("retainedRow"));
+                response(id, admitted, false); return;
             case "upgradeSnapshotTimestamp": response(id, engine.upgradeSnapshotTimestamp(connection, expected, args.get("snapshot"),
                 Long.parseLong(args.get("generatedAt")), optionalLong(args.get("generation"))), false); return;
             case "clearSnapshot": engine.clearSnapshot(connection, expected, optionalLong(args.get("generation")));
@@ -158,8 +179,9 @@ public final class ConnectionCacheEngineBridge {
             // A Profile or Release process: the same records under the production policy.
             case "setMockAllowed": mockAllowed = Boolean.parseBoolean(args.get("value")); engine = create(); response(id, null, false); return;
             case "restart": engine = create(); response(id, null, false); return;
-            case "reset": disk.data.clear(); disk.fail = false; modes.data.clear(); modes.fail = false; mockAllowed = true; now = 0;
+            case "reset": disk.data.clear(); disk.fail = false; modes.data.clear(); modes.fail = false; mockAllowed = true; now = 0; activityTicket = null;
                 engine = create(); response(id, null, false); return;
+            case "setActivity": activityTicket = args.get("ticket"); response(id, null, false); return;
             case "setClock": now = Long.parseLong(args.get("value")); response(id, null, false); return;
             case "setDisk": disk.data.put(args.get("key"), args.get("value")); response(id, null, false); return;
             case "failCommit": disk.fail = Boolean.parseBoolean(args.get("value")); response(id, null, false); return;
