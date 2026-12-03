@@ -49,6 +49,7 @@ becoming public Vocs pages.
 - [DOCUMENTATION.md](DOCUMENTATION.md) defines documentation ownership, Vocs tooling, and contributor workflow.
 - [product/ANDROID_GOALS.md](product/ANDROID_GOALS.md) defines the MVP goal, surfaces, and non-goals.
 - [product/PROVIDER_NOTES.md](product/PROVIDER_NOTES.md) tracks provider integration assumptions and open questions.
+- [Provider candidate research](product/PROVIDER_CANDIDATES.md) compares OpenRouter, Gemini and DeepSeek reporting, test costs and release gates.
 - [product/SECURITY_MODEL.md](product/SECURITY_MODEL.md) defines local-first credential and diagnostics rules.
 - [product/PRIVACY_POLICY.md](product/PRIVACY_POLICY.md) is the public privacy policy for the Android product.
 - [Terms of Service](product/TERMS_OF_SERVICE.md) covers use of WardPulse obtained through Google Play.

@@ -12,6 +12,8 @@ Provider integrations should be added one at a time. The initial implementation 
 
 The order can change when API access, account type, or reporting endpoints make another provider a better first real integration.
 
+[Provider candidate research](PROVIDER_CANDIDATES.md) owns the proposed OpenRouter, Gemini and DeepSeek scope and pending integration checks.
+
 ## Integration Contract
 
 Each provider should document:
