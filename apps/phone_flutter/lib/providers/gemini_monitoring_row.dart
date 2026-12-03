@@ -1,4 +1,3 @@
-import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/material.dart';
 
 import '../dashboard/dashboard_models.dart';
@@ -14,16 +13,19 @@ final class GeminiMonitoringIntent extends Intent {
       _projectId = projectId,
       _fromTap = false;
 
+  static final _consumed = Expando<bool>();
+
   final String? _accountId;
   final String? _projectId;
   final bool _fromTap;
-  bool _used = false;
 
   ({String? accountId, String? projectId})? consume({
     required bool allowTestReceipt,
   }) {
-    if (_used || (!_fromTap && !allowTestReceipt)) return null;
-    _used = true;
+    if (_consumed[this] == true || (!_fromTap && !allowTestReceipt)) {
+      return null;
+    }
+    _consumed[this] = true;
     return (accountId: _accountId, projectId: _projectId);
   }
 }

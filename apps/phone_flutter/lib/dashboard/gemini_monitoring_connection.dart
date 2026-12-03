@@ -230,6 +230,7 @@ final class GeminiMonitoringConnection {
         !ScopedReportingCredential.isValidValue(grant.accessToken)) {
       throw const GeminiMonitoringUnavailable();
     }
+    final accessToken = grant.accessToken;
 
     final bound =
         replace
@@ -258,7 +259,7 @@ final class GeminiMonitoringConnection {
         }
         return _client.fetchReport(
           projectId: selection.projectId,
-          accessToken: grant.accessToken,
+          accessToken: accessToken,
           confirmCurrent: confirmCurrent,
         );
       },
