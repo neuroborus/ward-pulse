@@ -245,23 +245,35 @@ transaction over network waits.
 
 ## Gemini API Monitoring
 
-- The staged setup and refresh require a one-use receipt from an explicit Providers
-  action and an Activity ticket. Pausing or detaching the Activity retires its ticket.
-  Queued reconnects, selection activation and cache writes check that ticket at native
-  admission. Each GET checks the Activity, fetch owner and credential together before
-  dispatch. The returned grant must match the active consent request and the verified
-  selected account and include `https://www.googleapis.com/auth/monitoring.read`.
-- The phone commits only the verified account identifier and project together in local
-  encrypted storage. The existing reconnect fence retires the prior scope, and every
-  send and completed read checks the committed generation. A denied or mismatched
-  grant leaves the previous connection intact. Startup, automatic, headless and Wear
-  loads use the cache for this source.
-- The access token stays in memory for the read and goes only to the project-scoped
-  Cloud Monitoring GET, with redirects disabled. The Rust adapter receives the selected
-  project and response pages with a local account ID. The cache holds normalized data.
-  Keep tokens, provider account identifiers, project IDs and raw replies out of logs
-  and watch output. The [Android authorization gate](PROVIDER_REPORTING.md#android-authorization-gate)
-  remains pending. Staged runs use injected grants.
+- Android Debug requires a one-use receipt from an explicit Providers action in Live
+  mode. Connect and Reconnect use the Android account chooser restricted to Google
+  accounts. Check the returned type and name before asking the user to confirm the
+  account and project together. Refresh uses the saved confirmed pair. Bind
+  authorization to the selected account with `setAccount(Account)`.
+  [Android authorization](https://developer.android.com/identity/authorization)
+- Match the action, stage, Activity ticket, Live generation and exact credential stamp
+  before authorization and before launching consent. Only its matching chooser or
+  consent result survives an expected Activity pause. Require fresh Activity proof
+  after resume. Denial, supersession, Activity destruction and leaving Live cancel the
+  action. Current ownership governs report dispatch, cache publication and Providers
+  feedback.
+- Require the effective scopes `https://www.googleapis.com/auth/monitoring.read`,
+  `openid` and `email`, allowing documented aliases. Send the exact grant bearer to
+  `GET https://openidconnect.googleapis.com/v1/userinfo`. Require a verified email
+  matching the selected account and a nonempty `sub`.
+  Refresh also requires the saved `sub`. Keep the bearer in memory and send it only to
+  UserInfo and the selected-project Monitoring GETs. Bound both reads and disable
+  redirects. Check action, Live mode, Activity and selection ownership before sending
+  and after each response.
+  [Google UserInfo](https://developers.google.com/identity/openid-connect/openid-connect#obtainuserinfo)
+- Store only the verified account, subject and project in the encrypted selection.
+  A canceled replacement preserves the previous binding and report. Commit a verified
+  replacement and retire its predecessor before the first Monitoring GET. Disconnect
+  cancels pending work and retires the binding and report. Cache only normalized
+  readings. Startup, automatic, headless and Wear loads read the cache. Explicit
+  actions reconcile sibling sources from cache. Keep credentials, account identifiers,
+  project IDs and raw replies out of logs and Wear output. See the
+  [Debug setup, live verification and public activation gates](PROVIDER_REPORTING.md#android-authorization-gate).
 
 ## Google Plan handoffs
 

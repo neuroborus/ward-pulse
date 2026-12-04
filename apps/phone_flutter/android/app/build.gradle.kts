@@ -142,6 +142,7 @@ flutter {
 
 dependencies {
     implementation("com.google.android.gms:play-services-wearable:20.0.1")
+    debugImplementation("com.google.android.gms:play-services-auth:22.0.0")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
     // Test-only platform facilities; no downloaded test framework or runtime app dependency.
     val sdkTestLibraries = androidComponents.sdkComponents.sdkDirectory.get().asFile

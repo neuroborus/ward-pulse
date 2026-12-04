@@ -72,13 +72,63 @@ public final class ConnectionCacheEngineTest {
         waitingWearResendCapturesSettledMode(); widgetDeliveryRequiresCurrentMode(); widgetPublicationOrder();
         widgetFirstDeliveryRequiresPublicationAuthority();
         recoveryPreferenceAdmission(); unrecordedRecoveriesSpanEngines();
-        scopedCredentialAdmission(); scopedSnapshotMaintenance(); unscopedFetchLeavesModeAbsent();
+        foregroundSelectionAdmission(); scopedCredentialAdmission(); scopedSnapshotMaintenance(); unscopedFetchLeavesModeAbsent();
         automaticOwnershipFollowsCredential(); watchSummaryArrivalOrder(); watchSummaryOrderSurvivesRestart();
         watchSummaryAdmissionFollowsCredential(); watchPublicationFollowsModeRecord(); watchSendProvesSelection();
         watchAcknowledgementIsInMemory(); watchSummaryFollowsAcceptedLoadAndSettings();
         watchAuthorityLastsUntilAConfirmedWrite(); surfaceAuthorityFollowsTheSavesThatMayChangeIt();
         System.out.println("Connection cache engine: " + assertions + " assertions passed.");
     }
+    static void foregroundSelectionAdmission() {
+        ConnectionCacheEngine engine = new ConnectionCacheEngine(new Disk());
+        engine.initializeMode(false);
+        String connection = "google.gemini-api.platform";
+        AtomicBoolean activity = new AtomicBoolean(true);
+        AtomicBoolean launched = new AtomicBoolean();
+        Runnable launch = () -> launched.set(true);
+
+        Map<String, String> active = version(login(engine, connection));
+        active.put("reconnectMode", "active");
+        check(engine.admitForegroundSelection(connection, 0L, active, activity::get, launch)
+            && launched.getAndSet(false), "A current active selection admits SDK initiation.");
+        activity.set(false);
+        check(!engine.admitForegroundSelection(connection, 0L, active, activity::get, launch)
+            && !launched.get(), "A retired Activity cannot launch.");
+        activity.set(true);
+
+        Map<String, Object> lease = acquire(engine, "ui", connection, "delete", null);
+        Map<String, String> deleted = version(engine.finish("ui", connection, (String) lease.get("lease"), "release", null));
+        deleted.put("reconnectMode", "deleted");
+        check(!engine.admitForegroundSelection(connection, 0L, active, activity::get, launch),
+            "Deletion retires the captured active selection.");
+        check(engine.admitForegroundSelection(connection, 0L, deleted, activity::get, launch)
+            && launched.getAndSet(false), "A new connection can start from the exact deleted stamp.");
+
+        lease = acquire(engine, "ui", connection, "reconnect", deleted);
+        Map<String, String> pending = version(lease);
+        engine.finish("ui", connection, (String) lease.get("lease"), "release", null);
+        pending.put("reconnectMode", "pending");
+        check(!engine.admitForegroundSelection(connection, 0L, deleted, activity::get, launch),
+            "A pending reconnect retires the old deleted stamp.");
+        check(engine.admitForegroundSelection(connection, 0L, pending, activity::get, launch)
+            && launched.getAndSet(false), "Only the current pending stamp admits replacement.");
+        Map<String, String> wrongEpoch = new HashMap<>(pending);
+        wrongEpoch.put("epoch", "other-epoch");
+        check(!engine.admitForegroundSelection(connection, 0L, wrongEpoch, activity::get, launch),
+            "Admission proves the exact cache epoch.");
+
+        String draining = engine.enterEffect("held", 0L);
+        check(draining != null && switchMode(engine, "ui", "demo") == null, "A held effect drains the switch.");
+        check(!engine.admitForegroundSelection(connection, 0L, pending, activity::get, launch),
+            "A draining switch closes initiation immediately.");
+        engine.exitEffect("held", draining, false);
+        check(!engine.admitForegroundSelection(connection, 1L, pending, activity::get, launch),
+            "A current synthetic generation cannot launch.");
+        switchMode(engine, "ui", "live");
+        check(!engine.admitForegroundSelection(connection, 0L, pending, activity::get, launch)
+            && !launched.get(), "Returning to Live cannot revive an earlier attempt.");
+    }
+
     static void automaticOwnershipFollowsCredential() {
         Disk disk = new Disk(); ConnectionCacheEngine engine = new ConnectionCacheEngine(disk);
         Map<String, String> v = version(login(engine));

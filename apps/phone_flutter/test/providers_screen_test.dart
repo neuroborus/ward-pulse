@@ -30,61 +30,165 @@ import 'budget_declarations_test_support.dart';
 void main() {
   setUp(injectBudgetDeclarations);
 
-  testWidgets('staged Monitoring actions are issued only by explicit taps', (
-    tester,
-  ) async {
-    final requests = <GeminiMonitoringIntent>[];
-    var changed = 0;
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: GeminiMonitoringRow(
-            onAction: (intent, {onSelectionCommitted}) async {
-              requests.add(intent);
-              if (requests.length == 1) {
-                onSelectionCommitted!();
-                throw StateError('First report unavailable.');
-              }
-              return DashboardSnapshot.empty();
-            },
-            onReportChanged: () => changed++,
+  testWidgets(
+    'Gemini row validates setup and observes binding changes after returning',
+    (tester) async {
+      const source = ProviderConnectionId.googleGeminiApiPlatform;
+      final requests = <GeminiMonitoringTap>[];
+      var binding = GeminiMonitoringBinding.unbound;
+      final bindingChanges = ValueNotifier(0);
+      addTearDown(bindingChanges.dispose);
+      final write = Completer<void>();
+      final remove = Completer<void>();
+      final retained = DashboardSnapshot.empty(
+        generatedAt: DateTime.utc(2024, 3, 1),
+      ).withAccounts([_windowAccount('google', source.storageKey, [])]);
+      final page = ValueNotifier(true);
+      addTearDown(page.dispose);
+      void publish(GeminiMonitoringBinding value) {
+        binding = value;
+        bindingChanges.value++;
+      }
+
+      var changed = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ValueListenableBuilder<bool>(
+              valueListenable: page,
+              builder:
+                  (context, visible, _) =>
+                      visible
+                          ? GeminiMonitoringRow(
+                            connection: providerConnectionCatalog().singleWhere(
+                              (row) => row.id == source,
+                            ),
+                            readBinding: () async => binding,
+                            bindingChanges: bindingChanges,
+                            onAction: (
+                              intent, {
+                              onSelectionCommitted,
+                              onReport,
+                            }) async {
+                              final attempt =
+                                  intent.consume(allowTestReceipt: false)!;
+                              expect(
+                                intent.consume(allowTestReceipt: false),
+                                isNull,
+                              );
+                              requests.add(attempt);
+                              final project = attempt.projectId;
+                              if (project != null) {
+                                final confirmed = await attempt.confirmAccount(
+                                  'selected@example.invalid',
+                                  project,
+                                );
+                                if (!confirmed)
+                                  throw const GeminiMonitoringCancelled();
+                                await write.future;
+                                publish(GeminiMonitoringBinding.verified);
+                                onSelectionCommitted!();
+                                throw const GeminiMonitoringUnavailable();
+                              }
+                              onReport!(retained, updated: false);
+                              return retained;
+                            },
+                            onDisconnect: (onRetired) async {
+                              await remove.future;
+                              publish(GeminiMonitoringBinding.unbound);
+                              onRetired();
+                            },
+                            onReportChanged: () => changed++,
+                          )
+                          : const SizedBox(),
+            ),
           ),
         ),
-      ),
-    );
-    expect(requests, isEmpty);
-    await tester.tap(find.text('Set up'));
-    await tester.pumpAndSettle();
-    expect(requests, isEmpty);
-    await tester.tap(find.text('Cancel'));
-    await tester.pumpAndSettle();
-    expect(requests, isEmpty);
-    await tester.tap(find.text('Set up'));
-    await tester.pumpAndSettle();
-    await tester.enterText(
-      find.widgetWithText(TextField, 'Google account'),
-      'synthetic-account',
-    );
-    await tester.enterText(
-      find.widgetWithText(TextField, 'Project ID'),
-      'project-example',
-    );
-    await tester.tap(find.text('Authorize'));
-    await tester.pumpAndSettle();
-    expect(requests, hasLength(1));
-    expect(requests.single.consume(allowTestReceipt: false), (
-      accountId: 'synthetic-account',
-      projectId: 'project-example',
-    ));
-    expect(requests.single.consume(allowTestReceipt: false), isNull);
-    expect(changed, 1);
-    expect(find.text('Gemini API monitoring unavailable'), findsOneWidget);
-    await tester.tap(find.text('Refresh Gemini API'));
-    await tester.pumpAndSettle();
-    expect(requests, hasLength(2));
-    expect(requests.last, isNot(same(requests.first)));
-    expect(changed, 2);
-  });
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Refresh'), findsNothing);
+      expect(find.text('Reconnect'), findsNothing);
+
+      Future<void> enterProject({bool checkInvalid = false}) async {
+        await tester.tap(find.text('Connect'));
+        await tester.pumpAndSettle();
+        final field = find.byType(TextFormField);
+        if (checkInvalid) {
+          for (final invalid in [
+            '',
+            'Project-Example',
+            ' project-example',
+            'project-example ',
+          ]) {
+            await tester.enterText(field, invalid);
+            await tester.tap(find.text('Choose Google account'));
+            await tester.pumpAndSettle();
+            expect(
+              find.text('Enter a valid Google Cloud project ID.'),
+              findsOneWidget,
+            );
+            expect(requests, isEmpty);
+          }
+        }
+        await tester.enterText(field, 'project-example');
+        await tester.tap(find.text('Choose Google account'));
+        // The progress indicator keeps ticking behind the confirmation route.
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.textContaining('selected@example.invalid'), findsOneWidget);
+        expect(find.textContaining('project-example'), findsOneWidget);
+      }
+
+      await enterProject(checkInvalid: true);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(requests, hasLength(1));
+      expect(changed, 0);
+      expect(find.text('Connect'), findsOneWidget);
+      expect(find.text('Refresh'), findsNothing);
+
+      await enterProject();
+      Future<void> reopenProviders() async {
+        page.value = false;
+        await tester.pumpAndSettle();
+        expect(find.byType(GeminiMonitoringRow), findsNothing);
+        page.value = true;
+        await tester.pumpAndSettle();
+      }
+
+      await tester.tap(find.text('Confirm'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await reopenProviders();
+      expect(find.text('Connect'), findsOneWidget);
+      expect(find.text('Refresh'), findsNothing);
+
+      write.complete();
+      await tester.pumpAndSettle();
+      expect(changed, 1);
+      expect(find.text('Gemini API monitoring unavailable'), findsNothing);
+      expect(find.text('Gemini API report updated'), findsNothing);
+      expect(find.text('Google account verified'), findsOneWidget);
+      expect(find.text('Reconnect'), findsOneWidget);
+      expect(find.text('Refresh'), findsOneWidget);
+
+      await tester.tap(find.text('Refresh'));
+      await tester.pumpAndSettle();
+      expect(requests, hasLength(3));
+      expect(requests.last.projectId, isNull);
+      expect(find.text('Gemini API report updated'), findsNothing);
+      expect(find.text('Gemini API monitoring unavailable'), findsNothing);
+
+      await tester.tap(find.text('Disconnect'));
+      await reopenProviders();
+      expect(find.text('Refresh'), findsOneWidget);
+      remove.complete();
+      await tester.pumpAndSettle();
+      expect(changed, 3);
+      expect(find.text('Connect'), findsOneWidget);
+      expect(find.text('Refresh'), findsNothing);
+    },
+  );
 
   testWidgets(
     'paused Claude Connect explains the policy without opening sign-in',

@@ -21,6 +21,52 @@ final class GeminiMonitoringClient {
   final ProviderReportingHttp _http;
   final DateTime Function() _clock;
 
+  Future<String> verifyAccount({
+    required String accountId,
+    required String accessToken,
+    required Future<void> Function() confirmCurrent,
+  }) async {
+    final stopwatch = Stopwatch()..start();
+    final BoundedReportingResult read;
+    try {
+      read = await _http.getBounded(
+        Uri.https('openidconnect.googleapis.com', '/v1/userinfo'),
+        headers: {'Authorization': 'Bearer $accessToken'},
+        label: _label,
+        maxBytes: 16 * 1024,
+        elapsed: () => stopwatch.elapsed,
+        deadline: _deadline,
+        statusOnlyErrors: true,
+        classifyUnauthorized: (_) => ProviderReportingFailure.permissionDenied,
+        beforeOpen: confirmCurrent,
+        beforeDispatch: confirmCurrent,
+      );
+    } finally {
+      await confirmCurrent();
+    }
+    if (read is BoundedReportingResponse) {
+      try {
+        if (jsonDecode(read.response.body)
+            case {
+              'email': final String email,
+              'email_verified': true,
+              'sub': final String subject,
+            }
+            when email.toLowerCase() == accountId.toLowerCase() &&
+                subject.isNotEmpty &&
+                subject.trim() == subject) {
+          return subject;
+        }
+      } on FormatException {
+        // Keep the response out of diagnostics.
+      }
+    }
+    throw const ProviderReportingException(
+      ProviderReportingFailure.invalidResponse,
+      details: 'Gemini API monitoring · Account verification failed',
+    );
+  }
+
   Future<String> fetchReport({
     required String projectId,
     required String accessToken,
@@ -36,39 +82,50 @@ final class GeminiMonitoringClient {
     var requests = 0;
     String? cursor;
     while (requests < _maxRequests && remainingBytes > 0) {
-      final read = await _http.getBounded(
-        Uri(
-          scheme: 'https',
-          host: 'monitoring.googleapis.com',
-          pathSegments: ['v3', 'projects', projectId, 'timeSeries'],
-          queryParameters: {
-            'filter':
-                'project = ${jsonEncode(projectId)} AND '
-                'resource.type = "consumed_api" AND '
-                'resource.labels.service = "$_service" AND '
-                'metric.type = "$_metric"',
-            'interval.startTime': start.toIso8601String(),
-            'interval.endTime': end.toIso8601String(),
-            'aggregation.alignmentPeriod': '86400s',
-            'aggregation.perSeriesAligner': 'ALIGN_SUM',
-            'view': 'FULL',
-            if (cursor != null) 'pageToken': cursor,
+      final BoundedReportingResult read;
+      try {
+        read = await _http.getBounded(
+          Uri(
+            scheme: 'https',
+            host: 'monitoring.googleapis.com',
+            pathSegments: ['v3', 'projects', projectId, 'timeSeries'],
+            queryParameters: {
+              'filter':
+                  'project = ${jsonEncode(projectId)} AND '
+                  'resource.type = "consumed_api" AND '
+                  'resource.labels.service = "$_service" AND '
+                  'metric.type = "$_metric"',
+              'interval.startTime': start.toIso8601String(),
+              'interval.endTime': end.toIso8601String(),
+              'aggregation.alignmentPeriod': '86400s',
+              'aggregation.perSeriesAligner': 'ALIGN_SUM',
+              'view': 'FULL',
+              if (cursor != null) 'pageToken': cursor,
+            },
+          ),
+          headers: {'Authorization': 'Bearer $accessToken'},
+          label: _label,
+          maxBytes: remainingBytes,
+          elapsed: () => stopwatch.elapsed,
+          deadline: _deadline,
+          retryRateLimits: true,
+          statusOnlyErrors: true,
+          classifyUnauthorized:
+              (_) => ProviderReportingFailure.permissionDenied,
+          beforeDispatch: () async {
+            if (requests >= _maxRequests) throw _limit;
+            await confirmCurrent();
           },
-        ),
-        headers: {'Authorization': 'Bearer $accessToken'},
-        label: _label,
-        maxBytes: remainingBytes,
-        elapsed: () => stopwatch.elapsed,
-        deadline: _deadline,
-        retryRateLimits: true,
-        statusOnlyErrors: true,
-        classifyUnauthorized: (_) => ProviderReportingFailure.permissionDenied,
-        beforeDispatch: () async {
-          if (requests >= _maxRequests) throw _limit;
-          await confirmCurrent();
-        },
-        onDispatch: (_) => requests++,
-      );
+          onDispatch: (_) => requests++,
+        );
+      } finally {
+        final remaining = _deadline - stopwatch.elapsed;
+        if (remaining <= Duration.zero) throw _limit;
+        await confirmCurrent().timeout(
+          remaining,
+          onTimeout: () => throw _limit,
+        );
+      }
       if (read is! BoundedReportingResponse) throw _limit;
       remainingBytes -= read.bytes;
       final body = read.response.body;
@@ -86,12 +143,6 @@ final class GeminiMonitoringClient {
         'responseJson': body,
       });
       if (next == null || next == '') {
-        final remaining = _deadline - stopwatch.elapsed;
-        if (remaining <= Duration.zero) throw _limit;
-        await confirmCurrent().timeout(
-          remaining,
-          onTimeout: () => throw _limit,
-        );
         if (stopwatch.elapsed >= _deadline) throw _limit;
         return jsonEncode({
           'accountId': 'google-project-local',

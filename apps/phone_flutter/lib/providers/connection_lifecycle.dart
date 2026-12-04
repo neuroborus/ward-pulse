@@ -717,19 +717,39 @@ final class ConnectionCredentialStorage
     return ticket;
   }
 
-  /// Opens a reconnect only against the state captured before consent.
-  Future<CredentialVersion?> beginReconnectIfCurrent(
+  Future<bool> admitForegroundSelection(
+    CredentialVersion expected, {
+    required String mode,
+    required int generation,
+    required ForegroundActivityProof activity,
+  }) async =>
+      await platform.invoke('admitForegroundSelection', {
+        'connection': connection,
+        'generation': generation,
+        'expected': {...expected.values, 'reconnectMode': mode},
+        'activityTicket': activity.ticket,
+      }) ==
+      true;
+
+  /// Stages a verified foreground selection without clearing the previous report.
+  Future<CredentialVersion?> replaceSelectionIfCurrent(
+    String value,
     CredentialVersion expected, {
     required String mode,
     required ForegroundActivityProof activity,
   }) async {
-    final lease = await _begin('reconnect', expected, mode, activity.ticket);
+    final identity = _identity(value);
+    final lease = await _begin(
+      'replaceSelection',
+      expected,
+      mode,
+      activity.ticket,
+    );
     if (lease['activityRetired'] == true) {
       throw const ForegroundActivityRetired();
     }
     if (lease['accepted'] != true) return null;
-    await _release(lease);
-    return CredentialVersion.fromMap(lease);
+    return _activateCredential(value, identity, lease, activity);
   }
 
   Future<bool> completeReconnect(
@@ -747,6 +767,15 @@ final class ConnectionCredentialStorage
     final identity = _identity(value);
     final lease = await _begin('complete', ticket);
     if (lease['accepted'] != true) return null;
+    return _activateCredential(value, identity, lease, activity);
+  }
+
+  Future<CredentialVersion> _activateCredential(
+    String value,
+    String identity,
+    Map<String, Object?> lease,
+    ForegroundActivityProof? activity,
+  ) async {
     var finished = false;
     try {
       await _storage.write(key: lease['writeSlot']! as String, value: value);

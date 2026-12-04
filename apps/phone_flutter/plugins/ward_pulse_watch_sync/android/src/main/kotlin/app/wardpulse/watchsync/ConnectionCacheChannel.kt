@@ -48,6 +48,9 @@ internal class ConnectionCacheChannel(context: Context, messenger: BinaryMesseng
                         expected, call.argument<String>("fetchTicket"), generation, call.argument<String>("settlementLease"),
                         activityCurrent,
                         { value -> deliver(result, value) }, { fail(result) })
+                    "admitForegroundSelection" -> deliver(result, engine.admitForegroundSelection(connection,
+                        generation ?: error("Generation required."), expected ?: error("Version required."),
+                        activityCurrent ?: error("Activity ticket required.")) {})
                     "admitForegroundDispatch" -> deliver(result, engine.admitForegroundDispatch(owner, connection,
                         call.argument<String>("fetchTicket") ?: error("Fetch ticket required."),
                         expected ?: error("Version required."), activityCurrent ?: error("Activity ticket required.")))

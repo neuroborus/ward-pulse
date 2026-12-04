@@ -18,6 +18,83 @@ import 'cursor_billing_test_support.dart';
 
 void main() {
   const monitoringPath = '/v3/projects/project-example/timeSeries';
+  test(
+    'UserInfo verifies the selected account with the exact grant bearer',
+    () async {
+      const path = '/v1/userinfo';
+      final transport = _FakeTransport({
+        path: [
+          _response(
+            '{"email":"selected@example.invalid","email_verified":true,"sub":"subject"}',
+          ),
+        ],
+      });
+      final client = GeminiMonitoringClient(
+        http: ProviderReportingHttp(transport: transport),
+      );
+      var confirmedAfterSend = false;
+      final subject = await client.verifyAccount(
+        accountId: 'Selected@example.invalid',
+        accessToken: 'synthetic-grant',
+        confirmCurrent: () async {
+          confirmedAfterSend |= transport.requests.isNotEmpty;
+        },
+      );
+
+      expect(subject, 'subject');
+      expect(confirmedAfterSend, isTrue);
+      final request = transport.requests.single;
+      expect(request.method, 'GET');
+      expect(
+        request.uri,
+        Uri.parse('https://openidconnect.googleapis.com/v1/userinfo'),
+      );
+      expect(request.headers, {'Authorization': 'Bearer synthetic-grant'});
+    },
+  );
+
+  test(
+    'UserInfo rejects missing or mismatched identity and redirect responses',
+    () async {
+      const path = '/v1/userinfo';
+      for (final reply in [
+        _response(
+          '{"email":"other@example.invalid","email_verified":true,"sub":"subject"}',
+        ),
+        _response(
+          '{"email":"selected@example.invalid","email_verified":false,"sub":"subject"}',
+        ),
+        _response(
+          '{"email":"selected@example.invalid","email_verified":"true","sub":"subject"}',
+        ),
+        _response(
+          '{"email":"selected@example.invalid","email_verified":true,"sub":""}',
+        ),
+        const ProviderHttpResponse(
+          statusCode: HttpStatus.found,
+          headers: {'location': 'https://other.example.invalid/userinfo'},
+          body: '',
+        ),
+      ]) {
+        final transport = _FakeTransport({
+          path: [reply],
+        });
+        final client = GeminiMonitoringClient(
+          http: ProviderReportingHttp(transport: transport),
+        );
+        await expectLater(
+          client.verifyAccount(
+            accountId: 'selected@example.invalid',
+            accessToken: 'synthetic-grant',
+            confirmCurrent: () async {},
+          ),
+          throwsA(isA<ProviderReportingException>()),
+        );
+        expect(transport.requests, hasLength(1));
+      }
+    },
+  );
+
   test('Monitoring scopes each page to the same completed UTC range', () async {
     final transport = _FakeTransport({
       monitoringPath: [

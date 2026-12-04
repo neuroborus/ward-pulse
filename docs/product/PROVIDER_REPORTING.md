@@ -20,8 +20,7 @@ adapter or phone route is available.
 OpenRouter Platform has a registered adapter and a Debug phone route for manual and
 automatic refresh in Live mode.
 OpenRouter Plan has a separate Android Debug route for explicit checks in Live mode.
-Gemini API Platform has a registered request-history adapter and reads its phone cache.
-Its foreground authorization route remains gated.
+Gemini API Platform has an Android Debug route for explicit setup and refresh in Live mode.
 DeepSeek Platform has an Android Debug wallet route for explicit checks in Live mode.
 Gemini Apps and Antigravity declare Plan allowances with
 fixture-driven intake and closed phone routes. DeepSeek Plan remains reserved.
@@ -125,8 +124,12 @@ latest closed day if the request fell within the three-minute visibility delay.
 The Dashboard leaves those gaps visible and shows a range total only when every
 day has a reported count. The declaration supports daily requests. Cost, tokens,
 model breakdown, budgets, credits and automatic polling are outside this contract.
-For staged testing, a Debug build with an injected account-bound authorizer shows
-setup and refresh controls in Providers. Each tap supplies a one-use action receipt.
+
+Android Debug shows Gemini API in the Google section of Providers. Connect and Reconnect
+require explicit confirmation of the selected Google account and project ID. Refresh uses
+the saved verified pair. If the account is missing, reconnect. Reporting success requires
+an accepted report. Disconnect retires the local binding and its report.
+
 Startup, automatic refresh, headless and Wear requests can read the cache without
 claiming cadence or treating the cached report as newly observed. The request names
 the selected project in both the
@@ -142,25 +145,35 @@ even if its first read fails. Explicit Gemini actions reconcile sibling sources 
 
 ### Android authorization gate
 
-The official [AuthorizationRequest.Builder](https://developers.google.com/android/reference/com/google/android/gms/auth/api/identity/AuthorizationRequest.Builder)
-documents `setAccount(Account)` for the request. The
-[AuthorizationResult](https://developers.google.com/android/reference/com/google/android/gms/auth/api/identity/AuthorizationResult)
-interface supplies the granted scopes and access token. Qualification still needs
-documented evidence that the resulting `monitoring.read` grant belongs to the account
-chosen on Android, including after consent resolution. A request account and a successful
-project read alone leave grant identity unverified. The native authorizer remains gated
-and `com.google.android.gms:play-services-auth` is unpinned pending that qualification.
-The [Monitoring security boundary](SECURITY_MODEL.md#gemini-api-monitoring) applies to
-injected grants.
+For live Debug setup, configure the [Google OAuth consent screen](https://developers.google.com/workspace/guides/configure-oauth-consent)
+with the intended audience. Add authorized test accounts under Test users when using an
+external app in Testing. Configure Data Access for
+`https://www.googleapis.com/auth/monitoring.read`, `openid` and
+`https://www.googleapis.com/auth/userinfo.email`.
 
-Before activation, qualify a compatible SDK and the
-[Android Google account chooser](https://developer.android.com/reference/android/accounts/AccountManager),
-bind the chosen account with `setAccount(Account)`, and qualify consent under the
-intended Android signing identity. With separate authorization, verify two selected
-accounts with disjoint project access. Compare a scoped read with known Gemini
-Developer API traffic and confirm exclusion of the second project's traffic from a shared
-metrics scope. Verify paging, method and status coverage, and the visibility delay. Complete
-any applicable OAuth production approval before enabling the route.
+Create an Android OAuth client for `app.wardpulse` with the SHA-1 of the ordinary
+Debug APK's signing certificate. From `apps/phone_flutter/android`, run
+`./gradlew :app:signingReport` and read the Debug variant's SHA-1. For a prebuilt APK,
+read the actual certificate with `apksigner verify --print-certs <apk>`.
+[Google signing guidance](https://developers.google.com/android/guides/client-auth)
+· [Android APK signer](https://developer.android.com/tools/apksigner)
+
+Enable the [Cloud Monitoring API](https://docs.cloud.google.com/monitoring/api/enable-api).
+On the selected Cloud project, grant the selected Google account
+`monitoring.timeSeries.list` through [Monitoring Viewer or an appropriate narrower role](https://docs.cloud.google.com/monitoring/access-control).
+The [Monitoring security boundary](SECURITY_MODEL.md#gemini-api-monitoring) describes
+how WardPulse verifies and uses the grant.
+
+Live acceptance requires separate authorization. Verify consent and project isolation
+with two selected accounts that have disjoint project access. Compare a scoped read
+with known Gemini Developer API traffic, verify that a shared metrics scope excludes
+the second project's traffic, and check paging, method and status coverage and data
+visibility delay.
+
+Public activation requires production OAuth configuration, consent qualification with
+the intended release signing identity and any applicable Google production review.
+For a Play-installed build, qualify the Play app-signing certificate. The authorization
+route is available in Android Debug only.
 
 ## DeepSeek prepaid wallet
 

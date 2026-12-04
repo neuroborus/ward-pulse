@@ -998,7 +998,9 @@ void main() {
     }
   });
 
-  for (final row in providerConnectionCatalog()) {
+  for (final row in providerConnectionCatalog().where(
+    (row) => !row.requiresAction,
+  )) {
     testWidgets(
       'historical warning reveals ${row.id.storageKey} without editing or dismissal',
       (tester) async {

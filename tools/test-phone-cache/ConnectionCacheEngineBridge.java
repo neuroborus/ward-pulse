@@ -53,6 +53,8 @@ public final class ConnectionCacheEngineBridge {
                 optionalLong(args.get("generation")), args.get("settlementLease"),
                 ticket == null ? null : () -> ticket.equals(activityTicket),
                 value -> response(id, value, false), error -> response(id, null, true)); return;
+            case "admitForegroundSelection": response(id, engine.admitForegroundSelection(connection,
+                Long.parseLong(args.get("generation")), expected, () -> ticket.equals(activityTicket), () -> {}), false); return;
             case "admitForegroundDispatch": response(id, engine.admitForegroundDispatch(owner, connection,
                 args.get("fetchTicket"), expected, () -> ticket.equals(activityTicket)), false); return;
             case "acquireFetch": engine.acquireFetch(owner, connection, optionalLong(args.get("generation")),

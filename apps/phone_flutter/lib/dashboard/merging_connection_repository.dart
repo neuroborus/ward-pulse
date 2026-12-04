@@ -31,6 +31,7 @@ typedef _ConnectionResult =
       bool hasTypedCause,
       ConnectionCacheRecord? cached,
       ConnectionCacheRecord? remembered,
+      SnapshotOrdering? reportSelection,
       String? failedCacheOrder,
       ConnectionCacheRead? skipped,
     });
@@ -42,6 +43,7 @@ const _ConnectionResult _noConnectionResult = (
   hasTypedCause: false,
   cached: null,
   remembered: null,
+  reportSelection: null,
   failedCacheOrder: null,
   skipped: null,
 );
@@ -115,7 +117,14 @@ final class MergingConnectionRepository extends DashboardRepository {
   Future<DashboardSnapshot> loadObserved(ReportingObserver observer) =>
       _load(observer);
 
-  Future<DashboardSnapshot> _load(ReportingObserver? observer) async {
+  /// Calls [onSelected] only if this load's report wins publication.
+  Future<DashboardSnapshot> loadWithReportSelection(VoidCallback onSelected) =>
+      _load(null, onReportSelected: onSelected);
+
+  Future<DashboardSnapshot> _load(
+    ReportingObserver? observer, {
+    VoidCallback? onReportSelected,
+  }) async {
     final revision = ++_cacheRevision;
     final operation = DataModeOperation.current;
     var observing = true;
@@ -603,6 +612,14 @@ final class MergingConnectionRepository extends DashboardRepository {
             };
           }
           if (selectionEvent case final event?) _logger.record(event);
+          final report = own.reportSelection;
+          if (report != null &&
+              order != null &&
+              report.payload == order.payload &&
+              report.confirmedRowId == order.confirmedRowId &&
+              report.attemptEra == order.attemptEra) {
+            onReportSelected?.call();
+          }
           return attributed;
         }
         if (!canReselect ||
@@ -955,6 +972,7 @@ final class MergingConnectionRepository extends DashboardRepository {
         hasTypedCause: true,
         cached: null,
         remembered: null,
+        reportSelection: null,
         failedCacheOrder: null,
         skipped: null,
       );
@@ -1055,6 +1073,7 @@ final class MergingConnectionRepository extends DashboardRepository {
         hasTypedCause: false,
         cached: null,
         remembered: null,
+        reportSelection: null,
         failedCacheOrder: null,
         skipped: skipped,
       );
@@ -1145,6 +1164,7 @@ final class MergingConnectionRepository extends DashboardRepository {
     }
     ConnectionCacheRecord remembered;
     var currentAttempt = true;
+    SnapshotOrdering? reportSelection;
     if (_cache != null) {
       final fetchStamp = fetchObservation.stamp;
       final cacheVersion = version ?? fetchStamp?.version ?? captured?.version;
@@ -1272,6 +1292,12 @@ final class MergingConnectionRepository extends DashboardRepository {
         attemptEra: currentAttempt ? live.era : null,
         cacheObservation: latest.observation,
       );
+      if (currentAttempt &&
+          (identical(winner, live) ||
+              (write?.rowId != null && write!.rowId == winner.rowId))) {
+        reportSelection =
+            connectionSnapshot.snapshotOrdering[_cache.connection];
+      }
     } else {
       remembered = ConnectionCacheRecord(connectionSnapshot);
     }
@@ -1285,6 +1311,7 @@ final class MergingConnectionRepository extends DashboardRepository {
       hasTypedCause: false,
       cached: null,
       remembered: remembered,
+      reportSelection: reportSelection,
       failedCacheOrder: null,
       skipped: null,
     );
@@ -1903,6 +1930,7 @@ final class MergingConnectionRepository extends DashboardRepository {
     hasTypedCause: hasTypedCause,
     cached: cached,
     remembered: null,
+    reportSelection: null,
     failedCacheOrder: failedCacheOrder,
     skipped: null,
   );

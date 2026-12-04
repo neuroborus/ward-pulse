@@ -3,6 +3,7 @@ import 'package:flutter/widgets.dart';
 
 import 'app/ward_pulse_app.dart';
 import 'dashboard/dashboard_repository.dart';
+import 'dashboard/gemini_monitoring_connection.dart';
 import 'dashboard/phone_live_bindings.dart';
 import 'settings/alert_notification_preferences.dart';
 import 'settings/alert_threshold_preferences.dart';
@@ -23,7 +24,14 @@ import 'sync/recovery_watchlist.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await HeadlessProviderSync.ensureInitialized();
-  final live = PhoneLiveBindings.create();
+  final geminiAuthorizer =
+      kDebugMode && !kIsWeb && defaultTargetPlatform == TargetPlatform.android
+          ? const MethodChannelGeminiMonitoringAuthorizer()
+          : null;
+  final live = PhoneLiveBindings.create(
+    geminiAuthorizer: geminiAuthorizer?.authorize,
+    cancelGeminiAuthorization: geminiAuthorizer?.cancel,
+  );
 
   final notifications = PhoneNotificationCoordinator();
 

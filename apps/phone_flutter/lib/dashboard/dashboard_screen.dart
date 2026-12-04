@@ -757,7 +757,9 @@ class ReportingFailures extends StatelessWidget {
                       color: Theme.of(context).colorScheme.error,
                     ),
                   ),
-                  if (outcome.canEditKey && onEditKey != null)
+                  if (connection.secretHint != null &&
+                      outcome.canEditKey &&
+                      onEditKey != null)
                     TextButton(
                       onPressed: () => onEditKey!(outcome.connection),
                       child: const Text('Edit key'),

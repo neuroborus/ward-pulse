@@ -14,7 +14,9 @@ class MainActivity : FlutterActivity() {
     private var navigationChannel: MethodChannel? = null
     private var foregroundChannel: MethodChannel? = null
     private var foregroundTicket: String? = null
-    private var resumed = false
+    private var geminiAuthorization: GeminiAuthorizationBridge? = null
+    internal var resumed = false
+        private set
     private val dashboardLaunch = DashboardLaunchRequest()
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -30,23 +32,20 @@ class MainActivity : FlutterActivity() {
             channel.setMethodCallHandler { call, result ->
                 when (call.method) {
                     "begin" -> {
-                        val ticket = if (resumed && foregroundTicket == null) {
-                            ForegroundActivityTicket.begin().also { foregroundTicket = it }
-                        } else {
-                            null
-                        }
-                        result.success(ticket)
+                        result.success(beginForegroundTicket())
                     }
                     "valid" ->
-                        result.success(resumed && foregroundTicket != null && call.arguments == foregroundTicket)
+                        result.success(isForegroundTicketCurrent(call.arguments as? String))
                     "end" -> {
-                        if (call.arguments == foregroundTicket) retireForegroundTicket()
+                        (call.arguments as? String)?.let(::endForegroundTicket)
                         result.success(null)
                     }
                     else -> result.notImplemented()
                 }
             }
         }
+
+        geminiAuthorization = createGeminiAuthorization(this, flutterEngine.dartExecutor.binaryMessenger)
 
         recordWatchRefresh(intent)
         watchRefreshChannel =
@@ -96,12 +95,50 @@ class MainActivity : FlutterActivity() {
     override fun onResume() {
         super.onResume()
         resumed = true
+        geminiAuthorization?.onResume()
     }
 
     override fun onPause() {
         resumed = false
         retireForegroundTicket()
+        geminiAuthorization?.onPause()
         super.onPause()
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (geminiAuthorization?.onActivityResult(requestCode, resultCode, data) != true) {
+            super.onActivityResult(requestCode, resultCode, data)
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        if (geminiAuthorization?.onRequestPermissionsResult(requestCode, permissions, grantResults) != true) {
+            super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        }
+    }
+
+    override fun onDestroy() {
+        closeGeminiAuthorization()
+        super.onDestroy()
+    }
+
+    internal fun beginForegroundTicket(): String? =
+        if (resumed && foregroundTicket == null) {
+            ForegroundActivityTicket.begin().also { foregroundTicket = it }
+        } else {
+            null
+        }
+
+    internal fun isForegroundTicketCurrent(ticket: String?): Boolean =
+        resumed && ticket != null && ticket == foregroundTicket && ForegroundActivityTicket.isCurrent(ticket)
+
+    internal fun endForegroundTicket(ticket: String) {
+        if (ticket == foregroundTicket) retireForegroundTicket()
+    }
+
+    private fun closeGeminiAuthorization() {
+        geminiAuthorization?.close()
+        geminiAuthorization = null
     }
 
     private fun retireForegroundTicket() {
@@ -110,6 +147,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        closeGeminiAuthorization()
         foregroundChannel?.setMethodCallHandler(null)
         foregroundChannel = null
         retireForegroundTicket()

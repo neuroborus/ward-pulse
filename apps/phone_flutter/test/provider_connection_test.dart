@@ -25,6 +25,7 @@ void main() {
       'cursor.platform',
       'openrouter.plan',
       'openrouter.platform',
+      'google.gemini-api.platform',
       'deepseek.platform',
     ]);
     expect(catalog[1].listTitle, 'Work org key');
@@ -75,7 +76,6 @@ void main() {
     const keys = {
       'google.gemini-apps.plan': 'google',
       'google.antigravity.plan': 'google',
-      'google.gemini-api.platform': 'google',
       'deepseek.plan': 'deepseek',
     };
     final sources = <ProviderConnectionId>{};
@@ -149,15 +149,16 @@ void main() {
     );
   });
 
-  test('plan sign-in rows omit pasted-secret hints', () {
+  test('account authorization rows omit pasted-secret hints', () {
     for (final connection in providerConnectionCatalog()) {
-      final signInPlan =
+      final accountAuthorization =
+          connection.requiresAction ||
           connection.id == ProviderConnections.codexPlan ||
           connection.id == ProviderConnections.claudePlan ||
           connection.id == ProviderConnections.cursorPlan;
       expect(
         connection.secretHint == null,
-        signInPlan,
+        accountAuthorization,
         reason: connection.id.storageKey,
       );
     }
@@ -195,6 +196,23 @@ void main() {
 
     expect(catalogKeys, unorderedEquals(rustKeys));
   });
+
+  test(
+    'Gemini API needs an explicit action and has no automatic polling route',
+    () {
+      const source = ProviderConnectionId.googleGeminiApiPlatform;
+      final debugRow = providerConnectionCatalog().singleWhere(
+        (row) => row.id == source,
+      );
+      expect(debugRow.requiresAction, isTrue);
+      expect(debugRow.secretHint, isNull);
+      expect(
+        providerConnectionCatalog(debugMode: false).map((row) => row.id),
+        isNot(contains(source)),
+      );
+      expect(livePhoneConnections(), isNot(contains(source)));
+    },
+  );
 
   test('experimental reporting routes follow the Debug gate', () {
     const sources = {

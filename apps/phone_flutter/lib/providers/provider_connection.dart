@@ -179,6 +179,7 @@ final class ProviderConnection {
     this.credentialGuidance,
     this.secretValidator,
     this.credentialScopeLabel,
+    this.requiresAction = false,
   });
 
   final ProviderConnectionId id;
@@ -200,6 +201,9 @@ final class ProviderConnection {
   final String? credentialGuidance;
   final String? Function(String)? secretValidator;
   final String? credentialScopeLabel;
+
+  /// The Providers row is available when its foreground action is registered.
+  final bool requiresAction;
 
   /// Canonical source identity, independent of a saved display name.
   String get sourceTitle =>
@@ -305,6 +309,13 @@ List<ProviderConnection> providerConnectionCatalog({
             'Create an expiring workspace-scoped Read only management key '
             'and enter it with that workspace’s ID. The key is encrypted on '
             'this phone and sent only to OpenRouter.',
+      ),
+    if (debugMode)
+      const ProviderConnection(
+        id: ProviderConnectionId.googleGeminiApiPlatform,
+        title: 'Gemini API',
+        subtitle: 'Experimental · project request history',
+        requiresAction: true,
       ),
     if (debugMode)
       ProviderConnection(

@@ -96,6 +96,8 @@ final class PhoneLiveBindings {
     OpenRouterPlanClient? openRouterPlanClient,
     DeepSeekWalletClient? deepSeekWalletClient,
     GeminiMonitoringAuthorizer? geminiAuthorizer,
+    Future<void> Function(String action)? cancelGeminiAuthorization,
+    GeminiMonitoringClient? geminiMonitoringClient,
     DateTime Function()? clock,
   }) {
     final platform =
@@ -198,10 +200,13 @@ final class PhoneLiveBindings {
                 credentialStore: credentialStore,
                 cache: geminiCache,
                 authorize: geminiAuthorizer,
+                cancelAuthorization: cancelGeminiAuthorization,
                 modeAuthority: MethodChannelDataModeAuthority(
                   platform: platform,
                 ),
-                client: GeminiMonitoringClient(clock: clock),
+                client:
+                    geminiMonitoringClient ??
+                    GeminiMonitoringClient(clock: clock),
               ),
       repository: GeminiMonitoringConnection.cachedRepository(
         credentialStore: credentialStore,

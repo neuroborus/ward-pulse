@@ -1210,6 +1210,7 @@ class _DashboardHostState extends State<DashboardHost>
     widget.watchSyncService.unbindWatchRefreshListener();
     widget.phoneWidgetNavigationService.unbind();
     unawaited(_syncTicks?.cancel());
+    unawaited(widget.geminiMonitoringAction?.cancelPending());
     unawaited(widget.syncScheduler.cancel());
     super.dispose();
   }
@@ -2500,6 +2501,7 @@ class _DashboardHostState extends State<DashboardHost>
         final previous = _acceptance;
         final DataModeSwitch result;
         try {
+          await widget.geminiMonitoringAction?.cancelPending();
           result = await _modeAuthority.switchTo(
             enabled ? mode : DataMode.live,
           );
@@ -3353,10 +3355,12 @@ class _DashboardHostState extends State<DashboardHost>
                 claudePlanPaused: widget.claudePlanPaused,
                 onCredentialsChanged: _onCredentialsChanged,
                 geminiMonitoringAction:
-                    _mode == DataMode.live
+                    _modeReady && _mode == DataMode.live
                         ? widget.geminiMonitoringAction
                         : null,
-                onGeminiMonitoringChanged: _reconcileForegroundReporting,
+                onGeminiMonitoringChanged:
+                    () =>
+                        _reconcileForegroundReporting(credentialChanged: true),
                 onSaveReportingCredential: _saveReportingCredential,
                 foregroundReportingConnections:
                     widget.foregroundReportingChecks.keys.toSet(),

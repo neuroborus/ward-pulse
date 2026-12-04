@@ -527,6 +527,26 @@ public final class ConnectionCacheEngine {
             && (credentialRevision ? state.get("revision").equals(expected.get("revision"))
                 : state.get("epoch").equals(expected.get("epoch")));
     }
+    private static boolean reconnectSelection(Map<String, String> state, Map<String, String> expected) {
+        String mode = state.get("mode");
+        return mode.equals(expected.get("reconnectMode"))
+            && Objects.equals(state.get("epoch"), expected.get("epoch"))
+            && (same(state, expected, true) || (("deleted".equals(mode) || "pending".equals(mode))
+                && !expected.containsKey("absentRead") && !expected.containsKey("conflict")
+                && state.get("generation").equals(expected.get("generation"))
+                && state.get("revision").equals(expected.get("revision"))
+                && expected.get("identity") == null));
+    }
+
+    /** Orders foreground SDK initiation against Live and credential retirement. */
+    public synchronized boolean admitForegroundSelection(String connection, long generation,
+            Map<String, String> expected, BooleanSupplier current, Runnable initiate) {
+        if (!liveCurrent(generation) || fenced.contains(connection)
+                || !reconnectSelection(state(connection), expected) || !current.getAsBoolean()) return false;
+        initiate.run();
+        return true;
+    }
+
     private static Map<String, Object> view(Map<String, String> state) { return new LinkedHashMap<>(state); }
 
     /** Network exclusion is separate: user credential barriers never wait for it. */
@@ -894,21 +914,17 @@ public final class ConnectionCacheEngine {
             if (storageFenced && !"reconnect".equals(pending.action) && !retireClaudePlan)
                 throw new IllegalStateException("Credential lifecycle unavailable.");
             Map<String, String> state = state(connection);
+            boolean replacement = "replaceSelection".equals(pending.action);
             boolean pendingAction = "complete".equals(pending.action) || "cancel".equals(pending.action);
             boolean matches = pendingAction
                 ? "pending".equals(state.get("mode")) && pending.expected != null
                     && state.get("generation").equals(pending.expected.get("generation"))
                     && state.get("revision").equals(pending.expected.get("revision"))
                 : same(state, pending.expected, true);
-            if ("reconnect".equals(pending.action) && pending.expected != null) {
-                String mode = state.get("mode");
-                matches = mode.equals(pending.expected.get("reconnectMode"))
-                    && (matches || (("deleted".equals(mode) || "pending".equals(mode))
-                    && !pending.expected.containsKey("absentRead") && !pending.expected.containsKey("conflict")
-                    && state.get("generation").equals(pending.expected.get("generation"))
-                    && state.get("revision").equals(pending.expected.get("revision"))
-                    && pending.expected.get("identity") == null))
-                    && Objects.equals(state.get("epoch"), pending.expected.get("epoch"));
+            if (replacement && (pending.expected == null || pending.activityCurrent == null))
+                throw new IllegalArgumentException("Replacement ownership required.");
+            if ((replacement || "reconnect".equals(pending.action)) && pending.expected != null) {
+                matches = reconnectSelection(state, pending.expected);
             }
             if (pending.expected != null && !matches) {
                 pending.success.accept(Collections.singletonMap("accepted", false)); next(connection); return;
@@ -925,10 +941,11 @@ public final class ConnectionCacheEngine {
             }
             Lease lease = new Lease(pending.owner, connection, unique(), pending.action, pending.fetchTicket,
                 generation != null);
+            if ((replacement || "reconnect".equals(pending.action))
+                    && pending.activityCurrent != null && !pending.activityCurrent.getAsBoolean()) {
+                pending.success.accept(Collections.singletonMap("activityRetired", true)); next(connection); return;
+            }
             if ("reconnect".equals(pending.action)) {
-                if (pending.activityCurrent != null && !pending.activityCurrent.getAsBoolean()) {
-                    pending.success.accept(Collections.singletonMap("activityRetired", true)); next(connection); return;
-                }
                 if ("active".equals(state.get("mode"))) {
                     state.put("previousSlot", state.get("slot"));
                     state.put("previousIdentity", state.get("identity")); state.put("previousMode", "active");
@@ -973,8 +990,11 @@ public final class ConnectionCacheEngine {
             } else if ("delete".equals(pending.action) || "rejectDelete".equals(pending.action)) {
                 deleteCredential(connection, state);
                 persist(connection, state);
-            } else if ("refresh".equals(pending.action)) {
-                if (!"active".equals(state.get("mode"))) throw new IllegalStateException("Credential changed.");
+            } else if (replacement || "refresh".equals(pending.action)) {
+                // A verified replacement reserves an encrypted slot without retiring the
+                // current selection or its report until the activation commit.
+                if (!replacement && !"active".equals(state.get("mode")))
+                    throw new IllegalStateException("Credential changed.");
                 lease.slot = "wardpulse.connection." + connection + "." + unique();
                 retire(state, lease.slot); persist(connection, state);
             } else if (!"read".equals(pending.action)) throw new IllegalArgumentException("Invalid credential operation.");
@@ -1031,7 +1051,10 @@ public final class ConnectionCacheEngine {
             if ("activate".equals(operation)) {
                 if (lease.slot == null || identity == null || identity.length() != 64)
                     throw new IllegalArgumentException("Invalid credential identity.");
-                if (("refresh".equals(lease.action) || "active".equals(state.get("mode"))) && !identity.equals(state.get("identity"))) {
+                boolean replacement = "replaceSelection".equals(lease.action);
+                if (replacement) {
+                    deleteCredential(connection, state);
+                } else if (("refresh".equals(lease.action) || "active".equals(state.get("mode"))) && !identity.equals(state.get("identity"))) {
                     barrier(state, "deleted"); retire(state, state.get("slot"));
                     state.remove("slot"); state.remove("identity"); removeBackup(state); persist(connection, state);
                     throw new IllegalStateException("Credential identity changed.");
@@ -1043,7 +1066,7 @@ public final class ConnectionCacheEngine {
                 retire(state, state.get("slot"));
                 state.put("slot", lease.slot); state.put("identity", identity);
                 state.put("revision", unique()); state.put("mode", "active"); bindBackup(state);
-                if ("complete".equals(lease.action) || !state.containsKey("committedConnection"))
+                if (replacement || "complete".equals(lease.action) || !state.containsKey("committedConnection"))
                     state.put("committedConnection", unique());
                 state.remove("previousSlot"); state.remove("previousIdentity"); state.remove("previousMode"); state.remove("pendingSlot"); state.remove("previousBackupKey"); persist(connection, state);
             } else if ("missing".equals(operation) || ("confirm".equals(operation) && !identity.equals(state.get("identity")))) {
@@ -1288,8 +1311,8 @@ public final class ConnectionCacheEngine {
             Lease lease = leases.get(connection);
             if (!lease.owner.equals(owner)) continue;
             if (lease.slot != null) abandonedSlots.add(lease.slot);
-            // Deletion is already durable when the lease is granted.
-            if (!Arrays.asList("read", "delete", "rejectDelete", "retireClaudePlan").contains(lease.action)) {
+            // Deletion is already durable. A replacement has only reserved its cleanup slot.
+            if (!Arrays.asList("read", "delete", "rejectDelete", "retireClaudePlan", "replaceSelection").contains(lease.action)) {
                 try {
                     Map<String, String> state = state(connection);
                     retire(state, state.get("slot")); barrier(state, "pending");
@@ -1484,7 +1507,9 @@ public final class ConnectionCacheEngine {
         if (!commitSnapshot(connection, state, era != null)) return writeResult("storageFailure", minimumEra);
         unpersistedStaleRows.remove(connection);
         if (era == null) observeLegacyTimestamp(connection, state, generatedAt);
-        return writeResult("stored", minimumEra);
+        Map<String, Object> result = writeResult("stored", minimumEra);
+        result.put("rowId", snapshotRowId(connection, state));
+        return result;
     }
     private static Map<String, Object> writeResult(String status, Long minimumEra) {
         Map<String, Object> result = new LinkedHashMap<>();

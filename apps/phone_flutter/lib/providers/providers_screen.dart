@@ -881,7 +881,24 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final catalog = providerConnectionCatalog(platformLabels: _labels);
+    final actionRows =
+        <ProviderConnectionId, Widget Function(ProviderConnection)>{
+          if ((widget.geminiMonitoringAction, widget.onGeminiMonitoringChanged)
+              case (final action?, final onChanged?))
+            GeminiMonitoringConnection.source:
+                (connection) => GeminiMonitoringRow(
+                  connection: connection,
+                  readBinding: action.readBinding,
+                  bindingChanges: action.bindingChanges,
+                  onAction: action.invoke,
+                  onDisconnect: action.disconnect,
+                  onReportChanged: onChanged,
+                  onInitialRead: _registerInitialRowRead,
+                ),
+        };
+    final catalog = providerConnectionCatalog(
+      platformLabels: _labels,
+    ).where((row) => !row.requiresAction || actionRows.containsKey(row.id));
     final families =
         catalog.map((entry) => entry.id.provider).toSet().toList()
           ..sort(_compareFamilies);
@@ -889,12 +906,6 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
     return PullToRefreshList(
       onRefresh: widget.onRefresh,
       children: [
-        if ((widget.geminiMonitoringAction, widget.onGeminiMonitoringChanged)
-            case (final action?, final onChanged?))
-          GeminiMonitoringRow(
-            onAction: action.invoke,
-            onReportChanged: onChanged,
-          ),
         if (widget.alertThresholds == null)
           const Card(
             child: ListTile(
@@ -928,7 +939,9 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
                       connection.id,
                       FocusNode.new,
                     ),
-                    child: _connectionRow(connection),
+                    child:
+                        actionRows[connection.id]?.call(connection) ??
+                        _connectionRow(connection),
                   ),
                 ],
               ],
