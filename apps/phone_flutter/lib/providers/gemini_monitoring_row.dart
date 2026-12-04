@@ -315,25 +315,12 @@ class _GeminiMonitoringRowState extends State<GeminiMonitoringRow> {
                 GeminiMonitoringBinding.verified => 'Google account verified',
                 null => 'Connection unavailable',
               }),
-            Wrap(
-              children: [
-                if (binding != null)
-                  TextButton(
-                    onPressed: setup,
-                    child: Text(saved ? 'Reconnect' : 'Connect'),
-                  ),
-                if (binding == GeminiMonitoringBinding.verified)
-                  TextButton(
-                    onPressed: busy ? null : _run,
-                    child: const Text('Refresh'),
-                  ),
-                if (saved)
-                  TextButton(
-                    onPressed: _disconnecting ? null : _disconnect,
-                    child: const Text('Disconnect'),
-                  ),
-              ],
-            ),
+            ConnectionActionButtons({
+              if (binding != null) (saved ? 'Reconnect' : 'Connect'): setup,
+              if (binding == GeminiMonitoringBinding.verified)
+                'Refresh': busy ? null : _run,
+              if (saved) 'Disconnect': _disconnecting ? null : _disconnect,
+            }),
           ],
         ),
       );

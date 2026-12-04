@@ -19,6 +19,25 @@ fresh Dashboard report.
 Plan connections are experimental. Organization and team reporting need the corresponding
 provider access. A personal plan login does not supply that access automatically.
 
+## Gemini Apps Plan in Android Debug
+
+Use Firefox for Android 153 or later with the development extension loaded.
+[Load an extension temporarily on Android](https://extensionworkshop.com/documentation/develop/developing-extensions-for-firefox-for-android/)
+
+1. In **Settings**, turn off **Demo mode** or **Mock data** if enabled to return to Live mode.
+2. In **Providers → Google**, choose **Connect** on **Gemini Apps Plan**. Note the temporary action
+   code, then choose **Open Firefox**.
+3. In Firefox, open [Usage Limits in English](https://gemini.google.com/usage?hl=en) and
+   sign in with the account you want to track. Run the extension action and check the
+   account and windows. Enter WardPulse's action code and copy the reading from the preview.
+4. Return to WardPulse, choose **Paste**, check the preview and choose **Approve**.
+
+Open **Dashboard** to see the five-hour and weekly allowances. WardPulse shows a reset
+when the page provides a verifiable time. If the code or capture expires, start a new import.
+
+Use **Refresh** to import another reading for the saved account. Use **Reconnect** to set
+up a different account and **Disconnect** to clear the local connection and report.
+
 ## Gemini API in Android Debug
 
 For Android Debug, configure Google consent for `openid`,

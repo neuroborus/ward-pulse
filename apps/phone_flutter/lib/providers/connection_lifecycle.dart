@@ -40,6 +40,8 @@ final class CredentialVersion {
 
   /// Immutable, non-secret native lifecycle stamp, safe to retain after a read.
   final Map<String, String> values;
+
+  /// Proves a deleted connection or a report excluded during paired-save recovery.
   bool get isAbsent => values.containsKey('absentRead');
   String get generation => values['generation']!;
   String get revision => values['revision']!;
@@ -130,24 +132,33 @@ final class ConnectionReadObservation {
       observer._unprovenAbsence = true;
       return;
     }
-    observer._versions.addAll(
+    observer._recordAbsence(storage, {
+      'absentRead': 'true',
+      for (final key in ['generation', 'revision', 'epoch'])
+        key: state[key]! as String,
+    });
+  }
+
+  void _recordAbsence(
+    ConnectionCredentialStorage storage,
+    Map<String, String> proof,
+  ) {
+    _versions.addAll(
       mergeConnectionVersions([
-        observer._versions,
-        {
-          connection: {
-            'absentRead': 'true',
-            for (final key in ['generation', 'revision', 'epoch'])
-              key: state[key]! as String,
-          },
-        },
+        _versions,
+        {storage.connection: proof},
       ]),
     );
-    observer._onConfirmedAbsence?.call(storage.platform);
+    _onConfirmedAbsence?.call(storage.platform);
   }
 }
 
 typedef ConnectionFetchStamp =
     ({CredentialVersion version, String token, int era});
+
+typedef InitialConnectionSnapshot = ({String json, int generatedAtMicros});
+typedef CommittedCredentialSelection =
+    ({CredentialVersion version, String? rowId});
 
 /// A connection load lacks the native evidence required for publication.
 final class ConnectionFetchRetired extends StateError {
@@ -485,9 +496,11 @@ final class ConnectionCredentialStorage
     CredentialVersion? expected,
     String? reconnectMode,
     String? activityTicket,
+    int? selectionGeneration,
   ]) async {
     final dataMode = DataModeOperation.current;
     final readGeneration = action == 'read' ? dataMode?.generation : null;
+    final generation = selectionGeneration ?? readGeneration;
     final ticket = _fetchTicket;
     final settlementLease =
         dataMode != null && ticket != null && action == 'refresh'
@@ -497,7 +510,7 @@ final class ConnectionCredentialStorage
       'connection': connection,
       'action': action,
       if (activityTicket != null) 'activityTicket': activityTicket,
-      if (readGeneration != null) 'generation': readGeneration,
+      if (generation != null) 'generation': generation,
       if (ticket != null &&
           (readGeneration != null ||
               action == 'refresh' ||
@@ -520,6 +533,7 @@ final class ConnectionCredentialStorage
     String operation, [
     String? identity,
     String? activityTicket,
+    InitialConnectionSnapshot? snapshot,
   ]) async {
     final result = await platform.invoke('finish', {
       'connection': connection,
@@ -527,6 +541,10 @@ final class ConnectionCredentialStorage
       'operation': operation,
       if (identity != null) 'identity': identity,
       if (activityTicket != null) 'activityTicket': activityTicket,
+      if (snapshot != null) ...{
+        'snapshot': snapshot.json,
+        'generatedAt': snapshot.generatedAtMicros,
+      },
     });
     return Map<String, Object?>.from(result! as Map);
   }
@@ -610,12 +628,19 @@ final class ConnectionCredentialStorage
   }
 
   @override
-  Future<VersionedCredential<String>?> read() async {
+  Future<VersionedCredential<String>?> read({
+    bool allowPairedSelectionExclusion = false,
+  }) async {
+    final observation = ConnectionReadObservation._forConnection(connection);
+    final exclusion = allowPairedSelectionExclusion ? observation : null;
     try {
-      return await _read();
+      return await _read(exclusion);
     } catch (_) {
-      final observation = ConnectionReadObservation._forConnection(connection);
       if (observation != null) {
+        if (exclusion != null &&
+            await _observePairedSelectionExclusion(exclusion)) {
+          return null;
+        }
         observation._readFailed = true;
         _fetchLease?.failedRead = observation;
       }
@@ -623,7 +648,41 @@ final class ConnectionCredentialStorage
     }
   }
 
-  Future<VersionedCredential<String>?> _read() async {
+  bool _recordPairedSelectionExclusion(
+    ConnectionReadObservation observation,
+    Object? proof,
+  ) {
+    if (proof is! Map ||
+        proof.length != 4 ||
+        !['generation', 'revision', 'epoch', 'absentRead'].every(
+          (key) => proof[key] is String && (proof[key] as String).isNotEmpty,
+        ) ||
+        proof['absentRead'] == 'true') {
+      return false;
+    }
+    observation._recordAbsence(this, Map<String, String>.from(proof));
+    return true;
+  }
+
+  Future<bool> _observePairedSelectionExclusion(
+    ConnectionReadObservation observation,
+  ) async {
+    try {
+      final proof = await platform.invoke('pairedSelectionExclusion', {
+        'connection': connection,
+        if (DataModeOperation.current case final operation?)
+          'generation': operation.generation,
+      });
+      return _recordPairedSelectionExclusion(observation, proof);
+    } catch (_) {
+      // An unavailable exclusion retains the original read failure.
+      return false;
+    }
+  }
+
+  Future<VersionedCredential<String>?> _read(
+    ConnectionReadObservation? exclusion,
+  ) async {
     final lease = await _begin('read');
     var finished = false;
     try {
@@ -639,13 +698,25 @@ final class ConnectionCredentialStorage
         return null;
       }
       final legacy = mode == 'legacy' || mode == 'migration';
-      var value = await _storage.read(
-        key: legacy ? legacyKey : lease['slot']! as String,
-      );
+      String? value;
       var restoring = false;
-      if (!legacy && value == null && lease['backupKey'] is String) {
-        value = await _storage.read(key: lease['backupKey']! as String);
-        restoring = value != null;
+      try {
+        value = await _storage.read(
+          key: legacy ? legacyKey : lease['slot']! as String,
+        );
+        if (!legacy && value == null && lease['backupKey'] is String) {
+          value = await _storage.read(key: lease['backupKey']! as String);
+          restoring = value != null;
+        }
+      } catch (_) {
+        if (exclusion != null &&
+            _recordPairedSelectionExclusion(
+              exclusion,
+              lease['pairedSelectionExclusion'],
+            )) {
+          return null;
+        }
+        rethrow;
       }
       if (value == null || value.trim().isEmpty) {
         finished = true;
@@ -731,25 +802,76 @@ final class ConnectionCredentialStorage
       }) ==
       true;
 
-  /// Stages a verified foreground selection without clearing the previous report.
-  Future<CredentialVersion?> replaceSelectionIfCurrent(
+  /// Stages a foreground selection while the previous report remains current.
+  /// When supplied, the first snapshot and selection are activated together.
+  Future<CommittedCredentialSelection?> replaceSelectionIfCurrent(
     String value,
     CredentialVersion expected, {
     required String mode,
     required ForegroundActivityProof activity,
+    InitialConnectionSnapshot? snapshot,
   }) async {
+    final generation = DataModeOperation.current?.generation;
+    if (snapshot != null && generation == null) throw DataModeRetired();
     final identity = _identity(value);
     final lease = await _begin(
       'replaceSelection',
       expected,
       mode,
       activity.ticket,
+      snapshot == null ? null : generation,
     );
     if (lease['activityRetired'] == true) {
       throw const ForegroundActivityRetired();
     }
     if (lease['accepted'] != true) return null;
-    return _activateCredential(value, identity, lease, activity);
+    return _activateCredential(value, identity, lease, activity, snapshot);
+  }
+
+  Future<bool> isPairedSelectionFenced() async =>
+      await platform.invoke('isPairedSelectionFenced', {
+        'connection': connection,
+      }) ==
+      true;
+
+  /// Recommits or retires the confirmed pair without reading the secure slot.
+  /// Native grants only a cleanup lease after commit. Let reconciliation
+  /// finish its reads before dispatching deletion on the same secure worker.
+  Future<bool> recoverPairedSelection(
+    ForegroundActivityProof activity, {
+    required bool disconnect,
+    required Future<void> Function() onCommitted,
+  }) async {
+    final mode = DataModeOperation.current;
+    if (mode == null || !mode.allowsLiveWork) throw DataModeRetired();
+    Map<String, Object?>? cleanup;
+    try {
+      final ran = await mode.guard(() async {
+        await activity.confirm();
+        final lease = await _begin(
+          disconnect ? 'retirePairedSelection' : 'retryPairedSelection',
+          null,
+          null,
+          activity.ticket,
+          mode.generation,
+        );
+        if (lease['activityRetired'] == true) {
+          throw const ForegroundActivityRetired();
+        }
+        if (lease['accepted'] == true) cleanup = lease;
+      });
+      if (!ran) throw DataModeRetired();
+      return cleanup != null;
+    } finally {
+      if (cleanup case final lease?) {
+        // Settings work can include a mode switch waiting for our guard.
+        try {
+          await onCommitted();
+        } finally {
+          await _release(lease);
+        }
+      }
+    }
   }
 
   Future<bool> completeReconnect(
@@ -767,18 +889,40 @@ final class ConnectionCredentialStorage
     final identity = _identity(value);
     final lease = await _begin('complete', ticket);
     if (lease['accepted'] != true) return null;
-    return _activateCredential(value, identity, lease, activity);
+    final selection = await _activateCredential(
+      value,
+      identity,
+      lease,
+      activity,
+    );
+    return selection.version;
   }
 
-  Future<CredentialVersion> _activateCredential(
+  Future<CommittedCredentialSelection> _activateCredential(
     String value,
     String identity,
     Map<String, Object?> lease,
-    ForegroundActivityProof? activity,
-  ) async {
+    ForegroundActivityProof? activity, [
+    InitialConnectionSnapshot? snapshot,
+  ]) async {
     var finished = false;
     try {
-      await _storage.write(key: lease['writeSlot']! as String, value: value);
+      try {
+        await _storage.write(key: lease['writeSlot']! as String, value: value);
+      } catch (_) {
+        if (snapshot != null) {
+          final pairedActivity = activity!;
+          await pairedActivity.confirm();
+          finished = true;
+          await _finish(
+            lease,
+            'failPairedSelection',
+            null,
+            pairedActivity.ticket,
+          );
+        }
+        rethrow;
+      }
       if (activity != null) await activity.confirm();
       finished = true;
       final state = await _finish(
@@ -786,11 +930,15 @@ final class ConnectionCredentialStorage
         'activate',
         identity,
         activity?.ticket,
+        snapshot,
       );
       if (state['activityRetired'] == true) {
         throw const ForegroundActivityRetired();
       }
-      return CredentialVersion.fromMap(state);
+      return (
+        version: CredentialVersion.fromMap(state),
+        rowId: state['rowId'] as String?,
+      );
     } finally {
       if (!finished) await _release(lease);
     }

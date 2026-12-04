@@ -16,8 +16,11 @@ import 'package:ward_pulse_phone/dashboard/connection_snapshot_cache.dart';
 import 'package:ward_pulse_phone/dashboard/dashboard_models.dart';
 import 'package:ward_pulse_phone/dashboard/dashboard_repository.dart';
 import 'package:ward_pulse_phone/dashboard/dashboard_screen.dart';
+import 'package:ward_pulse_phone/dashboard/gemini_apps_import.dart';
 import 'package:ward_pulse_phone/dashboard/gemini_monitoring_connection.dart';
+import 'package:ward_pulse_phone/dashboard/google_plan_connection.dart';
 import 'package:ward_pulse_phone/dashboard/phone_live_bindings.dart';
+import 'package:ward_pulse_phone/dashboard/provider_status_severity.dart';
 import 'package:ward_pulse_phone/dashboard/status_pill.dart';
 import 'package:ward_pulse_phone/providers/connection_lifecycle.dart';
 import 'package:ward_pulse_phone/providers/credential_dialog.dart';
@@ -28,9 +31,12 @@ import 'package:ward_pulse_phone/providers/provider_credential_store.dart';
 import 'package:ward_pulse_phone/providers/providers_screen.dart';
 import 'package:ward_pulse_phone/providers/scoped_reporting_credential.dart';
 import 'package:ward_pulse_phone/settings/settings_screen.dart';
+import 'package:ward_pulse_phone/settings/alert_percent_threshold_editor.dart';
+import 'package:ward_pulse_phone/settings/alert_threshold_preferences.dart';
 import 'package:ward_pulse_phone/settings/watch_ring_preferences.dart';
 import 'package:ward_pulse_phone/sync/data_mode.dart';
 import 'package:ward_pulse_phone/sync/foreground_activity.dart';
+import 'package:ward_pulse_phone/sync/gemini_apps_browser.dart';
 import 'package:ward_pulse_phone/sync/gemini_monitoring.dart';
 import 'package:ward_pulse_phone/sync/provider_reporting.dart';
 import 'package:ward_pulse_phone/sync/provider_reporting_clients.dart';
@@ -38,6 +44,7 @@ import 'package:ward_pulse_phone/sync/selected_data_freshness.dart';
 import 'package:ward_pulse_phone/sync/watch_sync_service.dart';
 
 part 'gemini_provider_connection_cases.dart';
+part 'gemini_apps_import_cases.dart';
 
 const _wallet = ProviderConnections.deepSeekPlatform;
 const _plan = ProviderConnections.openRouterPlan;
@@ -95,6 +102,7 @@ void main() {
     var planRetry = _ReplyGate<void>();
     final siblingInFlight = _ReplyGate<ProviderStreamResponse>();
     final saveBarrier = _WalletSaveBarrier();
+    final geminiAppsBrowser = _GeminiAppsTestBrowser();
     final workspaceReply = _ReplyGate<ProviderStreamResponse>();
     final retry = _ReplyGate<void>();
     final beforeSend = _ReplyGate<void>();
@@ -105,7 +113,8 @@ void main() {
     var displayAt = capturedAt.add(const Duration(minutes: 3));
     final elapsed = Stopwatch()..start();
     final workspaceDay = capturedAt.subtract(const Duration(days: 1));
-    DateTime reportTime() => capturedAt.add(elapsed.elapsed);
+    var reportOffset = Duration.zero;
+    DateTime reportTime() => capturedAt.add(elapsed.elapsed + reportOffset);
 
     final authority = MethodChannelDataModeAuthority();
     final originalOverrides = HttpOverrides.current;
@@ -114,6 +123,7 @@ void main() {
     final live = PhoneLiveBindings.create(
       cachePlatform: saveBarrier,
       clock: reportTime,
+      geminiAppsBrowser: geminiAppsBrowser,
       geminiAuthorizer: geminiAuthorizer.authorize,
       cancelGeminiAuthorization: geminiAuthorizer.cancel,
       geminiMonitoringClient: GeminiMonitoringClient(
@@ -165,6 +175,7 @@ void main() {
         );
     final planCache = cacheFor(_plan);
     final workspaceCache = cacheFor(_workspace);
+    final geminiAppsCache = cacheFor(_geminiAppsSource);
 
     var converted = false;
     Future<void> capture(String name, {String provider = 'deepseek'}) async {
@@ -189,6 +200,8 @@ void main() {
       claudePlanPaused: live.claudePlanPaused,
       enabledConnections: live.enabledConnections,
       geminiMonitoringAction: live.geminiMonitoring?.action,
+      geminiAppsImport: live.geminiAppsImport,
+      alertThresholdStore: SecureAlertThresholdPreferenceStore(),
       foregroundReportingChecks: live.foregroundReportingChecks,
       scheduleHeadlessSync: (_) async {},
       watchSyncService: const _IsolatedWatch(),
@@ -445,8 +458,17 @@ void main() {
         final workspaceVersion = (await store.readVersion(_workspace))!;
         final workspaceReading =
             (await workspaceCache.capture()).record!.snapshot;
+        final geminiAppsReading =
+            (await geminiAppsCache.capture()).record!.snapshot;
+        final geminiApps = geminiAppsReading.accounts.single;
         final anchor = wearReportAt(workspaceReading);
         final declarations = PhoneLiveBindings.budgetDeclarations;
+        expect(declarations.isPhoneOnly(geminiApps), isFalse);
+        final expectedSharedStatus = worstProviderStatus([
+          sharedSurfaceStatus(workspaceReading, declarations),
+          sharedSurfaceStatus(geminiAppsReading, declarations),
+        ]);
+        expect(expectedSharedStatus, ProviderStatus.unknown);
         final originalKey = (await store.readSecret(_plan))!;
         planTransport.expectKey(originalKey);
 
@@ -479,10 +501,14 @@ void main() {
             (account) => account.source == _workspace,
           );
           expect(workspace.toJson(), workspaceReading.accounts.single.toJson());
+          final mixedGeminiApps = mixed.accounts.singleWhere(
+            (account) => account.source == _geminiAppsSource,
+          );
+          expect(mixedGeminiApps.toJson(), geminiApps.toJson());
           expect(wearReportAt(mixed), anchor);
           expect(
             sharedSurfaceStatus(mixed, declarations),
-            sharedSurfaceStatus(workspaceReading, declarations),
+            expectedSharedStatus,
           );
           expect(
             (await store.readVersion(_workspace))!.sameCache(workspaceVersion),
@@ -686,6 +712,31 @@ void main() {
         binding.reportData!,
       );
       binding.reportData!.addAll(await gemini.run(phase));
+      final requestsBeforeImport = (
+        geminiTransport.requests.length,
+        transport.sends,
+        planTransport.sends,
+        workspaceTransport.sends,
+      );
+      await _GeminiAppsCases(
+        tester: tester,
+        store: store,
+        action: live.geminiAppsImport!,
+        browser: geminiAppsBrowser,
+        cache: geminiAppsCache,
+        authority: authority,
+        platform: saveBarrier,
+        clock: reportTime,
+        setOffset: (offset) => reportOffset = offset,
+        cases: cases,
+      ).run(phase);
+      expect((
+        geminiTransport.requests.length,
+        transport.sends,
+        planTransport.sends,
+        workspaceTransport.sends,
+      ), requestsBeforeImport);
+      cases.add('gemini-apps-import-keeps-sibling-network-quiet');
     } finally {
       saveBarrier.release();
       workspaceReply.cancel();
@@ -725,6 +776,10 @@ final class _WalletSaveBarrier implements ConnectionCachePlatform {
   final entered = Completer<void>();
   final _released = Completer<void>();
   bool holdNextActivation = false;
+  bool failGeminiAppsRefresh = false;
+  bool failGeminiAppsActivation = false;
+  Future<void> Function(String ticket)? beforeGeminiAppsActivation;
+  Future<void> Function()? afterGeminiAppsActivation;
 
   void release() {
     holdNextActivation = false;
@@ -733,6 +788,25 @@ final class _WalletSaveBarrier implements ConnectionCachePlatform {
 
   @override
   Future<Object?> invoke(String method, Map<String, Object?> arguments) async {
+    if (arguments['connection'] == _geminiAppsSource.storageKey) {
+      if (method == 'finish' && arguments['operation'] == 'activate') {
+        await beforeGeminiAppsActivation?.call(
+          arguments['activityTicket']! as String,
+        );
+        if (failGeminiAppsActivation) {
+          await const MethodChannelConnectionCachePlatform().invoke(method, {
+            'connection': arguments['connection'],
+            'lease': arguments['lease'],
+            'operation': 'failPairedSelection',
+            'activityTicket': arguments['activityTicket'],
+          });
+          throw StateError('Synthetic Gemini Apps activation failure.');
+        }
+      }
+      if (method == 'writeSnapshot' && failGeminiAppsRefresh) {
+        return {'status': 'storageFailure'};
+      }
+    }
     if (holdNextActivation &&
         method == 'finish' &&
         arguments['connection'] == _wallet.storageKey &&
@@ -741,10 +815,18 @@ final class _WalletSaveBarrier implements ConnectionCachePlatform {
       entered.complete();
       await _released.future;
     }
-    return const MethodChannelConnectionCachePlatform().invoke(
+    final result = await const MethodChannelConnectionCachePlatform().invoke(
       method,
       arguments,
     );
+    if (method == 'finish' &&
+        arguments['connection'] == _geminiAppsSource.storageKey &&
+        arguments['operation'] == 'activate' &&
+        result is Map &&
+        result['rowId'] is String) {
+      await afterGeminiAppsActivation?.call();
+    }
+    return result;
   }
 }
 

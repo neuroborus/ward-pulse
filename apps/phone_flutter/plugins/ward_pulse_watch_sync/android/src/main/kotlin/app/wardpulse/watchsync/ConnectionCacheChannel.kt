@@ -51,6 +51,8 @@ internal class ConnectionCacheChannel(context: Context, messenger: BinaryMesseng
                     "admitForegroundSelection" -> deliver(result, engine.admitForegroundSelection(connection,
                         generation ?: error("Generation required."), expected ?: error("Version required."),
                         activityCurrent ?: error("Activity ticket required.")) {})
+                    "isPairedSelectionFenced" -> deliver(result, engine.isPairedSelectionFenced(connection))
+                    "pairedSelectionExclusion" -> deliver(result, engine.pairedSelectionExclusion(connection, generation))
                     "admitForegroundDispatch" -> deliver(result, engine.admitForegroundDispatch(owner, connection,
                         call.argument<String>("fetchTicket") ?: error("Fetch ticket required."),
                         expected ?: error("Version required."), activityCurrent ?: error("Activity ticket required.")))
@@ -73,7 +75,8 @@ internal class ConnectionCacheChannel(context: Context, messenger: BinaryMesseng
                         val lease = call.argument<String>("lease") ?: error("Lease required.")
                         val operation = call.argument<String>("operation") ?: error("Operation required.")
                         val state = ForegroundActivityTicket.commit(call.argument<String>("activityTicket")) {
-                            engine.finish(owner, connection, lease, operation, call.argument<String>("identity"))
+                            engine.finish(owner, connection, lease, operation, call.argument<String>("identity"),
+                                call.argument<String>("snapshot"), call.argument<Number>("generatedAt")?.toLong())
                         } ?: (engine.finish(owner, connection, lease, "release", null) + ("activityRetired" to true))
                         deliver(result, state)
                     }
@@ -96,8 +99,11 @@ internal class ConnectionCacheChannel(context: Context, messenger: BinaryMesseng
                         val generatedAt = call.argument<Number>("generatedAt")?.toLong() ?: error("Timestamp required.")
                         val ordered = call.argument<Boolean>("ordered") == true
                         val stamp = if (ordered) call.argument<String>("stamp") else null
+                        val selectionActivity = if (call.argument<Boolean>("requireSelection") == true)
+                            activityCurrent ?: error("Activity ticket required.") else null
                         val write = ForegroundActivityTicket.commit(call.argument<String>("activityTicket")) {
-                            engine.writeSnapshotOrdered(owner, connection, version, snapshot, generatedAt, stamp, generation)
+                            engine.writeSnapshotOrdered(owner, connection, version, snapshot, generatedAt, stamp, generation,
+                                selectionActivity)
                         } ?: mapOf("activityRetired" to true)
                         deliver(result, if (ordered) write else write["status"] == "stored")
                     }

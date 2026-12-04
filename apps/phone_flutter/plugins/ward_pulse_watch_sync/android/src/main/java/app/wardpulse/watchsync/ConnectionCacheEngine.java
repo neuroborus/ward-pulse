@@ -41,8 +41,11 @@ public final class ConnectionCacheEngine {
     private final Backend backend;
     private final LongSupplier clock;
     private final Map<String, Lease> leases = new HashMap<>();
+    private final Map<String, Lease> recoveryCleanups = new HashMap<>();
     private final Map<String, ArrayDeque<Pending>> queues = new HashMap<>();
     private final Set<String> fenced = new HashSet<>();
+    private final Map<String, String> pairedSelectionFailures = new HashMap<>();
+    private final Map<String, Map<String, String>> selectionReadExclusions = new HashMap<>();
     private final Map<String, Map<String, String>> failedCommitPriorState = new HashMap<>();
     private final Set<String> abandonedSlots = new HashSet<>();
     private final Map<String, FetchLease> fetches = new HashMap<>();
@@ -449,17 +452,58 @@ public final class ConnectionCacheEngine {
         all.keySet().removeIf(key -> key.startsWith(prefix));
         state.forEach((key, value) -> all.put(prefix + key, value));
         if (!commit(all)) {
-            fenced.add(connection);
-            if (!failedCommitPriorState.containsKey(connection)) {
-                // Preserve emptiness; only state() supplies the legacy default.
-                Map<String, String> safe = new LinkedHashMap<>();
-                prior.forEach((key, value) -> { if (key.startsWith(prefix)) safe.put(key.substring(prefix.length()), value); });
-                failedCommitPriorState.put(connection, safe);
-            }
+            fenceCredential(connection, prior);
             throw new IllegalStateException("Credential lifecycle storage failed.");
         }
         ClockOrder order = clockOrders.get(connection);
         if (order != null && !same(state, order.version, false)) clockOrders.remove(connection);
+        if (selectionReadExclusion(connection, state) == null)
+            selectionReadExclusions.remove(connection);
+    }
+    private void fenceCredential(String connection, Map<String, String> prior) {
+        fenced.add(connection);
+        failedCommitPriorState.computeIfAbsent(connection, ignored -> {
+            // Preserve emptiness; only state() supplies the legacy default.
+            String prefix = connection + ".";
+            Map<String, String> safe = new LinkedHashMap<>();
+            prior.forEach((key, value) -> { if (key.startsWith(prefix)) safe.put(key.substring(prefix.length()), value); });
+            return safe;
+        });
+    }
+    private void persistPairedSelection(String connection, Map<String, String> state) {
+        try {
+            persist(connection, state);
+        } catch (IllegalStateException failure) {
+            pairedSelectionFailures.computeIfAbsent(connection, ignored -> unique());
+            throw failure;
+        }
+    }
+
+    public synchronized boolean isPairedSelectionFenced(String connection) {
+        requireConnection(connection);
+        return pairedSelectionFailures.containsKey(connection);
+    }
+
+    /** Proves report exclusion while this exact paired-save fence is still in force. */
+    public synchronized Map<String, String> pairedSelectionExclusion(String connection, Long generation) {
+        requireConnection(connection);
+        String fence = pairedSelectionFailures.get(connection);
+        if (fence == null || !liveCurrent(generation)) return null;
+        return exclusionProof(state(connection), fence);
+    }
+
+    private static Map<String, String> exclusionProof(Map<String, String> state, String token) {
+        Map<String, String> proof = new LinkedHashMap<>();
+        for (String key : Arrays.asList("generation", "revision", "epoch")) proof.put(key, state.get(key));
+        if (proof.containsValue(null)) return null;
+        proof.put("absentRead", token);
+        return Collections.unmodifiableMap(proof);
+    }
+
+    private Map<String, String> selectionReadExclusion(String connection, Map<String, String> state) {
+        Map<String, String> proof = selectionReadExclusions.get(connection);
+        return proof != null && "active".equals(state.get("mode"))
+                && proof.equals(exclusionProof(state, proof.get("absentRead"))) ? proof : null;
     }
     private static String legacyKey(String connection) {
         if ("openai.plan".equals(connection)) return "wardpulse.codex.account-session";
@@ -488,6 +532,7 @@ public final class ConnectionCacheEngine {
         state.put("epoch", unique());
         state.put("mode", mode);
         state.remove("claudePlanRetired");
+        if ("deleted".equals(mode)) state.remove("pairedSelection");
         SNAPSHOT_KEYS.forEach(state::remove);
     }
     private static void retire(Map<String, String> state, String slot) {
@@ -847,12 +892,14 @@ public final class ConnectionCacheEngine {
         ByteBuffer digest = ByteBuffer.wrap(stampMac.doFinal(binding.getBytes(StandardCharsets.UTF_8)));
         return body + ":" + new UUID(digest.getLong(), digest.getLong());
     }
-    private Long stampedEra(String owner, String connection, Map<String, String> version, String stamp) {
+    private Long stampedEra(String owner, String connection, Map<String, String> version, String stamp,
+            Long requiredGeneration) {
         String[] fields = stamp.split(":", -1);
         if (fields.length != 3 && fields.length != 4) return null;
         try {
             long era = Long.parseLong(fields[0]);
             Long generation = fields.length == 4 ? Long.valueOf(fields[2]) : null;
+            if (requiredGeneration != null && !requiredGeneration.equals(generation)) return null;
             if (!stamp.equals(fetchStamp(owner, connection, fields[1], version, era, generation))) return null;
             // Only the current data mode's stamps publish; unscoped ones never read the mode record.
             return generation == null || generation.equals(modeGeneration()) ? era : null;
@@ -877,8 +924,9 @@ public final class ConnectionCacheEngine {
             Map<String, String> expected, String fetchTicket, Long readGeneration, String settlementLease,
             BooleanSupplier activityCurrent, Consumer<Map<String, Object>> success, Consumer<Exception> failure) {
         requireConnection(connection);
-        if (readGeneration != null && !"read".equals(action))
-            throw new IllegalArgumentException("Generation is only accepted for credential reads.");
+        if (readGeneration != null && !Arrays.asList("read", "replaceSelection",
+                "retryPairedSelection", "retirePairedSelection").contains(action))
+            throw new IllegalArgumentException("Invalid scoped credential operation.");
         Pending pending = new Pending(owner, connection, action, expected, fetchTicket, readGeneration, settlementLease, activityCurrent,
             success, failure);
         if (leases.containsKey(connection)) queues.computeIfAbsent(connection, ignored -> new ArrayDeque<>()).add(pending);
@@ -911,10 +959,22 @@ public final class ConnectionCacheEngine {
             if (retireClaudePlan && !"anthropic.plan".equals(connection))
                 throw new IllegalArgumentException("Invalid retirement.");
             boolean storageFenced = fenced.contains(connection);
-            if (storageFenced && !"reconnect".equals(pending.action) && !retireClaudePlan)
-                throw new IllegalStateException("Credential lifecycle unavailable.");
-            Map<String, String> state = state(connection);
             boolean replacement = "replaceSelection".equals(pending.action);
+            boolean paired = replacement && pending.readGeneration != null;
+            boolean retryPair = "retryPairedSelection".equals(pending.action);
+            boolean retirePair = "retirePairedSelection".equals(pending.action);
+            boolean pairedFailure = pairedSelectionFailures.containsKey(connection);
+            if (storageFenced && !(pairedFailure ? retryPair || retirePair
+                    : "reconnect".equals(pending.action) || retireClaudePlan || retirePair))
+                throw new IllegalStateException("Credential lifecycle unavailable.");
+            if (retryPair || retirePair) {
+                if (generation == null || pending.activityCurrent == null)
+                    throw new IllegalArgumentException("Foreground recovery ownership required.");
+                if (retryPair && !pairedFailure) {
+                    pending.success.accept(Collections.singletonMap("accepted", false)); next(connection); return;
+                }
+            }
+            Map<String, String> state = state(connection);
             boolean pendingAction = "complete".equals(pending.action) || "cancel".equals(pending.action);
             boolean matches = pendingAction
                 ? "pending".equals(state.get("mode")) && pending.expected != null
@@ -941,7 +1001,7 @@ public final class ConnectionCacheEngine {
             }
             Lease lease = new Lease(pending.owner, connection, unique(), pending.action, pending.fetchTicket,
                 generation != null);
-            if ((replacement || "reconnect".equals(pending.action))
+            if ((replacement || retryPair || retirePair || "reconnect".equals(pending.action))
                     && pending.activityCurrent != null && !pending.activityCurrent.getAsBoolean()) {
                 pending.success.accept(Collections.singletonMap("activityRetired", true)); next(connection); return;
             }
@@ -987,6 +1047,19 @@ public final class ConnectionCacheEngine {
                     fenced.remove(connection);
                     failedCommitPriorState.remove(connection);
                 }
+            } else if (retryPair || retirePair) {
+                if (retirePair) deleteCredential(connection, state);
+                persistPairedSelection(connection, state);
+                fenced.remove(connection);
+                failedCommitPriorState.remove(connection);
+                pairedSelectionFailures.remove(connection);
+                // Repair allows strict reads again. A failed secure read may still omit
+                // this exact selection until its credential is read successfully.
+                if (retryPair && "active".equals(state.get("mode"))) {
+                    selectionReadExclusions.put(connection, exclusionProof(state, unique()));
+                } else {
+                    selectionReadExclusions.remove(connection);
+                }
             } else if ("delete".equals(pending.action) || "rejectDelete".equals(pending.action)) {
                 deleteCredential(connection, state);
                 persist(connection, state);
@@ -996,20 +1069,46 @@ public final class ConnectionCacheEngine {
                 if (!replacement && !"active".equals(state.get("mode")))
                     throw new IllegalStateException("Credential changed.");
                 lease.slot = "wardpulse.connection." + connection + "." + unique();
-                retire(state, lease.slot); persist(connection, state);
+                retire(state, lease.slot);
+                if (paired) {
+                    lease.pairedGeneration = generation;
+                    lease.pairedActivity = pending.activityCurrent;
+                    lease.pairedExpected = new HashMap<>(pending.expected);
+                    persistPairedSelection(connection, state);
+                } else {
+                    persist(connection, state);
+                }
             } else if (!"read".equals(pending.action)) throw new IllegalArgumentException("Invalid credential operation.");
-            leases.put(connection, lease);
             Map<String, Object> answer = view(state);
+            if ("read".equals(pending.action)) {
+                Map<String, String> exclusion = selectionReadExclusion(connection, state);
+                if (exclusion == null && "active".equals(state.get("mode"))
+                        && "true".equals(state.get("pairedSelection"))) {
+                    // A cache reader may carry this only if secure storage throws.
+                    // A successful confirmation retires it, as does a binding change.
+                    exclusion = exclusionProof(state, unique());
+                    selectionReadExclusions.put(connection, exclusion);
+                }
+                if (exclusion != null) answer.put("pairedSelectionExclusion", exclusion);
+            }
             if (!validBackup(state, connection)) answer.remove("backupKey");
             answer.put("accepted", true); answer.put("lease", lease.ticket);
             List<String> cleanup = retired(state);
-            cleanup.removeIf(slot -> slot.equals(state.get("slot")) || slot.equals(state.get("previousSlot"))
-                || slot.equals(lease.slot) || slot.equals(state.get("previousBackupKey")) || abandonedSlots.contains(slot)
-                || (slot.equals(state.get("backupKey")) && validBackup(state, connection))
-                || (slot.equals(legacyKey(connection)) && ("legacy".equals(state.get("mode")) || "migration".equals(state.get("mode")) || "legacy".equals(state.get("previousMode")))));
+            cleanup.removeIf(slot -> !canCleanSlot(connection, state, lease, slot)
+                || recoveryCleanups.values().stream().anyMatch(held -> held.cleanupSlots.contains(slot)));
+            boolean recovery = retryPair || retirePair;
+            if (recovery) {
+                // Recovery has committed. Reserve only the retired keys while secure
+                // cleanup runs so reconciliation can read the durable selection.
+                lease.cleanupSlots = new ArrayList<>(cleanup);
+                recoveryCleanups.put(lease.ticket, lease);
+            } else {
+                leases.put(connection, lease);
+            }
             answer.put("cleanupSlots", cleanup);
             if (lease.slot != null) answer.put("writeSlot", lease.slot);
             pending.success.accept(answer);
+            if (recovery && !leases.containsKey(connection)) next(connection);
         } catch (Exception error) { pending.failure.accept(error); next(connection); }
     }
     /** Restore the confirmed prior connection under the reconnect generation. */
@@ -1031,6 +1130,12 @@ public final class ConnectionCacheEngine {
             throw new IllegalStateException("Credential operation superseded.");
         return lease;
     }
+    private Lease recoveryCleanup(String owner, String connection, String ticket) {
+        Lease cleanup = recoveryCleanups.get(ticket);
+        if (cleanup != null && (!cleanup.owner.equals(owner) || !cleanup.connection.equals(connection)))
+            throw new IllegalStateException("Credential operation superseded.");
+        return cleanup;
+    }
     public synchronized Map<String, Object> prepareMigration(String owner, String connection, String ticket) {
         Lease lease = lease(owner, connection, ticket);
         Map<String, String> state = state(connection);
@@ -1043,15 +1148,38 @@ public final class ConnectionCacheEngine {
         Map<String, Object> result = view(state); result.put("writeSlot", lease.slot); return result;
     }
     public synchronized Map<String, Object> finish(String owner, String connection, String ticket, String operation, String identity) {
+        return finish(owner, connection, ticket, operation, identity, null, null);
+    }
+    public synchronized Map<String, Object> finish(String owner, String connection, String ticket, String operation,
+            String identity, String snapshot, Long generatedAt) {
+        Lease cleanup = recoveryCleanup(owner, connection, ticket);
+        if (cleanup != null) {
+            if (!"release".equals(operation)) throw new IllegalArgumentException("Invalid cleanup completion.");
+            recoveryCleanups.remove(ticket);
+            return view(state(connection));
+        }
         Lease lease = lease(owner, connection, ticket);
         try {
             if (lease.fetchTicket != null && !validFetch(owner, connection, lease.fetchTicket))
                 throw new IllegalStateException("Account fetch superseded.");
             Map<String, String> state = state(connection);
-            if ("activate".equals(operation)) {
+            if ("failPairedSelection".equals(operation)) {
+                if (lease.pairedGeneration == null)
+                    throw new IllegalArgumentException("Invalid paired selection failure.");
+                if (liveCurrent(lease.pairedGeneration) && reconnectSelection(state, lease.pairedExpected)
+                        && lease.pairedActivity.getAsBoolean()) {
+                    fenceCredential(connection, readAll());
+                    pairedSelectionFailures.computeIfAbsent(connection, ignored -> unique());
+                }
+            } else if ("activate".equals(operation)) {
                 if (lease.slot == null || identity == null || identity.length() != 64)
                     throw new IllegalArgumentException("Invalid credential identity.");
                 boolean replacement = "replaceSelection".equals(lease.action);
+                boolean paired = lease.pairedGeneration != null;
+                if (paired ? snapshot == null || generatedAt == null : snapshot != null || generatedAt != null)
+                    throw new IllegalArgumentException("Invalid first snapshot.");
+                if (paired && !reconnectSelection(state, lease.pairedExpected))
+                    throw new IllegalStateException("Credential selection superseded.");
                 if (replacement) {
                     deleteCredential(connection, state);
                 } else if (("refresh".equals(lease.action) || "active".equals(state.get("mode"))) && !identity.equals(state.get("identity"))) {
@@ -1068,13 +1196,31 @@ public final class ConnectionCacheEngine {
                 state.put("revision", unique()); state.put("mode", "active"); bindBackup(state);
                 if (replacement || "complete".equals(lease.action) || !state.containsKey("committedConnection"))
                     state.put("committedConnection", unique());
-                state.remove("previousSlot"); state.remove("previousIdentity"); state.remove("previousMode"); state.remove("pendingSlot"); state.remove("previousBackupKey"); persist(connection, state);
+                state.remove("previousSlot"); state.remove("previousIdentity"); state.remove("previousMode"); state.remove("pendingSlot"); state.remove("previousBackupKey");
+                if (paired) {
+                    state.put("pairedSelection", "true");
+                    putSnapshot(state, snapshot, generatedAt);
+                    state.put("snapshotEra", "0");
+                    state.put("snapshotClockAt", Long.toString(clock.getAsLong()));
+                    if (!liveCurrent(lease.pairedGeneration) || !lease.pairedActivity.getAsBoolean())
+                        return Collections.singletonMap("activityRetired", true);
+                    persistPairedSelection(connection, state);
+                    unpersistedStaleRows.remove(connection);
+                    Map<String, Object> result = view(state);
+                    result.put("rowId", snapshotRowId(connection, state));
+                    return result;
+                }
+                if (!"read".equals(lease.action)) state.remove("pairedSelection");
+                persist(connection, state);
             } else if ("missing".equals(operation) || ("confirm".equals(operation) && !identity.equals(state.get("identity")))) {
                 retire(state, state.get("slot")); barrier(state, "deleted");
                 state.remove("slot"); state.remove("identity"); removeBackup(state); persist(connection, state);
-            } else if ("confirm".equals(operation) && !state.containsKey("committedConnection")) {
-                state.put("committedConnection", unique()); persistNotice(connection, state);
-            } else if (!"release".equals(operation) && !"confirm".equals(operation)) {
+            } else if ("confirm".equals(operation)) {
+                if (!state.containsKey("committedConnection")) {
+                    state.put("committedConnection", unique()); persistNotice(connection, state);
+                }
+                selectionReadExclusions.remove(connection);
+            } else if (!"release".equals(operation)) {
                 throw new IllegalArgumentException("Invalid credential completion.");
             }
             return view(state);
@@ -1098,17 +1244,24 @@ public final class ConnectionCacheEngine {
         if (!commit(all)) throw new IllegalStateException("Cleanup storage failed.");
     }
     public synchronized boolean acknowledgeCleanup(String owner, String connection, String ticket, List<String> cleaned) {
-        Lease lease = lease(owner, connection, ticket);
+        Lease recovery = recoveryCleanup(owner, connection, ticket);
+        Lease lease = recovery == null ? lease(owner, connection, ticket) : leases.get(connection);
         Map<String, String> state = state(connection);
         List<String> slots = retired(state);
-        slots.removeIf(slot -> cleaned.contains(slot) && !slot.equals(state.get("slot"))
-            && !slot.equals(state.get("previousSlot")) && !slot.equals(lease.slot) && !slot.equals(state.get("previousBackupKey")) && !abandonedSlots.contains(slot)
-            && !(slot.equals(state.get("backupKey")) && validBackup(state, connection))
-            && !(slot.equals(legacyKey(connection)) && ("legacy".equals(state.get("mode")) || "migration".equals(state.get("mode")) || "legacy".equals(state.get("previousMode")))));
+        slots.removeIf(slot -> cleaned.contains(slot) && (recovery == null || recovery.cleanupSlots.contains(slot))
+            && canCleanSlot(connection, state, lease, slot));
         state.put("retired", joinSlots(slots));
         Map<String, String> all = new LinkedHashMap<>(readAll());
         all.put(connection + ".retired", state.get("retired"));
         return commit(all);
+    }
+    private boolean canCleanSlot(String connection, Map<String, String> state, Lease lease, String slot) {
+        return !slot.equals(state.get("slot")) && !slot.equals(state.get("previousSlot"))
+            && !slot.equals(state.get("pendingSlot")) && (lease == null || !slot.equals(lease.slot))
+            && !slot.equals(state.get("previousBackupKey")) && !abandonedSlots.contains(slot)
+            && !(slot.equals(state.get("backupKey")) && validBackup(state, connection))
+            && !(slot.equals(legacyKey(connection)) && ("legacy".equals(state.get("mode"))
+                || "migration".equals(state.get("mode")) || "legacy".equals(state.get("previousMode"))));
     }
     public synchronized String beginRecoveryPreferenceWrite(String owner) {
         String token = UUID.randomUUID().toString();
@@ -1307,6 +1460,7 @@ public final class ConnectionCacheEngine {
             if (lease.owner.equals(owner)) releaseFetch(owner, connection, lease.ticket);
         }
         for (ArrayDeque<Pending> queue : queues.values()) queue.removeIf(pending -> pending.owner.equals(owner));
+        recoveryCleanups.values().removeIf(cleanup -> cleanup.owner.equals(owner));
         for (String connection : new ArrayList<>(leases.keySet())) {
             Lease lease = leases.get(connection);
             if (!lease.owner.equals(owner)) continue;
@@ -1350,18 +1504,31 @@ public final class ConnectionCacheEngine {
         for (Map.Entry<String, Map<String, String>> entry : versions.entrySet()) {
             String connection = entry.getKey();
             Map<String, String> expected = entry.getValue();
-            if (expected == null || expected.containsKey("conflict") || fenced.contains(connection)) return false;
+            if (expected == null || expected.containsKey("conflict")) return false;
             try {
-                Map<String, String> state = state(connection);
                 Long attemptEra = attemptClockEras.get(connection);
                 Map<String, ?> payload = payloadOrders.get(connection);
                 String emptyOrder = emptyCacheOrders.get(connection);
+                boolean storageFenced = fenced.contains(connection);
+                String absentRead = expected.get("absentRead");
+                if (storageFenced || (absentRead != null && !"true".equals(absentRead))) {
+                    Map<String, String> exclusion = storageFenced
+                        ? pairedSelectionExclusion(connection, null)
+                        : selectionReadExclusion(connection, state(connection));
+                    if (attemptEra != null || payload != null || emptyOrder != null
+                            || !expected.equals(exclusion)) return false;
+                    continue;
+                }
+                Map<String, String> state = state(connection);
                 if (!expected.containsKey("absentRead")) {
                     if (!same(state, expected, false)) return false;
                     if (attemptEra != null || payload != null || emptyOrder != null) {
                         Long confirmed = confirmedEra(state);
                         Long floor = minimumEra(connection, state, confirmed);
-                        if (attemptEra != null && floor != null && attemptEra < floor) return false;
+                        if (attemptEra != null) {
+                            Long writeFloor = writeMinimumEra(connection, state, confirmed);
+                            if (writeFloor != null && attemptEra < writeFloor) return false;
+                        }
                         if (payload != null) {
                             Object eraValue = payload.get("era"), timeValue = payload.get("generatedAt");
                             if (!(eraValue instanceof Number) || !(timeValue instanceof Number)) return false;
@@ -1451,8 +1618,8 @@ public final class ConnectionCacheEngine {
         Map<String, String> state = state(connection);
         String row = state.get("snapshotWriteId");
         if (row == null || !hasSnapshot(state) || !retainedRow.equals(snapshotRowId(connection, state))) return;
-        Long era = stampedEra(owner, connection, state, stamp);
-        Long floor = minimumEra(connection, state, confirmedEra(state));
+        Long era = stampedEra(owner, connection, state, stamp, null);
+        Long floor = writeMinimumEra(connection, state, confirmedEra(state));
         FetchLease fetch = fetches.get(connection);
         if (era == null || (floor != null && era < floor) || fetch == null || !owner.equals(fetch.owner)
                 || !stamp.equals(fetchStamp(owner, connection, fetch.ticket, state, fetch.era, fetch.generation))) return;
@@ -1469,47 +1636,68 @@ public final class ConnectionCacheEngine {
     }
     public synchronized Map<String, Object> writeSnapshotOrdered(String owner, String connection, Map<String, String> expected,
             String snapshot, long generatedAt, String stamp, Long generation) {
+        return writeSnapshotOrdered(owner, connection, expected, snapshot, generatedAt, stamp, generation, null);
+    }
+    public synchronized Map<String, Object> writeSnapshotOrdered(String owner, String connection, Map<String, String> expected,
+            String snapshot, long generatedAt, String stamp, Long generation, BooleanSupplier selectionActivity) {
         if (!liveCurrent(generation) || !valid(connection, expected)) return writeResult("superseded", null);
         Map<String, String> state = state(connection);
+        if (selectionActivity != null && (stamp == null || generation == null || !same(state, expected, true)))
+            return writeResult("superseded", null);
         Long confirmedEra = confirmedEra(state);
         Long minimumEra = minimumEra(connection, state, confirmedEra);
+        Long writeFloor = writeMinimumEra(connection, state, confirmedEra);
         if (snapshot == null) return writeResult("superseded", minimumEra);
         Long era = null;
         ClockOrder order = null;
         if (stamp != null) {
-            era = stampedEra(owner, connection, state, stamp);
-            if (era == null || (minimumEra != null && era < minimumEra))
+            era = stampedEra(owner, connection, state, stamp, selectionActivity == null ? null : generation);
+            if (era == null || (writeFloor != null && era < writeFloor))
                 return writeResult("superseded", minimumEra);
             order = clockOrder(connection, state);
             if (!order.references.containsKey(era)) return writeResult("superseded", minimumEra);
+        } else if (writeFloor != null) {
+            return writeResult("superseded", minimumEra);
+        }
+        if (selectionActivity != null && !selectionActivity.getAsBoolean())
+            return Collections.singletonMap("activityRetired", true);
+        if (order != null) {
             // Advance before attempting storage. A failed commit cannot let
             // an earlier era publish a successful result later.
             order.fence(era);
-            minimumEra = era;
+            if (selectionActivity == null) {
+                order.publishedMinimumEra = era;
+                minimumEra = era;
+            }
             order.observe(era, generatedAt / 1000L);
-        } else if (minimumEra != null) {
-            return writeResult("superseded", minimumEra);
         }
         long oldEra = confirmedEra == null ? 0L : confirmedEra;
         if ((era == null ? 0L : era) == oldEra && generatedAt < snapshotMicros(state))
             return writeResult("older", minimumEra);
-        state.put("snapshot", snapshot);
-        state.put("snapshotWriteId", unique());
-        state.remove("snapshotStale");
-        state.put("snapshotAt", Long.toString(generatedAt));
-        state.put("snapshotVersion", "1");
-        state.put("snapshotTimeUnit", "microseconds");
+        putSnapshot(state, snapshot, generatedAt);
         if (order != null) {
             state.put("snapshotEra", Long.toString(era));
             state.put("snapshotClockAt", Long.toString(order.references.get(era)));
         }
         // Payload persistence is best effort and must not fence valid credentials.
         if (!commitSnapshot(connection, state, era != null)) return writeResult("storageFailure", minimumEra);
+        if (order != null) {
+            order.publishedMinimumEra = era;
+            minimumEra = era;
+        }
         unpersistedStaleRows.remove(connection);
         if (era == null) observeLegacyTimestamp(connection, state, generatedAt);
         Map<String, Object> result = writeResult("stored", minimumEra);
         result.put("rowId", snapshotRowId(connection, state));
         return result;
+    }
+    private static void putSnapshot(Map<String, String> state, String snapshot, long generatedAt) {
+        state.put("snapshot", snapshot);
+        state.put("snapshotWriteId", unique());
+        state.remove("snapshotStale");
+        state.put("snapshotAt", Long.toString(generatedAt));
+        state.put("snapshotVersion", "1");
+        state.put("snapshotTimeUnit", "microseconds");
     }
     private static Map<String, Object> writeResult(String status, Long minimumEra) {
         Map<String, Object> result = new LinkedHashMap<>();
@@ -1528,7 +1716,11 @@ public final class ConnectionCacheEngine {
     }
     private Long minimumEra(String connection, Map<String, String> state, Long confirmedEra) {
         ClockOrder order = clockOrders.get(connection);
-        return order != null && same(state, order.version, false) ? order.minimumEra : confirmedEra;
+        return order != null && same(state, order.version, false) ? order.publishedMinimumEra : confirmedEra;
+    }
+    private Long writeMinimumEra(String connection, Map<String, String> state, Long confirmedEra) {
+        ClockOrder order = clockOrders.get(connection);
+        return order != null && same(state, order.version, false) ? order.writeMinimumEra : confirmedEra;
     }
     private ClockOrder clockOrder(String connection, Map<String, String> state) {
         ClockOrder order = clockOrders.get(connection);
@@ -1585,13 +1777,14 @@ public final class ConnectionCacheEngine {
         clearSnapshot(connection, expected, null);
     }
     public synchronized void clearSnapshot(String connection, Map<String, String> expected, Long generation) {
-        if (!liveCurrent(generation)) return;
+        if (!liveCurrent(generation) || pairedSelectionFailures.containsKey(connection)) return;
         Map<String, String> state = state(connection);
         if (expected != null && !same(state, expected, false)) return;
         if ("legacy".equals(state.get("mode"))) return;
         state.put("epoch", unique());
         SNAPSHOT_KEYS.forEach(state::remove);
         if (!commitSnapshot(connection, state, false)) throw new IllegalStateException("Snapshot storage failed.");
+        selectionReadExclusions.remove(connection);
         Map<String, String> prior = failedCommitPriorState.get(connection);
         if (prior != null) {
             // Keep a successful cache clear when the credential remains fenced.
@@ -1606,14 +1799,17 @@ public final class ConnectionCacheEngine {
         // candidate advances the write floor.
         final Map<Long, Long> references = new HashMap<>();
         long era;
-        Long minimumEra;
+        Long writeMinimumEra;
+        // An unsuccessful foreground selection write cannot retire the confirmed row.
+        Long publishedMinimumEra;
         ClockOrder(Map<String, String> state) {
             for (String key : Arrays.asList("generation", "identity", "epoch")) version.put(key, state.get(key));
-            minimumEra = confirmedEra(state);
-            era = minimumEra == null ? 0L : minimumEra;
+            writeMinimumEra = confirmedEra(state);
+            publishedMinimumEra = writeMinimumEra;
+            era = writeMinimumEra == null ? 0L : writeMinimumEra;
             long micros = snapshotMicros(state);
             long millis = micros == Long.MIN_VALUE ? Long.MIN_VALUE : micros / 1000L;
-            Long reference = minimumEra == null ? null : snapshotNumber(state.get("snapshotClockAt"));
+            Long reference = writeMinimumEra == null ? null : snapshotNumber(state.get("snapshotClockAt"));
             references.put(era, reference == null ? millis : Math.max(reference, millis));
         }
         long admit(long now) {
@@ -1625,7 +1821,7 @@ public final class ConnectionCacheEngine {
             references.computeIfPresent(observedEra, (ignored, previous) -> Math.max(previous, sample));
         }
         void fence(long candidateEra) {
-            minimumEra = candidateEra;
+            writeMinimumEra = candidateEra;
             references.keySet().removeIf(prior -> prior < candidateEra);
         }
     }
@@ -1733,6 +1929,10 @@ public final class ConnectionCacheEngine {
         final String owner, connection, ticket, action, fetchTicket;
         final boolean scoped;
         String slot;
+        List<String> cleanupSlots = Collections.emptyList();
+        Long pairedGeneration;
+        BooleanSupplier pairedActivity;
+        Map<String, String> pairedExpected;
         Lease(String owner, String connection, String ticket, String action, String fetchTicket, boolean scoped) {
             this.owner = owner; this.connection = connection; this.ticket = ticket; this.action = action; this.fetchTicket = fetchTicket;
             this.scoped = scoped;

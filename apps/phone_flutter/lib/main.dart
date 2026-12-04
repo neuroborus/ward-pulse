@@ -14,6 +14,7 @@ import 'widget/phone_widget_preferences.dart';
 import 'widget/phone_widget_sync.dart';
 import 'sync/alert_notifications.dart';
 import 'sync/data_mode.dart';
+import 'sync/gemini_apps_browser.dart';
 import 'sync/headless_provider_sync.dart';
 import 'sync/notification_coordinator.dart';
 import 'sync/provider_sync_scheduler.dart';
@@ -29,6 +30,7 @@ Future<void> main() async {
           ? const MethodChannelGeminiMonitoringAuthorizer()
           : null;
   final live = PhoneLiveBindings.create(
+    geminiAppsBrowser: const MethodChannelGeminiAppsBrowser(),
     geminiAuthorizer: geminiAuthorizer?.authorize,
     cancelGeminiAuthorization: geminiAuthorizer?.cancel,
   );
@@ -44,6 +46,7 @@ Future<void> main() async {
       claudePlanPaused: live.claudePlanPaused,
       enabledConnections: live.enabledConnections,
       geminiMonitoringAction: live.geminiMonitoring?.action,
+      geminiAppsImport: live.geminiAppsImport,
       foregroundReportingChecks: live.foregroundReportingChecks,
       refreshIntervalStore: SecureRefreshIntervalPreferenceStore(),
       watchRingPreferenceStore: SecureWatchRingPreferenceStore(),

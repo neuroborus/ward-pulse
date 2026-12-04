@@ -569,7 +569,7 @@ final class GeminiMonitoringConnection {
     CredentialVersion? bound;
     final ran = await mode.guard(() async {
       await confirmSelection();
-      bound = await _access.replaceSelectionIfCurrent(
+      final selection = await _access.replaceSelectionIfCurrent(
         encoded,
         before,
         mode: expectedMode,
@@ -579,6 +579,7 @@ final class GeminiMonitoringConnection {
           return current;
         }),
       );
+      bound = selection?.version;
       if (bound == null) throw ConnectionFetchRetired(source.storageKey);
       // Activation has already retired the old report. Reconcile even if a
       // newer action took ownership while the native reply was in flight.

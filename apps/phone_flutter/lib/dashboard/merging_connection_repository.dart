@@ -198,7 +198,12 @@ final class MergingConnectionRepository extends DashboardRepository {
       final VersionedCredential<String>? read;
       final String? secret;
       try {
-        read = access == null ? null : await readObservation.run(access.read);
+        read = await readObservation.run(() async {
+          if (cacheOnly && access is ConnectionCredentialStorage) {
+            return access.read(allowPairedSelectionExclusion: true);
+          }
+          return access == null ? null : await access.read();
+        });
         secret =
             access == null
                 ? await readObservation.run(() => store.readSecret(id))

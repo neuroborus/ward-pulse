@@ -1,4 +1,6 @@
-import 'package:flutter/foundation.dart' show kDebugMode;
+import 'dart:io' show Platform;
+
+import 'package:flutter/foundation.dart' show kDebugMode, kIsWeb;
 
 import '../sync/poll_cadence.dart';
 import 'claude_plan_policy.dart';
@@ -312,6 +314,13 @@ List<ProviderConnection> providerConnectionCatalog({
       ),
     if (debugMode)
       const ProviderConnection(
+        id: ProviderConnectionId.googleGeminiAppsPlan,
+        title: 'Gemini Apps Plan',
+        subtitle: 'Experimental · import plan limits from Firefox',
+        requiresAction: true,
+      ),
+    if (debugMode)
+      const ProviderConnection(
         id: ProviderConnectionId.googleGeminiApiPlatform,
         title: 'Gemini API',
         subtitle: 'Experimental · project request history',
@@ -346,6 +355,8 @@ Set<ProviderConnectionId> livePhoneConnections({
   ProviderConnections.cursorPlatform,
   if (debugMode) ProviderConnections.openRouterPlan,
   if (debugMode) ProviderConnections.openRouterPlatform,
+  if (debugMode && !kIsWeb && Platform.isAndroid)
+    ProviderConnectionId.googleGeminiAppsPlan,
   if (debugMode) ProviderConnections.deepSeekPlatform,
 ]);
 

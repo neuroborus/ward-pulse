@@ -22,8 +22,9 @@ automatic refresh in Live mode.
 OpenRouter Plan has a separate Android Debug route for explicit checks in Live mode.
 Gemini API Platform has an Android Debug route for explicit setup and refresh in Live mode.
 DeepSeek Platform has an Android Debug wallet route for explicit checks in Live mode.
-Gemini Apps and Antigravity declare Plan allowances with
-fixture-driven intake and closed phone routes. DeepSeek Plan remains reserved.
+Gemini Apps Plan has an Android Debug route for explicit imports in Live mode.
+Antigravity declares Plan allowances with fixture-driven intake and a closed phone route.
+DeepSeek Plan remains reserved.
 Their keys identify independent [local lifecycle scopes](SECURITY_MODEL.md#connection-storage-and-recovery).
 The sanitized [Google snapshot](../../fixtures/snapshots/dashboard_google.json) exercises
 the wire contract. The request reading is synthetic.
@@ -252,12 +253,17 @@ same Activity within its 25-second barrier. Record continuity and keep the Flutt
 two-minute and driver's two-minute-fifteen-second deadlines.
 
 Require framework success and both completed reports from the same synthetic APK. The
-driver expects 11 ordered cases in `save` and 22 in `relaunch`. The original eight
-and fifteen cases run first. Their request counts are three and five for the wallet,
-zero and one for Workspace during wallet coverage, one and eight for Plan, and zero
-and three for Workspace across the original cases. The Gemini cases require four and
-eleven UserInfo and Monitoring requests combined, with zero Gemini requests from startup
-or synthetic modes and zero sibling requests from explicit Gemini actions.
+[driver, `main`](../../apps/phone_flutter/test_driver/provider_connections.dart) expects
+18 ordered cases in `save` and 24 in `relaunch`. The original eight and fifteen cases
+run first. Their expected request counts are three and five for the wallet, zero and
+one for Workspace during wallet coverage, one and eight for Plan, and zero and three
+for Workspace across the original cases. The Gemini API Monitoring cases follow,
+three in `save` and seven in `relaunch`. They expect four and eleven UserInfo and
+Monitoring requests combined, zero Gemini API requests from startup or synthetic
+modes, and zero sibling requests from explicit Gemini API actions. Gemini Apps Plan
+adds seven `save` cases and two `relaunch` cases. They exercise import and lifecycle
+behavior, retained readings on cold relaunch, and no additional provider requests
+during the import cases. These are the expected synthetic acceptance cases and counts.
 
 Inspect the original DeepSeek and OpenRouter Providers and Dashboard frames, including
 the stale Plan view. Inspect `gemini-save-request-history` and
@@ -287,27 +293,46 @@ separate from Chat Plan evidence. See the
 ## Google Plan allowances
 
 Gemini Apps and Antigravity have separate allowance declarations and no automatic
-polling. The staged phone intake uses the existing per-source connection generation,
-fetch owner and cache. It accepts a one-use foreground result for the explicitly
-selected account. Cache-only loads collect nothing. The Rust adapter emits a
-normalized Plan snapshot with a source-local status and observation time. A reported
-zero stays zero, and an eligible window can have an unavailable reading. Reset labels
-without proven UTC interpretation are omitted. An invalid or superseded result supplies
-no new reading. The retained report keeps its original observation time.
+polling. The phone uses per-source generations, fetch ownership and caches. A reported
+zero stays zero. One window can be unavailable while the other has a reading.
+Reset times need visible evidence of their date, time and offset. Cached reports keep
+their observation time. The existing Plan capability and saved selections govern which
+normalized metrics can appear on the widget and paired watch.
 
 ### Gemini Apps browser gate
 
-Load the [local Chromium prototype](../../tools/prototype-gemini-apps/manifest.json)
-as an unpacked extension for a separately authorized probe. With the visible top-level
-Usage Limits page open, click the extension action. `bindGeminiAppsCapture` uses temporary
-`activeTab` access and isolated `scripting`, verifies the same browser document, and
-requires one visible signed-in account marker and distinct five-hour and weekly windows.
-A known window without a visible percentage stays unavailable, including percentages
-inside explicitly clipped or masked elements. The private extension page reads the
-normalized observation once from memory. It does not send anything
-to WardPulse. Android browser support, an authenticated phone handoff and a comparison
-against the selected account's visible windows and resets remain pending. The English
-extraction markers are provisional.
+In Android Debug Live, **Providers → Google → Gemini Apps Plan** appears above
+**Gemini API**. Choose **Connect**, then **Open Firefox** after noting the temporary action code.
+On the signed-in English Usage Limits page, run the Firefox extension action. Check the
+browser preview, enter the action code and copy the `WPG1` reading. Return to WardPulse and
+choose **Paste**, review the windows and scope, and choose **Approve**. Refresh requires the
+saved scope. Reconnect can replace it after approval. Disconnect clears the local
+connection and report. Ordinary loads read the cache. Profile, Release, Demo and Mock
+omit the Plan route and its retained readings.
+
+The extension requires Firefox for Android 153 or later. Assemble the normal variant
+with `node tools/prototype-gemini-apps/build-firefox.mjs --variant normal --out-dir <directory>`
+using a fresh output directory. With Firefox Android browser debugging enabled, load it
+temporarily with `web-ext run --target=firefox-android --source-dir <directory> --android-device <serial> --firefox-apk=org.mozilla.firefox`.
+[Firefox Android development loading](https://extensionworkshop.com/documentation/develop/developing-extensions-for-firefox-for-android/)
+
+`bindGeminiAppsCapture` checks the same visible top-level Usage Limits document across
+both isolated reads. Capture requires the English `Usage Limits` heading and
+`Google Account:` label. The receipt contains a temporary code, a source-scoped account
+fingerprint, the observation time and two window readings with optional verified
+resets. A missing percentage stays unavailable.
+The Dashboard uses the existing Plan meters. Capture time is the observation time.
+The import supplies no commercial tier, billing or renewal information.
+[Browser capture, `bindGeminiAppsCapture`](../../tools/prototype-gemini-apps/capture.mjs)
+· [Receipt, `serializeReceipt`](../../tools/prototype-gemini-apps/receipt.mjs)
+· [Google Usage Limits](https://support.google.com/gemini/answer/16275805?hl=en)
+
+Installed acceptance remains pending. Exercise the normal and segregated fixture
+extensions in Firefox, the guarded Android save and relaunch phases, and the ordinary
+Debug UI. Check Profile and Release isolation and paired publication of eligible
+metrics. Keep the synthetic results separate from comparison against the first-party
+view on a separately authorized signed-in account. Signed extension distribution
+remains pending.
 
 ### Antigravity CLI gate
 
@@ -325,7 +350,7 @@ With separate authorization, qualify the official installation, executable path 
 callback on Android, and compare the signed-in schema and windows with an existing
 entitlement.
 
-Both routes stay closed. See the [handoff security rules](SECURITY_MODEL.md#google-plan-handoffs)
+The Antigravity phone route stays closed. See the [handoff security rules](SECURITY_MODEL.md#google-plan-handoffs)
 and the [frozen Plan research](PROVIDER_CANDIDATES.md#consumer-and-coding-plans).
 
 ## Pending acceptance
@@ -340,8 +365,10 @@ and the [frozen Plan research](PROVIDER_CANDIDATES.md#consumer-and-coding-plans)
   OpenRouter spend. Complete the separate [OpenRouter Plan gate](#openrouter-plan-gate).
   [OpenRouter research](PROVIDER_CANDIDATES.md#openrouter)
 - **Google.** Complete the [Android authorization gate](#android-authorization-gate) for
-  Gemini API and the independent [Google Plan gates](#google-plan-allowances) for
-  Gemini Apps and Antigravity. [Google Gemini research](PROVIDER_CANDIDATES.md#google-gemini)
+  Gemini API. Verify the [Gemini Apps browser handoff](#gemini-apps-browser-gate) on
+  Android separately from authorized live-account comparison and signed extension
+  distribution. Qualify the separate [Antigravity CLI gate](#antigravity-cli-gate).
+  [Google Gemini research](PROVIDER_CANDIDATES.md#google-gemini)
 - **DeepSeek.** Complete the [wallet setup gate](#wallet-setup-gate) and verify the
   balance-only GET against existing balances. Complete the separate
   [DeepSeek Chat Plan gate](#deepseek-chat-plan-gate).

@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import '../dashboard/apply_alert_settings.dart';
 import '../dashboard/dashboard_models.dart';
 import '../dashboard/foreground_reporting_check.dart';
+import '../dashboard/gemini_apps_import.dart';
 import '../dashboard/gemini_monitoring_connection.dart';
 import '../dashboard/dashboard_repository.dart';
 import '../dashboard/dashboard_screen.dart';
@@ -63,6 +64,7 @@ class WardPulseApp extends StatelessWidget {
     this.claudePlanPaused = claudePlanPausedInBuild,
     this.enabledConnections,
     this.geminiMonitoringAction,
+    this.geminiAppsImport,
     this.foregroundReportingChecks = const {},
     this.refreshIntervalStore = const DefaultRefreshIntervalPreferenceStore(),
     this.watchRingPreferenceStore = const DefaultWatchRingPreferenceStore(),
@@ -102,6 +104,7 @@ class WardPulseApp extends StatelessWidget {
   final bool claudePlanPaused;
   final Set<ProviderConnectionId>? enabledConnections;
   final GeminiMonitoringAction? geminiMonitoringAction;
+  final GeminiAppsImport? geminiAppsImport;
   final Map<ProviderConnectionId, ForegroundReportingCheck>
   foregroundReportingChecks;
   final RefreshIntervalPreferenceStore refreshIntervalStore;
@@ -151,6 +154,7 @@ class WardPulseApp extends StatelessWidget {
         claudePlanPaused: claudePlanPaused,
         enabledConnections: enabledConnections,
         geminiMonitoringAction: geminiMonitoringAction,
+        geminiAppsImport: geminiAppsImport,
         foregroundReportingChecks: foregroundReportingChecks,
         refreshIntervalStore: refreshIntervalStore,
         watchRingPreferenceStore: watchRingPreferenceStore,
@@ -194,6 +198,7 @@ class DashboardHost extends StatefulWidget {
     this.claudePlanPaused = claudePlanPausedInBuild,
     this.enabledConnections,
     this.geminiMonitoringAction,
+    this.geminiAppsImport,
     this.foregroundReportingChecks = const {},
     required this.refreshIntervalStore,
     required this.watchRingPreferenceStore,
@@ -231,6 +236,7 @@ class DashboardHost extends StatefulWidget {
   final bool claudePlanPaused;
   final Set<ProviderConnectionId>? enabledConnections;
   final GeminiMonitoringAction? geminiMonitoringAction;
+  final GeminiAppsImport? geminiAppsImport;
   final Map<ProviderConnectionId, ForegroundReportingCheck>
   foregroundReportingChecks;
   final RefreshIntervalPreferenceStore refreshIntervalStore;
@@ -327,12 +333,12 @@ class _DashboardHostState extends State<DashboardHost>
   var _surfaceRevision = 0;
   late Future<DashboardSnapshot> _snapshot;
 
-  /// Settles with the newest explicit, startup or scheduled load.
+  /// Owns the newest load through selection, before surface delivery.
   Future<void>? _activeLoad;
 
-  /// Completes when a load starts or settles or the acceptance changes, so a
-  /// waiting Wear reply follows the newest owner.
+  /// Signals a change in load or publication ownership, or a new acceptance.
   var _replyOwnership = Completer<void>();
+  var _retainedReads = 0;
   late final DataModeAuthority _modeAuthority =
       widget.modeAuthority ?? MemoryDataModeAuthority();
   Timer? _countRollover;
@@ -363,6 +369,36 @@ class _DashboardHostState extends State<DashboardHost>
     final changed = _replyOwnership;
     _replyOwnership = Completer<void>();
     changed.complete();
+  }
+
+  // Keep ownership through the handoff from a settled Dashboard load to a
+  // retained reader. Recovery waits for these reads before secure deletion.
+  Future<T> _trackRetainedRead<T>(Future<T> Function() read) async {
+    _retainedReads++;
+    try {
+      return await read();
+    } finally {
+      _finishRetainedRead();
+    }
+  }
+
+  void _finishRetainedRead() {
+    if (--_retainedReads == 0) _replyOwnershipChanged();
+  }
+
+  // The input is ready. A transport may wait for readiness or delivery
+  // independently. If it refuses the input, own the next read before retrying.
+  Future<T> _sendSurfaceUpdate<T>(
+    Future<T> Function() send, {
+    required bool retainedRead,
+  }) async {
+    if (!retainedRead) return send();
+    _finishRetainedRead();
+    try {
+      return await send();
+    } finally {
+      _retainedReads++;
+    }
   }
 
   final _reportingUpdates = <ProviderConnectionId, ConnectionReportingUpdate>{};
@@ -407,7 +443,8 @@ class _DashboardHostState extends State<DashboardHost>
   }
 
   final _reportingSaves = <ProviderConnectionId>{};
-  bool _foregroundReconciliationPending = false;
+  Future<void>? _pendingForegroundReconciliation;
+  bool _foregroundReconciliationNeeded = false;
 
   /// Holds the Dashboard's card order for the run, so a poll that only moves
   /// spend leaves every card where the reader last saw it. Shared with the
@@ -906,19 +943,20 @@ class _DashboardHostState extends State<DashboardHost>
   /// With [launcher], a save also owes the launcher frame, which publishes
   /// from the same acceptance, so neither surface retires the other's ticket.
   /// Without an acceptance to share, the launcher republishes on its own.
-  Future<bool> _resendWatchSummary({bool launcher = false}) async {
-    final launcherRevision = _widgetPublicationRevision;
-    try {
-      return await _answerWatch(launcher: launcher);
-    } finally {
-      if (launcher &&
-          mounted &&
-          _widgetPublicationPending &&
-          launcherRevision == _widgetPublicationRevision) {
-        unawaited(_republishPhoneWidget());
-      }
-    }
-  }
+  Future<bool> _resendWatchSummary({bool launcher = false}) =>
+      _trackRetainedRead(() async {
+        final launcherRevision = _widgetPublicationRevision;
+        try {
+          return await _answerWatch(launcher: launcher);
+        } finally {
+          if (launcher &&
+              mounted &&
+              _widgetPublicationPending &&
+              launcherRevision == _widgetPublicationRevision) {
+            unawaited(_republishPhoneWidget());
+          }
+        }
+      });
 
   /// [_resendWatchSummary] without its launcher fallback.
   Future<bool> _answerWatch({required bool launcher}) async {
@@ -934,7 +972,10 @@ class _DashboardHostState extends State<DashboardHost>
       }
       final acceptance = _acceptance;
       if (acceptance != null) {
-        final reply = await _queueWatchSummaryIfAvailable(acceptance);
+        final reply = await _queueWatchSummaryIfAvailable(
+          acceptance,
+          retainedRead: true,
+        );
         if (reply != _WatchReply.superseded) {
           if (launcher) unawaited(_syncPhoneWidget(acceptance));
           return reply == _WatchReply.queued;
@@ -1006,7 +1047,12 @@ class _DashboardHostState extends State<DashboardHost>
       // Choices beyond capacity send Wear nothing; unless a launcher frame is
       // owed, accepting this read would only retire one.
       if (!owed) {
-        await _requireWatchRingCapacity(snapshot, preferences, operation.mode);
+        await _requireWatchRingCapacity(
+          snapshot,
+          preferences,
+          operation.mode,
+          retainedRead: true,
+        );
       }
       if (!await operation.run(() => publication.accept(snapshot))) {
         return false;
@@ -1018,30 +1064,42 @@ class _DashboardHostState extends State<DashboardHost>
           settingsRevision,
           rules,
           snapshot,
-          proof,
+          () => _trackRetainedRead(proof),
           owed: owed,
         ),
       );
       if (owed) {
-        await _requireWatchRingCapacity(snapshot, preferences, operation.mode);
+        await _requireWatchRingCapacity(
+          snapshot,
+          preferences,
+          operation.mode,
+          retainedRead: true,
+        );
       }
       bool? owned;
       try {
-        await operation.run(
-          () => publication
-              .withSettingsRevision(settingsRevision)
-              .run(
-                () => widget.watchSyncService.sync(
-                  snapshot,
-                  preferences,
-                  manualRefreshAnchorAt: _manualRefreshAnchorAt(snapshot),
-                  mockDataMode: operation.mode == DataMode.mock,
-                  isCurrent:
-                      () async =>
-                          owned =
-                              !superseded() && await proof() && !superseded(),
+        await _sendSurfaceUpdate(
+          () => operation.run(
+            () => publication
+                .withSettingsRevision(settingsRevision)
+                .run(
+                  () => widget.watchSyncService.sync(
+                    snapshot,
+                    preferences,
+                    manualRefreshAnchorAt: _manualRefreshAnchorAt(snapshot),
+                    mockDataMode: operation.mode == DataMode.mock,
+                    isCurrent:
+                        () => _trackRetainedRead(
+                          () async =>
+                              owned =
+                                  !superseded() &&
+                                  await proof() &&
+                                  !superseded(),
+                        ),
+                  ),
                 ),
-              ),
+          ),
+          retainedRead: true,
         );
       } on WatchSummarySuperseded {
         return false;
@@ -1174,8 +1232,9 @@ class _DashboardHostState extends State<DashboardHost>
   }
 
   Future<_WatchReply> _queueWatchSummaryIfAvailable(
-    _SnapshotAcceptance acceptance,
-  ) async {
+    _SnapshotAcceptance acceptance, {
+    bool retainedRead = false,
+  }) async {
     try {
       if (_ringPreferences == null) {
         // Unread ring choices build no summary from any input. While this
@@ -1186,7 +1245,7 @@ class _DashboardHostState extends State<DashboardHost>
             await _isSourceCurrent(acceptance.operation, acceptance.snapshot);
         return publishes ? _WatchReply.unavailable : _WatchReply.superseded;
       }
-      return await _queueWatchSummary(acceptance)
+      return await _queueWatchSummary(acceptance, retainedRead: retainedRead)
           ? _WatchReply.queued
           : _WatchReply.superseded;
     } on DataModeRetired {
@@ -1211,6 +1270,7 @@ class _DashboardHostState extends State<DashboardHost>
     widget.phoneWidgetNavigationService.unbind();
     unawaited(_syncTicks?.cancel());
     unawaited(widget.geminiMonitoringAction?.cancelPending());
+    unawaited(widget.geminiAppsImport?.cancelPending());
     unawaited(widget.syncScheduler.cancel());
     super.dispose();
   }
@@ -2394,9 +2454,8 @@ class _DashboardHostState extends State<DashboardHost>
     }
     _autoSyncInFlight = true;
     final revision = ++_loadRevision;
-    // The displayed Future changes only after acceptance; Wear waits for both.
-    final settled = Completer<void>();
-    _trackLoad(settled.future);
+    final selectionSettled = Completer<void>();
+    _trackLoad(selectionSettled.future);
     DataModeOperation? currentOperation;
     final poll = _automaticPoll();
     try {
@@ -2422,6 +2481,9 @@ class _DashboardHostState extends State<DashboardHost>
           _snapshot = Future.value(acceptance.snapshot);
         });
       }
+      // Reconciliation can read again once selection settles. Surface
+      // delivery revalidates its own input after readiness.
+      selectionSettled.complete();
       if (_watchPublicationPending) {
         await _syncWatch(acceptance);
       } else if (poll.whollySkipped) {
@@ -2436,12 +2498,14 @@ class _DashboardHostState extends State<DashboardHost>
       // A rejected selection cannot replace the last accepted Dashboard. One
       // native accepted still replaces both surfaces from retained input.
       // A reload replaces a kept acceptance that predates the current rules.
-      unawaited(
-        _reloadStaleRules(
-          _acceptance,
-          replace: retired.accepted && mounted && revision == _loadRevision,
-        ),
-      );
+      final stale = _acceptance;
+      if (retired.accepted && mounted && revision == _loadRevision) {
+        unawaited(
+          _trackRetainedRead(() => _reloadStaleRules(stale, replace: true)),
+        );
+      } else {
+        unawaited(_reloadStaleRules(stale));
+      }
     } on DashboardLoadException catch (failure) {
       // Keep successful data, but an error-only dashboard must follow the most
       // recent guarded result rather than the exception from its first load.
@@ -2475,7 +2539,7 @@ class _DashboardHostState extends State<DashboardHost>
       // Automatic sync failures keep the last successful snapshot visible.
     } finally {
       _autoSyncInFlight = false;
-      settled.complete();
+      if (!selectionSettled.isCompleted) selectionSettled.complete();
     }
   }
 
@@ -2502,6 +2566,7 @@ class _DashboardHostState extends State<DashboardHost>
         final DataModeSwitch result;
         try {
           await widget.geminiMonitoringAction?.cancelPending();
+          await widget.geminiAppsImport?.cancelPending();
           result = await _modeAuthority.switchTo(
             enabled ? mode : DataMode.live,
           );
@@ -2566,8 +2631,7 @@ class _DashboardHostState extends State<DashboardHost>
       await _queueWatchSummary(acceptance);
     } on WatchSummarySuperseded {
       // Work in another engine accepted a newer load, or a save outran this
-      // read; the current retained input answers once an active load, which
-      // may be awaiting this sync, settles.
+      // read; the current retained input answers once the active load settles.
       unawaited(_resendWatchSummary());
     } catch (_) {
       // Watch availability must not block the phone dashboard.
@@ -2661,21 +2725,25 @@ class _DashboardHostState extends State<DashboardHost>
     int? settingsRevision, {
     required bool Function() accepted,
     required Future<bool> Function() proof,
+    bool retainedRead = false,
   }) async {
     var dispatchAllowed = false;
-    final published = await operation.run(
-      () => publication
-          .withSettingsRevision(settingsRevision)
-          .run(
-            () => widget.phoneWidgetSyncService.sync(
-              snapshot,
-              preferences,
-              isCurrent:
-                  () async =>
-                      dispatchAllowed =
-                          accepted() && await proof() && accepted(),
+    Future<bool> confirm() async =>
+        dispatchAllowed = accepted() && await proof() && accepted();
+    final published = await _sendSurfaceUpdate(
+      () => operation.run(
+        () => publication
+            .withSettingsRevision(settingsRevision)
+            .run(
+              () => widget.phoneWidgetSyncService.sync(
+                snapshot,
+                preferences,
+                isCurrent:
+                    retainedRead ? () => _trackRetainedRead(confirm) : confirm,
+              ),
             ),
-          ),
+      ),
+      retainedRead: retainedRead,
     );
     if (!dispatchAllowed || !accepted()) return null;
     if (!published) return false;
@@ -2703,7 +2771,10 @@ class _DashboardHostState extends State<DashboardHost>
   /// otherwise sends Wear that same acceptance; Dashboard acceptance and
   /// notification work stay as they are. An active load publishes the
   /// request itself; the retry resumes once it settles.
-  Future<void> _republishPhoneWidget() async {
+  Future<void> _republishPhoneWidget() =>
+      _trackRetainedRead(_readAndRepublishPhoneWidget);
+
+  Future<void> _readAndRepublishPhoneWidget() async {
     if (_widgetRepublishing) return;
     _widgetRepublishing = true;
     try {
@@ -2711,7 +2782,7 @@ class _DashboardHostState extends State<DashboardHost>
       var failures = 0;
       while (failures < _widgetRepublishAttempts) {
         while (mounted && _activeLoad != null) {
-          await _activeLoad;
+          await _replyOwnership.future;
         }
         final preferences = _widgetPreferences;
         if (!mounted ||
@@ -2774,6 +2845,7 @@ class _DashboardHostState extends State<DashboardHost>
             settingsRevision,
             accepted: accepted,
             proof: proof,
+            retainedRead: true,
           );
           if (published == true) return;
         }
@@ -2891,7 +2963,10 @@ class _DashboardHostState extends State<DashboardHost>
 
   /// Throws [WatchSummarySuperseded] when native refuses the accepted load or
   /// the settings revision [preferences] were confirmed at.
-  Future<bool> _queueWatchSummary(_SnapshotAcceptance acceptance) async {
+  Future<bool> _queueWatchSummary(
+    _SnapshotAcceptance acceptance, {
+    bool retainedRead = false,
+  }) async {
     final preferences = _ringPreferences;
     final settingsRevision = _surfaceSettingsRevision;
     final saves = _watchSettingsSaves;
@@ -2906,28 +2981,39 @@ class _DashboardHostState extends State<DashboardHost>
     if (!await _source(operation).isSnapshotCurrent(snapshot) || !accepted()) {
       return false;
     }
-    await _requireWatchRingCapacity(snapshot, preferences, operation.mode);
+    await _requireWatchRingCapacity(
+      snapshot,
+      preferences,
+      operation.mode,
+      retainedRead: retainedRead,
+    );
     // The native sender holds the lease only once Google Play services is
     // ready, after this acceptance proves its ownership again.
     bool? owned;
+    Future<bool> confirm() async =>
+        owned =
+            accepted() &&
+            await _isSourceCurrent(operation, snapshot) &&
+            accepted();
     try {
-      await operation.run(
-        () => acceptance.publication
-            .withSettingsRevision(settingsRevision)
-            .run(
-              () => widget.watchSyncService.sync(
-                snapshot,
-                preferences,
-                manualRefreshAnchorAt: _manualRefreshAnchorAt(snapshot),
-                mockDataMode: operation.mode == DataMode.mock,
-                isCurrent:
-                    () async =>
-                        owned =
-                            accepted() &&
-                            await _isSourceCurrent(operation, snapshot) &&
-                            accepted(),
+      await _sendSurfaceUpdate(
+        () => operation.run(
+          () => acceptance.publication
+              .withSettingsRevision(settingsRevision)
+              .run(
+                () => widget.watchSyncService.sync(
+                  snapshot,
+                  preferences,
+                  manualRefreshAnchorAt: _manualRefreshAnchorAt(snapshot),
+                  mockDataMode: operation.mode == DataMode.mock,
+                  isCurrent:
+                      retainedRead
+                          ? () => _trackRetainedRead(confirm)
+                          : confirm,
+                ),
               ),
-            ),
+        ),
+        retainedRead: retainedRead,
       );
     } on WatchSummarySuperseded {
       // This acceptance lost ownership at readiness; nothing was sent.
@@ -2947,8 +3033,9 @@ class _DashboardHostState extends State<DashboardHost>
   Future<void> _requireWatchRingCapacity(
     DashboardSnapshot snapshot,
     WatchRingPreferences preferences,
-    DataMode mode,
-  ) async {
+    DataMode mode, {
+    bool retainedRead = false,
+  }) async {
     final paused = _claudePlanPausedIn(mode);
     final reason = watchRingCapacityReason(
       watchRingSelectionIds(snapshot, preferences, claudePlanPaused: paused),
@@ -2956,7 +3043,10 @@ class _DashboardHostState extends State<DashboardHost>
       snapshot: snapshot,
     );
     if (reason == null) return;
-    await widget.watchSyncService.resume();
+    await _sendSurfaceUpdate(
+      widget.watchSyncService.resume,
+      retainedRead: retainedRead,
+    );
     throw StateError(reason);
   }
 
@@ -3049,7 +3139,7 @@ class _DashboardHostState extends State<DashboardHost>
         if (check == null) {
           _onCredentialsChanged();
         } else {
-          _reconcileForegroundReporting(credentialChanged: true);
+          unawaited(_reconcileForegroundReporting(credentialChanged: true));
         }
       }
 
@@ -3183,7 +3273,7 @@ class _DashboardHostState extends State<DashboardHost>
       onCompleted: (update) {
         if (!mounted || _modeChangeInFlight || _mode.synthetic) return;
         _reportingUpdates[check.source] = update;
-        _reconcileForegroundReporting();
+        unawaited(_reconcileForegroundReporting());
       },
     );
   }
@@ -3198,7 +3288,9 @@ class _DashboardHostState extends State<DashboardHost>
     _reload(forCredentialChange: true);
   }
 
-  void _reconcileForegroundReporting({bool credentialChanged = false}) {
+  Future<void> _reconcileForegroundReporting({
+    bool credentialChanged = false,
+  }) async {
     if (!mounted || _mode.synthetic) return;
     if (credentialChanged) {
       setState(() {
@@ -3206,24 +3298,37 @@ class _DashboardHostState extends State<DashboardHost>
         _acceptance = null;
       });
     }
-    if (_foregroundReconciliationPending) return;
-    _foregroundReconciliationPending = true;
-    unawaited(_readReconciledReporting());
+    _foregroundReconciliationNeeded = true;
+    await (_pendingForegroundReconciliation ??= Future<void>.microtask(
+      _readReconciledReporting,
+    ));
   }
 
   Future<void> _readReconciledReporting() async {
-    // Let already-dispatched sibling reports reach their cache writes. A new
-    // load on the same repository chain otherwise supersedes their revisions.
-    while (mounted && _activeLoad != null) {
-      await _replyOwnership.future;
+    try {
+      do {
+        // Let dispatched siblings settle before starting a cache load.
+        while (mounted && !_mode.synthetic && _activeLoad != null) {
+          await _replyOwnership.future;
+        }
+        if (!mounted || _mode.synthetic) return;
+        _foregroundReconciliationNeeded = false;
+        setState(() {
+          _surfaceRevision++;
+          _acceptance = null;
+          _snapshot = _loadSnapshot(cacheOnly: true, scheduleSync: false);
+        });
+        // A superseding load or a retained publication can still need the
+        // secure worker after our own load ends.
+        while (mounted &&
+            !_mode.synthetic &&
+            (_activeLoad != null || _retainedReads != 0)) {
+          await _replyOwnership.future;
+        }
+      } while (_foregroundReconciliationNeeded);
+    } finally {
+      _pendingForegroundReconciliation = null;
     }
-    _foregroundReconciliationPending = false;
-    if (!mounted || _mode.synthetic) return;
-    setState(() {
-      _surfaceRevision++;
-      _acceptance = null;
-      _snapshot = _loadSnapshot(cacheOnly: true, scheduleSync: false);
-    });
   }
 
   /// Worst status each family is reporting, for the Providers order.
@@ -3354,13 +3459,22 @@ class _DashboardHostState extends State<DashboardHost>
                 claudeAccountService: widget.claudeAccountService,
                 claudePlanPaused: widget.claudePlanPaused,
                 onCredentialsChanged: _onCredentialsChanged,
+                geminiAppsImport:
+                    _modeReady && _mode == DataMode.live
+                        ? widget.geminiAppsImport
+                        : null,
+                onGeminiAppsChanged:
+                    () =>
+                        _reconcileForegroundReporting(credentialChanged: true),
                 geminiMonitoringAction:
                     _modeReady && _mode == DataMode.live
                         ? widget.geminiMonitoringAction
                         : null,
-                onGeminiMonitoringChanged:
-                    () =>
-                        _reconcileForegroundReporting(credentialChanged: true),
+                onGeminiMonitoringChanged: () {
+                  unawaited(
+                    _reconcileForegroundReporting(credentialChanged: true),
+                  );
+                },
                 onSaveReportingCredential: _saveReportingCredential,
                 foregroundReportingConnections:
                     widget.foregroundReportingChecks.keys.toSet(),

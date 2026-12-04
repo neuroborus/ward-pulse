@@ -25,6 +25,7 @@ void main() {
       'cursor.platform',
       'openrouter.plan',
       'openrouter.platform',
+      'google.gemini-apps.plan',
       'google.gemini-api.platform',
       'deepseek.platform',
     ]);
@@ -74,7 +75,6 @@ void main() {
 
   test('reserved keys decode independently without appearing in Providers', () {
     const keys = {
-      'google.gemini-apps.plan': 'google',
       'google.antigravity.plan': 'google',
       'deepseek.plan': 'deepseek',
     };
@@ -213,6 +213,21 @@ void main() {
       expect(livePhoneConnections(), isNot(contains(source)));
     },
   );
+
+  test('Gemini Apps Plan appears above Gemini API in the Debug catalogue', () {
+    const plan = ProviderConnectionId.googleGeminiAppsPlan;
+    const api = ProviderConnectionId.googleGeminiApiPlatform;
+    final catalog = providerConnectionCatalog(debugMode: true);
+    final index = catalog.indexWhere((row) => row.id == plan);
+    expect(index, greaterThanOrEqualTo(0));
+    expect(catalog[index].requiresAction, isTrue);
+    expect(catalog[index + 1].id, api);
+    expect(
+      providerConnectionCatalog(debugMode: false).map((row) => row.id),
+      isNot(contains(plan)),
+    );
+    expect(livePhoneConnections(debugMode: false), isNot(contains(plan)));
+  });
 
   test('experimental reporting routes follow the Debug gate', () {
     const sources = {

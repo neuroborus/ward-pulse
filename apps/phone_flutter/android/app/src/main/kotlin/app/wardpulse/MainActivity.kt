@@ -15,6 +15,7 @@ class MainActivity : FlutterActivity() {
     private var foregroundChannel: MethodChannel? = null
     private var foregroundTicket: String? = null
     private var geminiAuthorization: GeminiAuthorizationBridge? = null
+    private var geminiAppsImport: AutoCloseable? = null
     internal var resumed = false
         private set
     private val dashboardLaunch = DashboardLaunchRequest()
@@ -46,6 +47,7 @@ class MainActivity : FlutterActivity() {
         }
 
         geminiAuthorization = createGeminiAuthorization(this, flutterEngine.dartExecutor.binaryMessenger)
+        geminiAppsImport = createGeminiAppsImport(this, flutterEngine.dartExecutor.binaryMessenger)
 
         recordWatchRefresh(intent)
         watchRefreshChannel =
@@ -118,7 +120,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
-        closeGeminiAuthorization()
+        retireForegroundTicket()
+        closeGoogleBridges()
         super.onDestroy()
     }
 
@@ -136,7 +139,9 @@ class MainActivity : FlutterActivity() {
         if (ticket == foregroundTicket) retireForegroundTicket()
     }
 
-    private fun closeGeminiAuthorization() {
+    private fun closeGoogleBridges() {
+        geminiAppsImport?.close()
+        geminiAppsImport = null
         geminiAuthorization?.close()
         geminiAuthorization = null
     }
@@ -147,7 +152,7 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
-        closeGeminiAuthorization()
+        closeGoogleBridges()
         foregroundChannel?.setMethodCallHandler(null)
         foregroundChannel = null
         retireForegroundTicket()

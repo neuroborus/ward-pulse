@@ -8,6 +8,7 @@ import '../providers/connection_rejection_notice.dart';
 import '../sync/claude_account_client.dart';
 import '../sync/codex_account_client.dart';
 import '../sync/data_mode.dart';
+import '../sync/gemini_apps_browser.dart';
 import '../sync/gemini_monitoring.dart';
 import '../sync/openai_reporting_client.dart';
 import '../sync/provider_reporting_clients.dart';
@@ -21,7 +22,9 @@ import '../providers/provider_credential_store.dart';
 import 'codex_dashboard_repository.dart';
 import 'dashboard_repository.dart';
 import 'foreground_reporting_check.dart';
+import 'gemini_apps_import.dart';
 import 'gemini_monitoring_connection.dart';
+import 'google_plan_connection.dart';
 import 'live_provider_stack.dart';
 import 'openai_dashboard_repository.dart';
 
@@ -37,6 +40,7 @@ final class PhoneLiveBindings {
     Set<ProviderConnectionId>? enabledConnections,
     this.cachePlatform = const MethodChannelConnectionCachePlatform(),
     this.geminiMonitoring,
+    this.geminiAppsImport,
     this.foregroundReportingChecks = const {},
     Future<void> Function()? retireClaudePlan,
   }) : _retireClaudePlan = retireClaudePlan,
@@ -53,6 +57,7 @@ final class PhoneLiveBindings {
   final DashboardRepository repository;
   final ConnectionRejectionNoticeStore rejectionNotices;
   final GeminiMonitoringConnection? geminiMonitoring;
+  final GeminiAppsImport? geminiAppsImport;
   final Map<ProviderConnectionId, ForegroundReportingCheck>
   foregroundReportingChecks;
 
@@ -98,6 +103,7 @@ final class PhoneLiveBindings {
     GeminiMonitoringAuthorizer? geminiAuthorizer,
     Future<void> Function(String action)? cancelGeminiAuthorization,
     GeminiMonitoringClient? geminiMonitoringClient,
+    GeminiAppsBrowser? geminiAppsBrowser,
     DateTime Function()? clock,
   }) {
     final platform =
@@ -158,6 +164,15 @@ final class PhoneLiveBindings {
             )
             : openAi;
     const gemini = GeminiMonitoringConnection.source;
+    const geminiAppsSource = ProviderConnectionId.googleGeminiAppsPlan;
+    final geminiApps =
+        routes.contains(geminiAppsSource)
+            ? GooglePlanConnection.geminiApps(
+              credentialStore: credentialStore,
+              platform: platform,
+              cache: caches[geminiAppsSource.storageKey],
+            )
+            : null;
     final geminiCache = ConnectionSnapshotCache(
       connection: gemini.storageKey,
       platform: platform,
@@ -179,6 +194,11 @@ final class PhoneLiveBindings {
       claudeAccountService: claudeAccountService,
       enabledConnections: routes,
       openAiAndCodex: openAiAndCodex,
+    );
+    final withGeminiApi = GeminiMonitoringConnection.cachedRepository(
+      credentialStore: credentialStore,
+      cache: geminiCache,
+      fallback: repository,
     );
     return PhoneLiveBindings(
       rejectionNotices: NativeConnectionRejectionNoticeStore(
@@ -208,11 +228,21 @@ final class PhoneLiveBindings {
                     geminiMonitoringClient ??
                     GeminiMonitoringClient(clock: clock),
               ),
-      repository: GeminiMonitoringConnection.cachedRepository(
-        credentialStore: credentialStore,
-        cache: geminiCache,
-        fallback: repository,
-      ),
+      geminiAppsImport:
+          geminiApps == null || geminiAppsBrowser == null
+              ? null
+              : GeminiAppsImport(
+                connection: geminiApps,
+                access: credentialStore.credentialAccess(geminiAppsSource)!,
+                modeAuthority: MethodChannelDataModeAuthority(
+                  platform: platform,
+                ),
+                browser: geminiAppsBrowser,
+                clock: clock,
+              ),
+      repository:
+          geminiApps?.cachedRepository(fallback: withGeminiApi) ??
+          withGeminiApi,
     );
   }
 }

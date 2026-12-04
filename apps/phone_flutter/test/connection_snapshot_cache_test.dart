@@ -38,6 +38,7 @@ import 'package:ward_pulse_phone/providers/gemini_monitoring_row.dart';
 import 'package:ward_pulse_phone/providers/claude_account_service.dart';
 import 'package:ward_pulse_phone/sync/openai_reporting_client.dart';
 import 'package:ward_pulse_phone/sync/foreground_activity.dart';
+import 'package:ward_pulse_phone/sync/gemini_apps_receipt.dart';
 import 'package:ward_pulse_phone/sync/gemini_monitoring.dart';
 import 'package:ward_pulse_phone/sync/google_plan_handoff.dart';
 import 'package:ward_pulse_phone/sync/provider_reporting.dart';
@@ -227,6 +228,31 @@ void main() {
     readInterval: () async => const Duration(minutes: 5),
   );
 
+  test('Gemini Apps parser accepts the exact Firefox receipt encoding', () {
+    final text =
+        File(
+          '../../tools/prototype-gemini-apps/test/receipt-v1.txt',
+        ).readAsStringSync();
+    final receipt = GeminiAppsReceipt.parse(text);
+    expect(receipt.capturedAt.millisecondsSinceEpoch, 1796284800000);
+    expect(receipt.fiveHour.usedPercent, 99.9999999999999);
+    expect(receipt.fiveHour.verifiedResetAt, isNull);
+    expect(receipt.weekly.usedPercent, 100);
+    expect(
+      receipt.weekly.verifiedResetAt?.millisecondsSinceEpoch,
+      1796630400000,
+    );
+
+    for (final invalid in [
+      text.replaceFirst('[', '[ '),
+      text.replaceFirst('1796284800000', '1796284800000.0'),
+      text.replaceFirst('99.9999999999999', '100.0000000000001'),
+      'WPG1:${'é' * 510}',
+    ]) {
+      expect(() => GeminiAppsReceipt.parse(invalid), throwsFormatException);
+    }
+  });
+
   group('Google Plan handoff intake', () {
     const geminiId = ProviderConnectionId.googleGeminiAppsPlan;
     const cliId = ProviderConnectionId.googleAntigravityPlan;
@@ -272,6 +298,179 @@ void main() {
         await activity.end(ticket);
       }
     }
+
+    DashboardSnapshot planReport(ProviderConnectionId source) {
+      final sample = DashboardSnapshot.fromJsonString(
+        File(
+          '../../fixtures/snapshots/dashboard_google.json',
+        ).readAsStringSync(),
+      );
+      return sample.withAccounts([
+        ProviderSnapshot.fromJson({
+          ...sample.accounts.single.toJson(),
+          'connection': source.storageKey,
+        }),
+      ]);
+    }
+
+    GooglePlanConnection geminiConnection({
+      ConnectionCachePlatform? cachePlatform,
+    }) => GooglePlanConnection.geminiApps(
+      credentialStore: store,
+      platform: cachePlatform ?? platform,
+    );
+
+    Future<CredentialVersion> activatePair(
+      ConnectionCredentialStorage access,
+      DashboardSnapshot report,
+      ForegroundActivityProof proof,
+    ) async {
+      final prior = (await access.read())!.version;
+      final mode = await authority.begin();
+      final selection = await mode.run(
+        () => access.replaceSelectionIfCurrent(
+          scope,
+          prior,
+          mode: 'active',
+          activity: proof,
+          snapshot: (
+            json: report.toJsonString(),
+            generatedAtMicros: report.generatedAt.microsecondsSinceEpoch,
+          ),
+        ),
+      );
+      return selection!.version;
+    }
+
+    test(
+      'an unreadable active fingerprint leaves a publishable sibling',
+      () async {
+        final access = store.credentialAccess(geminiId)!;
+        final ticket = (await activity.begin())!;
+        final proof = ForegroundActivityProof(
+          ticket,
+          () => activity.isCurrent(ticket),
+        );
+        try {
+          await activatePair(access, planReport(geminiId), proof);
+          final sibling = store.credentialAccess(cliId)!;
+          final siblingVersion = (await sibling.read())!.version;
+          expect(
+            await cache(
+              'google-plans',
+              cliId.storageKey,
+            ).store(planReport(cliId), siblingVersion),
+            isTrue,
+          );
+          final repository = geminiConnection().cachedRepository(
+            fallback: GooglePlanConnection.antigravity(
+              credentialStore: store,
+              platform: platform,
+              runCommand:
+                  (_) => throw StateError('Unexpected command execution.'),
+            ).cachedRepository(fallback: fallback),
+          );
+          // Clean the old slot before injecting the failure.
+          await access.read();
+          secure.failReadKey = secure.values.keys.singleWhere(
+            (key) =>
+                key.startsWith('wardpulse.connection.${geminiId.storageKey}.'),
+          );
+          final mode = await authority.begin();
+          final selected = await mode.run(repository.load);
+          expect(selected.accounts.single.source, cliId);
+          expect(
+            await mode.run(() => repository.isSnapshotCurrent(selected)),
+            isTrue,
+          );
+          await expectLater(mode.run(access.read), throwsStateError);
+
+          secure.failReadKey = null;
+          expect(await mode.run(access.read), isNotNull);
+          expect(
+            await mode.run(() => repository.isSnapshotCurrent(selected)),
+            isFalse,
+          );
+        } finally {
+          secure.failReadKey = null;
+          await activity.end(ticket);
+        }
+      },
+    );
+
+    test(
+      'a failed post-rollback Refresh keeps the confirmed report publishable',
+      () async {
+        final access = store.credentialAccess(geminiId)!;
+        final ticket = (await activity.begin())!;
+        final proof = ForegroundActivityProof(
+          ticket,
+          () => activity.isCurrent(ticket),
+        );
+        try {
+          final confirmed = planReport(geminiId);
+          final bound = await activatePair(access, confirmed, proof);
+          final observed = ObservingCachePlatform(platform);
+          final connection = geminiConnection(cachePlatform: observed);
+          final repository = connection.cachedRepository(fallback: fallback);
+          final mode = await authority.begin();
+          final before = await mode.run(repository.load);
+          await bridge.invoke('test', 'setClock', {
+            'value':
+                now.subtract(const Duration(minutes: 1)).millisecondsSinceEpoch,
+          });
+          Object? writeResult;
+          observed.beforeInvoke = (method, _) async {
+            if (method == 'writeSnapshot') {
+              await bridge.invoke('test', 'failCommit', {'value': true});
+            }
+          };
+          observed.onComplete = (method, _, result) {
+            if (method == 'writeSnapshot') writeResult = result;
+          };
+          try {
+            await expectLater(
+              mode.run(
+                () => connection.saveGeminiAppsReceipt(
+                  access: access,
+                  version: bound,
+                  selectionMode: 'active',
+                  fingerprint: scope,
+                  snapshot: confirmed,
+                  activity: proof,
+                  refresh: true,
+                  onCommitted: () => fail('A failed write cannot commit.'),
+                ),
+              ),
+              throwsStateError,
+            );
+          } finally {
+            await bridge.invoke('test', 'failCommit', {'value': false});
+          }
+          expect(writeResult, containsPair('status', 'storageFailure'));
+          final cacheMode = await authority.begin(cacheOnly: true);
+          final restored = await cacheMode.run(repository.load);
+          expect(restored.accounts.single.source, geminiId);
+          final key = geminiId.storageKey;
+          final originalOrder = before.snapshotOrdering[key]!;
+          expect(originalOrder.confirmedRowId, isNotNull);
+          expect(
+            restored.snapshotOrdering[key]?.confirmedRowId,
+            originalOrder.confirmedRowId,
+          );
+          expect(
+            restored.snapshotOrdering[key]?.payload,
+            originalOrder.payload,
+          );
+          expect(
+            await cacheMode.run(() => repository.isSnapshotCurrent(restored)),
+            isTrue,
+          );
+        } finally {
+          await activity.end(ticket);
+        }
+      },
+    );
 
     test(
       'keeps sibling receipts independent and rejects a replayed browser result',
@@ -440,6 +639,172 @@ void main() {
         expect(await store.readSecret(cliId), scope);
       },
     );
+
+    for (final (disconnect, failFingerprint) in [
+      (false, false),
+      (false, true),
+      (true, false),
+    ]) {
+      test(
+        'reconciles before serialized cleanup '
+        '(disconnect: $disconnect, fingerprint failure: $failFingerprint)',
+        () async {
+          final sample = DashboardSnapshot.fromJsonString(
+            File(
+              '../../fixtures/snapshots/dashboard_google.json',
+            ).readAsStringSync(),
+          );
+          DashboardSnapshot report(ProviderConnectionId source) =>
+              sample.withAccounts([
+                ProviderSnapshot.fromJson({
+                  ...sample.accounts.single.toJson(),
+                  'connection': source.storageKey,
+                }),
+              ]);
+
+          final access = store.credentialAccess(geminiId)!;
+          final confirmed = report(geminiId);
+          final version = (await access.read())!.version;
+          final confirmedSlot = secure.values.keys.singleWhere(
+            (key) =>
+                key.startsWith('wardpulse.connection.${geminiId.storageKey}.'),
+          );
+          final siblingVersion =
+              (await store.credentialAccess(cliId)!.read())!.version;
+          expect(
+            await cache(
+              'google-plans',
+              geminiId.storageKey,
+            ).store(confirmed, version),
+            isTrue,
+          );
+          expect(
+            await cache(
+              'google-plans',
+              cliId.storageKey,
+            ).store(report(cliId), siblingVersion),
+            isTrue,
+          );
+
+          final gemini = GooglePlanConnection.geminiApps(
+            credentialStore: store,
+            platform: platform,
+            capture: (_) => throw StateError('Unexpected browser capture.'),
+          );
+          final cli = GooglePlanConnection.antigravity(
+            credentialStore: store,
+            platform: platform,
+            abi: Abi.androidArm64,
+            runCommand:
+                (_) => throw StateError('Unexpected command execution.'),
+          );
+          final cached = gemini.cachedRepository(
+            fallback: cli.cachedRepository(fallback: fallback),
+          );
+          final ticket = (await activity.begin())!;
+          final proof = ForegroundActivityProof(
+            ticket,
+            () => activity.isCurrent(ticket),
+          );
+          final cleanupStarted = Completer<bool>();
+          final finishCleanup = Completer<void>();
+          final reconciled = Completer<DashboardSnapshot>();
+          Future<bool>? recovery;
+          Future<String?>? queuedRead;
+          late String candidateSlot;
+          try {
+            final mode = await authority.begin();
+            secure.beforeWrite = (key) async {
+              candidateSlot = key;
+              await bridge.invoke('test', 'failCommit', {'value': true});
+            };
+            try {
+              await expectLater(
+                mode.run(
+                  () => access.replaceSelectionIfCurrent(
+                    'candidate@example.invalid',
+                    version,
+                    mode: 'active',
+                    activity: proof,
+                    snapshot: (
+                      json: confirmed.toJsonString(),
+                      generatedAtMicros:
+                          confirmed.generatedAt.microsecondsSinceEpoch,
+                    ),
+                  ),
+                ),
+                throwsA(isA<StateError>()),
+              );
+            } finally {
+              secure.beforeWrite = null;
+              await bridge.invoke('test', 'failCommit', {'value': false});
+            }
+
+            secure.serializeOperations = true;
+            if (failFingerprint) secure.failReadKey = confirmedSlot;
+            final heldSlot = disconnect ? confirmedSlot : candidateSlot;
+            var cleanupPrecededReads = false;
+            secure.onDeleteQueued = (_) {
+              if (!reconciled.isCompleted) cleanupPrecededReads = true;
+            };
+            secure.beforeDelete = (key) async {
+              if (key != heldSlot) return;
+              cleanupStarted.complete(!cleanupPrecededReads);
+              await finishCleanup.future;
+            };
+            final cacheMode = await authority.begin(cacheOnly: true);
+            final pending = mode.run(
+              () => access.recoverPairedSelection(
+                proof,
+                disconnect: disconnect,
+                onCommitted: () async {
+                  final selected = await cacheMode.run(cached.load);
+                  reconciled.complete(selected);
+                },
+              ),
+            );
+            recovery = pending;
+            final cleanupObserved = Future.any<bool>([
+              cleanupStarted.future,
+              pending.then<bool>(
+                (_) => throw StateError('Cleanup did not start.'),
+              ),
+            ]);
+            expect(
+              await cleanupObserved.timeout(const Duration(seconds: 5)),
+              isTrue,
+              reason: 'Secure reads must finish before cleanup dispatch.',
+            );
+            final selected = await reconciled.future;
+            expect(
+              selected.accounts.map((account) => account.connection),
+              unorderedEquals([
+                if (!disconnect && !failFingerprint) geminiId.storageKey,
+                cliId.storageKey,
+              ]),
+            );
+            expect(
+              await cacheMode.run(() => cached.isSnapshotCurrent(selected)),
+              isTrue,
+            );
+            expect(secure.values.containsKey(heldSlot), isTrue);
+            queuedRead = secure.read(key: heldSlot);
+          } finally {
+            finishCleanup.complete();
+            try {
+              if (recovery != null) expect(await recovery, isTrue);
+              if (queuedRead != null) expect(await queuedRead, isNull);
+            } finally {
+              secure.beforeDelete = null;
+              secure.onDeleteQueued = null;
+              secure.failReadKey = null;
+              await activity.end(ticket);
+            }
+          }
+          expect(secure.values.containsKey(candidateSlot), isFalse);
+        },
+      );
+    }
   });
 
   group('Gemini foreground reporting', () {

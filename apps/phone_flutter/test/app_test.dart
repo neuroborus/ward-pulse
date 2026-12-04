@@ -9,8 +9,10 @@ import 'package:ward_pulse_bindings/ward_pulse_bindings.dart'
     show normalizeOpenRouterPlanReportJson;
 import 'package:ward_pulse_phone/app/ward_pulse_app.dart';
 import 'package:ward_pulse_phone/dashboard/apply_alert_settings.dart';
+import 'package:ward_pulse_phone/dashboard/connection_snapshot_cache.dart';
 import 'package:ward_pulse_phone/dashboard/dashboard_models.dart';
 import 'package:ward_pulse_phone/dashboard/dashboard_load.dart';
+import 'package:ward_pulse_phone/dashboard/gemini_apps_import.dart';
 import 'package:ward_pulse_phone/dashboard/phone_live_bindings.dart';
 import 'package:ward_pulse_phone/sync/openai_reporting_client.dart';
 import 'package:ward_pulse_phone/sync/provider_reporting_clients.dart';
@@ -23,11 +25,13 @@ import 'package:ward_pulse_phone/sync/codex_account_client.dart';
 import 'package:ward_pulse_phone/providers/connection_rejection_notice.dart';
 import 'package:ward_pulse_phone/providers/cursor_plan_row.dart';
 import 'package:ward_pulse_phone/providers/credential_dialog.dart';
+import 'package:ward_pulse_phone/providers/gemini_apps_plan_row.dart';
 import 'package:ward_pulse_phone/sync/provider_reporting.dart';
 import 'package:ward_pulse_phone/dashboard/plan_recoveries.dart';
 import 'package:ward_pulse_phone/dashboard/provider_status_color.dart';
 import 'package:ward_pulse_phone/dashboard/dashboard_repository.dart';
 import 'package:ward_pulse_phone/dashboard/dashboard_screen.dart';
+import 'package:ward_pulse_phone/dashboard/google_plan_connection.dart';
 import 'package:ward_pulse_phone/dashboard/status_pill.dart';
 import 'package:ward_pulse_phone/dashboard/merging_connection_repository.dart';
 import 'package:ward_pulse_phone/providers/provider_connection.dart';
@@ -48,6 +52,8 @@ import 'package:ward_pulse_phone/sync/automatic_poll.dart';
 import 'package:ward_pulse_phone/settings/alert_percent_threshold_editor.dart';
 import 'package:ward_pulse_phone/settings/watch_ring_preferences.dart';
 import 'package:ward_pulse_phone/sync/data_mode.dart';
+import 'package:ward_pulse_phone/sync/foreground_activity.dart';
+import 'package:ward_pulse_phone/sync/gemini_apps_browser.dart';
 import 'package:ward_pulse_phone/settings/refresh_interval_preferences.dart';
 import 'package:ward_pulse_phone/widget/phone_widget_preferences.dart';
 import 'package:ward_pulse_phone/widget/phone_widget_payload.dart';
@@ -80,6 +86,818 @@ void main() {
       await bridge.reset();
       await bridge.invoke('authority', 'initializeMode', {});
     });
+
+    for (final (scenario, feedback) in [
+      ('save succeeds', 'Gemini Apps Plan updated'),
+      ('save fails', 'Could not save Gemini Apps Plan'),
+      ('Live mode retires', null),
+    ]) {
+      testWidgets('Gemini Apps approval outlives its row when $scenario', (
+        tester,
+      ) async {
+        await tester.runAsync(() async {
+          const source = ProviderConnectionId.googleGeminiAppsPlan;
+          const deadline = Duration(seconds: 10);
+          const ticket = 'fixture-activity';
+          const activityChannel = MethodChannel(
+            'app.wardpulse/foreground_activity',
+          );
+          const browserChannel = MethodChannel(
+            'app.wardpulse/gemini_apps_import',
+          );
+          final now = DateTime.utc(2026, 12, 3, 8);
+          final fingerprint = 'a' * 64;
+          final platform = bridge.platform('foreground');
+          final fails = scenario == 'save fails';
+          final secure = FakeSecureStorage()..failWrite = fails;
+          final store = SecureProviderCredentialStore(
+            storage: secure,
+            platform: platform,
+          );
+          final cache = ConnectionSnapshotCache(
+            connection: source.storageKey,
+            platform: platform,
+            readCredentialVersion: () => store.readVersion(source),
+          );
+          final authority = MemoryDataModeAuthority();
+          final owner = GeminiAppsImport(
+            connection: GooglePlanConnection.geminiApps(
+              credentialStore: store,
+              platform: platform,
+              cache: cache,
+            ),
+            access: store.credentialAccess(source)!,
+            modeAuthority: authority,
+            browser: const MethodChannelGeminiAppsBrowser(),
+            clock: () => now,
+          );
+          final connection = providerConnectionCatalog(
+            debugMode: true,
+          ).singleWhere((row) => row.id == source);
+          final ready = Completer<void>();
+          final approving = Completer<void>();
+          final activityEnded = Completer<void>();
+          final release = Completer<void>();
+          final navigation = _GeminiAppsDialogObserver();
+          final showRow = ValueNotifier(true);
+          final messenger = GlobalKey<ScaffoldMessengerState>();
+          final channels = tester.binding.defaultBinaryMessenger;
+          late String receipt;
+          var changes = 0;
+          try {
+            await bridge.invoke('test', 'setClock', {
+              'value': now.millisecondsSinceEpoch,
+            });
+            await bridge.invoke('test', 'setActivity', {'ticket': ticket});
+            channels.setMockMethodCallHandler(activityChannel, (call) async {
+              switch (call.method) {
+                case 'begin':
+                  approving.complete();
+                  await release.future;
+                  return ticket;
+                case 'valid':
+                  return call.arguments == ticket;
+                case 'end':
+                  await bridge.invoke('test', 'setActivity', {});
+                  if (!activityEnded.isCompleted) activityEnded.complete();
+                  return null;
+                default:
+                  throw MissingPluginException();
+              }
+            });
+            channels.setMockMethodCallHandler(browserChannel, (call) async {
+              return switch (call.method) {
+                'begin' => ticket,
+                'valid' || 'openFirefox' => call.arguments == ticket,
+                'paste' => receipt,
+                _ => throw MissingPluginException(),
+              };
+            });
+            await tester.pumpWidget(
+              MaterialApp(
+                scaffoldMessengerKey: messenger,
+                navigatorObservers: [navigation],
+                home: Scaffold(
+                  body: ValueListenableBuilder<bool>(
+                    valueListenable: showRow,
+                    builder:
+                        (context, visible, child) =>
+                            visible ? child! : const SizedBox.shrink(),
+                    child: GeminiAppsPlanRow(
+                      connection: connection,
+                      action: owner,
+                      buildControls:
+                          ({leading = const [], required status}) => (
+                            status: status,
+                            actions: leading,
+                          ),
+                      onChanged: () async {
+                        changes++;
+                      },
+                      onInitialRead: () => ready.complete,
+                    ),
+                  ),
+                ),
+              ),
+            );
+            await ready.future.timeout(deadline);
+            await tester.idle();
+            await tester.pump();
+            final row = tester.state<State<GeminiAppsPlanRow>>(
+              find.byType(GeminiAppsPlanRow),
+            );
+            final scaffoldMessenger = messenger.currentState!;
+            await tester.tap(find.text('Connect'));
+            final dialog = await navigation.opened.future.timeout(deadline);
+            // The busy row keeps animating behind the dialog.
+            await tester.pump();
+            await tester.pump(dialog.transitionDuration);
+            final code =
+                tester
+                    .widget<Text>(
+                      find.byKey(const ValueKey('gemini-apps-action-code')),
+                    )
+                    .data!;
+            receipt =
+                'WPG1:${jsonEncode([
+                  code,
+                  fingerprint,
+                  now.millisecondsSinceEpoch,
+                  ['0', now.add(const Duration(hours: 1)).millisecondsSinceEpoch],
+                  [null, null],
+                ])}';
+            await tester.tap(find.text('Open Firefox'));
+            await tester.idle();
+            await tester.pump();
+            final paste = find.widgetWithText(TextButton, 'Paste');
+            expect(tester.widget<TextButton>(paste).onPressed, isNotNull);
+            await tester.tap(paste);
+            await tester.idle();
+            await tester.pump();
+            final approve = find.widgetWithText(FilledButton, 'Approve');
+            expect(tester.widget<FilledButton>(approve).onPressed, isNotNull);
+            await tester.tap(approve);
+            await approving.future.timeout(deadline);
+
+            showRow.value = false;
+            await tester.pump();
+            expect(row.mounted, isFalse);
+            expect(messenger.currentState, same(scaffoldMessenger));
+            expect(find.text('Import Gemini Apps Plan'), findsOneWidget);
+            if (feedback == null) await authority.switchTo(DataMode.demo);
+
+            release.complete();
+            await navigation.closed.future.timeout(deadline);
+            await tester.pumpAndSettle();
+            expect(find.byType(AlertDialog), findsNothing);
+            final snackbar = find.byType(SnackBar);
+            if (feedback == null) {
+              expect(snackbar, findsNothing);
+            } else {
+              expect(find.widgetWithText(SnackBar, feedback), findsOneWidget);
+              scaffoldMessenger.removeCurrentSnackBar();
+              await tester.pumpAndSettle();
+              expect(snackbar, findsNothing);
+            }
+            expect(changes, feedback == null ? 0 : 1);
+            if (fails) {
+              expect(await owner.readBinding(), GeminiAppsBinding.recovery);
+              expect(secure.values, isEmpty);
+            } else {
+              final saved = feedback != null;
+              expect(
+                await store.readSecret(source),
+                saved ? fingerprint : null,
+              );
+              final reading = (await cache.capture()).record;
+              expect(
+                reading?.snapshot.accounts.single.source,
+                saved ? source : null,
+              );
+            }
+          } finally {
+            await owner.cancelPending();
+            if (!release.isCompleted) release.complete();
+            await tester.pumpWidget(const SizedBox.shrink());
+            if (approving.isCompleted)
+              await activityEnded.future.timeout(deadline);
+            showRow.dispose();
+            channels.setMockMethodCallHandler(activityChannel, null);
+            channels.setMockMethodCallHandler(browserChannel, null);
+            browserChannel.setMethodCallHandler(null);
+          }
+        });
+      });
+    }
+
+    testWidgets('Gemini Apps Retry survives rearrangement during recovery', (
+      tester,
+    ) async {
+      await tester.runAsync(() async {
+        const source = ProviderConnectionId.googleGeminiAppsPlan;
+        const deadline = Duration(seconds: 10);
+        const ticket = 'fixture-activity';
+        const activityChannel = MethodChannel(
+          'app.wardpulse/foreground_activity',
+        );
+        const browserChannel = MethodChannel(
+          'app.wardpulse/gemini_apps_import',
+        );
+        final now = DateTime.utc(2026, 12, 3, 8);
+        final confirmedFingerprint = 'a' * 64;
+        final replacementFingerprint = 'b' * 64;
+        final platform = bridge.platform('foreground');
+        final secure = FakeSecureStorage();
+        final store = SecureProviderCredentialStore(
+          storage: secure,
+          platform: platform,
+        );
+        final access = store.credentialAccess(source)!;
+        final cache = ConnectionSnapshotCache(
+          connection: source.storageKey,
+          platform: platform,
+          readCredentialVersion: () => store.readVersion(source),
+        );
+        final owner = GeminiAppsImport(
+          connection: GooglePlanConnection.geminiApps(
+            credentialStore: store,
+            platform: platform,
+            cache: cache,
+          ),
+          access: access,
+          modeAuthority: MemoryDataModeAuthority(),
+          browser: const MethodChannelGeminiAppsBrowser(),
+          clock: () => now,
+        );
+        final connection = providerConnectionCatalog(
+          debugMode: true,
+        ).singleWhere((row) => row.id == source);
+        final channels = tester.binding.defaultBinaryMessenger;
+        final navigation = _GeminiAppsDialogObserver();
+        final rearranged = ValueNotifier(false);
+        final reconciling = Completer<void>();
+        final release = Completer<void>();
+        final recoveryActivityEnded = Completer<void>();
+        var sessions = 0;
+        String? session;
+        String? receipt;
+
+        String reading(String code, String fingerprint) =>
+            'WPG1:${jsonEncode([
+              code,
+              fingerprint,
+              now.millisecondsSinceEpoch,
+              ['0', now.add(const Duration(hours: 1)).millisecondsSinceEpoch],
+              [null, null],
+            ])}';
+
+        Future<GeminiAppsImportAction> preview(
+          GeminiAppsImportIntent intent,
+          String fingerprint,
+        ) async {
+          final action = await owner.begin(intent);
+          await owner.openFirefox(action);
+          receipt = reading(action.code, fingerprint);
+          await owner.paste(action);
+          return action;
+        }
+
+        final row = find.byType(GeminiAppsPlanRow);
+        final binding = find.descendant(
+          of: row,
+          matching: find.byType(FutureBuilder<GeminiAppsBinding>),
+        );
+        Future<void> settleBinding() async {
+          final read = tester.widget<FutureBuilder<GeminiAppsBinding>>(binding);
+          await read.future!.timeout(deadline);
+          await tester.pump();
+        }
+
+        try {
+          await bridge.invoke('test', 'setClock', {
+            'value': now.millisecondsSinceEpoch,
+          });
+          channels.setMockMethodCallHandler(activityChannel, (call) async {
+            switch (call.method) {
+              case 'begin':
+                await bridge.invoke('test', 'setActivity', {'ticket': ticket});
+                return ticket;
+              case 'valid':
+                return call.arguments == ticket;
+              case 'end':
+                await bridge.invoke('test', 'setActivity', {});
+                if (reconciling.isCompleted &&
+                    !recoveryActivityEnded.isCompleted) {
+                  recoveryActivityEnded.complete();
+                }
+                return null;
+              default:
+                throw MissingPluginException();
+            }
+          });
+          channels.setMockMethodCallHandler(browserChannel, (call) async {
+            return switch (call.method) {
+              'begin' => session = 'fixture-browser-${++sessions}',
+              'valid' || 'openFirefox' => call.arguments == session,
+              'paste' => receipt,
+              _ => throw MissingPluginException(),
+            };
+          });
+
+          final connect = await preview(
+            GeminiAppsImportIntent.connect,
+            confirmedFingerprint,
+          );
+          await owner.approve(connect);
+          final confirmedRowId = (await cache.capture()).record!.rowId!;
+          final confirmedVersion = (await access.read())!.version;
+          final reconnect = await preview(
+            GeminiAppsImportIntent.reconnect,
+            replacementFingerprint,
+          );
+          secure.failWrite = true;
+          await expectLater(owner.approve(reconnect), throwsStateError);
+          secure.failWrite = false;
+          expect(await access.isPairedSelectionFenced(), isTrue);
+
+          await tester.pumpWidget(
+            MaterialApp(
+              navigatorObservers: [navigation],
+              home: Scaffold(
+                body: ValueListenableBuilder<bool>(
+                  valueListenable: rearranged,
+                  builder: (context, behindSibling, child) {
+                    const sibling = SizedBox(height: 2000);
+                    return ListView(
+                      children:
+                          behindSibling ? [sibling, child!] : [child!, sibling],
+                    );
+                  },
+                  child: GeminiAppsPlanRow(
+                    connection: connection,
+                    action: owner,
+                    buildControls:
+                        ({leading = const [], required status}) => (
+                          status: status,
+                          actions: leading,
+                        ),
+                    onChanged: () {
+                      rearranged.value = true;
+                      reconciling.complete();
+                      return release.future;
+                    },
+                  ),
+                ),
+              ),
+            ),
+          );
+          await settleBinding();
+          final original = tester.state<State<GeminiAppsPlanRow>>(row);
+          final route = ModalRoute.of(original.context)!;
+          expect(route.isCurrent, isTrue);
+          final retry = find.widgetWithText(TextButton, 'Retry');
+          expect(
+            tester.widget<TextButton>(retry.hitTestable()).onPressed,
+            isNotNull,
+          );
+          await tester.tap(retry);
+          await reconciling.future.timeout(deadline);
+          await tester.pump();
+          expect(original.mounted, isFalse);
+          expect(route.isCurrent, isTrue);
+          expect(navigation.opened.isCompleted, isFalse);
+          expect(sessions, 2);
+
+          rearranged.value = false;
+          await tester.pump();
+          await settleBinding();
+          expect(
+            tester.state<State<GeminiAppsPlanRow>>(row),
+            isNot(same(original)),
+          );
+          final reconnectControl = find.widgetWithText(TextButton, 'Reconnect');
+          final busyDuringRecovery =
+              tester.widget<TextButton>(reconnectControl).onPressed == null;
+
+          release.complete();
+          final dialog = await navigation.opened.future.timeout(deadline);
+          await tester.pump();
+          await tester.pump(dialog.transitionDuration);
+          expect(dialog.isCurrent, isTrue);
+          expect(find.byType(AlertDialog), findsOneWidget);
+          expect(sessions, 3);
+          expect(busyDuringRecovery, isTrue);
+          final code =
+              tester
+                  .widget<Text>(
+                    find.byKey(const ValueKey('gemini-apps-action-code')),
+                  )
+                  .data!;
+          expect(code != reconnect.code, isTrue);
+          expect(find.text('Approve'), findsNothing);
+          await tester.tap(find.text('Open Firefox'));
+          await tester.idle();
+          await tester.pump();
+          receipt = reading(code, replacementFingerprint);
+          await tester.tap(find.text('Paste'));
+          await tester.idle();
+          await tester.pump();
+          final approve = find.widgetWithText(FilledButton, 'Approve');
+          expect(tester.widget<FilledButton>(approve).onPressed, isNotNull);
+          await tester.tap(find.text('Cancel'));
+          await navigation.closed.future.timeout(deadline);
+          await tester.idle();
+          await tester.pump();
+          await settleBinding();
+          await tester.pumpAndSettle();
+          expect(route.isCurrent, isTrue);
+          expect(find.byType(AlertDialog), findsNothing);
+          expect(
+            tester.widget<TextButton>(reconnectControl).onPressed,
+            isNotNull,
+          );
+          expect(await access.isPairedSelectionFenced(), isFalse);
+          final restored = (await access.read())!;
+          expect(restored.version.sameCache(confirmedVersion), isTrue);
+          expect(restored.version.revision, confirmedVersion.revision);
+          expect(restored.value == confirmedFingerprint, isTrue);
+          expect((await cache.capture()).record!.rowId, confirmedRowId);
+        } finally {
+          try {
+            final cancellation = owner.cancelPending();
+            if (!release.isCompleted) release.complete();
+            await cancellation;
+            await tester.pumpWidget(const SizedBox.shrink());
+            if (reconciling.isCompleted) {
+              await recoveryActivityEnded.future.timeout(deadline);
+            }
+          } finally {
+            rearranged.dispose();
+            channels.setMockMethodCallHandler(activityChannel, null);
+            channels.setMockMethodCallHandler(browserChannel, null);
+            browserChannel.setMethodCallHandler(null);
+          }
+        }
+      });
+    });
+
+    for (final path in ['refresh', 'retained', 'scheduled']) {
+      final retireAccepted = path == 'retained';
+      final scheduled = path == 'scheduled';
+      testWidgets(
+        switch (path) {
+          'retained' =>
+            'paired cleanup waits for retained reads and finishes while Wear is pending',
+          'scheduled' =>
+            'paired cleanup and Activity release finish while scheduled Wear readiness is held',
+          _ =>
+            'paired cleanup waits for the current load after refresh supersedes reconciliation',
+        },
+        (tester) async {
+          await tester.runAsync(() async {
+            const gemini = ProviderConnectionId.googleGeminiAppsPlan;
+            const sibling = ProviderConnectionId.googleAntigravityPlan;
+            const deadline = Duration(seconds: 10);
+            const activity = MethodChannelForegroundActivity();
+            const activityChannel = MethodChannel(
+              'app.wardpulse/foreground_activity',
+            );
+            final secure = FakeSecureStorage()..serializeOperations = true;
+            final platform = bridge.platform('foreground');
+            final store = SecureProviderCredentialStore(
+              storage: secure,
+              platform: platform,
+            );
+            final authority = MethodChannelDataModeAuthority(
+              platform: platform,
+            );
+            final sample = DashboardSnapshot.fromJsonString(
+              File(
+                '../../fixtures/snapshots/dashboard_google.json',
+              ).readAsStringSync(),
+            );
+            final replacementAt = sample.generatedAt.add(
+              const Duration(minutes: 1),
+            );
+            Future<bool> storeReport(
+              ProviderConnectionId source, {
+              DateTime? observedAt,
+            }) async {
+              final cache = ConnectionSnapshotCache(
+                connection: source.storageKey,
+                platform: platform,
+                readCredentialVersion: () => store.readVersion(source),
+              );
+              final account = ProviderSnapshot.fromJson({
+                ...sample.accounts.single.toJson(),
+                'connection': source.storageKey,
+                if (observedAt != null)
+                  'lastSuccessfulSyncAt': observedAt.toIso8601String(),
+              });
+              final report = sample.withAccounts([account]);
+              return cache.store(
+                observedAt == null
+                    ? report
+                    : DashboardSnapshot.fromJson({
+                      ...report.toJson(),
+                      'generatedAt': observedAt.toIso8601String(),
+                    }),
+                (await store.readVersion(source))!,
+              );
+            }
+
+            for (final source in [gemini, sibling]) {
+              await store.writeSecret(source, 'local-test@example.invalid');
+              expect(await storeReport(source), isTrue);
+            }
+            String slot(ProviderConnectionId source) =>
+                secure.values.keys.singleWhere(
+                  (key) => key.startsWith(
+                    'wardpulse.connection.${source.storageKey}.',
+                  ),
+                );
+            final retiredSlot = slot(gemini);
+            final siblingSlot = slot(sibling);
+            final connection = GooglePlanConnection.geminiApps(
+              credentialStore: store,
+              platform: platform,
+            );
+            final action = GeminiAppsImport(
+              connection: connection,
+              access: store.credentialAccess(gemini)!,
+              modeAuthority: authority,
+              browser: const MethodChannelGeminiAppsBrowser(),
+              activity: activity,
+            );
+            final repository = connection.cachedRepository(
+              fallback: GooglePlanConnection.antigravity(
+                credentialStore: store,
+                platform: platform,
+                runCommand: (_) => throw StateError('Unexpected CLI command.'),
+              ).cachedRepository(
+                fallback: const NoProvidersDashboardRepository(),
+              ),
+            );
+            final firstPublished = Completer<void>();
+            final siblingPublished = Completer<DashboardSnapshot>();
+            bool currentSibling(DashboardSnapshot snapshot) =>
+                snapshot.accounts.length == 1 &&
+                snapshot.accounts.single.source == sibling &&
+                (!retireAccepted ||
+                    snapshot.accounts.single.lastSuccessfulSyncAt ==
+                        replacementAt);
+            final watch =
+                _FakeWatchSyncService()
+                  ..established = false
+                  // Leave an owed summary for the scheduled tick, even when
+                  // the Plan repositories only read their caches.
+                  ..fail = scheduled
+                  ..onSync = (snapshot) {
+                    if (!firstPublished.isCompleted) {
+                      firstPublished.complete();
+                    } else if (!siblingPublished.isCompleted &&
+                        currentSibling(snapshot)) {
+                      siblingPublished.complete(snapshot);
+                    }
+                  };
+            final enteredReconciliation = Completer<void>();
+            final releaseReconciliation = Completer<void>();
+            final enteredSiblingRead = Completer<void>();
+            final releaseSiblingRead = Completer<void>();
+            final deleteQueued = Completer<bool>();
+            final deleteStarted = Completer<void>();
+            final releaseDelete = Completer<void>();
+            final releaseLauncher = Completer<void>();
+            final launcherPublished = Completer<DashboardSnapshot>();
+            final wearWaiting = Completer<void>();
+            final releaseWear = Completer<void>();
+            final scheduledDrop = Completer<DashboardSnapshot>();
+            final scheduler = _ManualProviderSyncScheduler();
+            var siblingReadFinished = false;
+            final widgetSync = _FakePhoneWidgetSyncService();
+            const publication = MethodChannel(
+              'app.wardpulse/widget_publication',
+            );
+            final messenger = tester.binding.defaultBinaryMessenger;
+            Future<void>? recovery;
+            Future<void>? refreshing;
+            String? activityTicket;
+            var nextActivity = 0;
+            try {
+              messenger.setMockMethodCallHandler(activityChannel, (call) async {
+                switch (call.method) {
+                  case 'begin':
+                    if (activityTicket != null) return null;
+                    final ticket =
+                        activityTicket = 'recovery-${++nextActivity}';
+                    await bridge.invoke('test', 'setActivity', {
+                      'ticket': ticket,
+                    });
+                    return ticket;
+                  case 'valid':
+                    return activityTicket != null &&
+                        call.arguments == activityTicket;
+                  case 'end':
+                    if (call.arguments == activityTicket) {
+                      activityTicket = null;
+                      await bridge.invoke('test', 'setActivity', {});
+                    }
+                    return null;
+                  default:
+                    throw MissingPluginException();
+                }
+              });
+              await tester.pumpWidget(
+                WardPulseApp(
+                  repository: repository,
+                  credentialStore: store,
+                  phoneWidgetSyncService: widgetSync,
+                  watchSyncService: watch,
+                  syncScheduler: scheduler,
+                  modeAuthority: authority,
+                  scheduleHeadlessSync: (_) async {},
+                ),
+              );
+              await firstPublished.future.timeout(deadline);
+              watch.established = true;
+              await tester.tap(find.text('Providers'));
+              await tester.pump();
+              final screen = tester.widget<ProvidersScreen>(
+                find.byType(ProvidersScreen),
+              );
+              if (scheduled) {
+                watch.fail = false;
+                watch.onDrop = scheduledDrop.complete;
+                watch.beforeSync = () {
+                  watch.beforeSync = null;
+                  wearWaiting.complete();
+                  return releaseWear.future;
+                };
+                scheduler.tick();
+                await wearWaiting.future.timeout(deadline);
+              }
+              widgetSync.beforeLoad = () {
+                widgetSync.beforeLoad = null;
+                enteredReconciliation.complete();
+                return releaseReconciliation.future;
+              };
+              secure.onDeleteQueued = (key) {
+                if (key == retiredSlot) {
+                  deleteQueued.complete(siblingReadFinished);
+                }
+              };
+              secure.beforeDelete = (key) async {
+                if (key != retiredSlot) return;
+                deleteStarted.complete();
+                await releaseDelete.future;
+              };
+              final disconnect = action.disconnect(
+                onSelectionChanged: screen.onGeminiAppsChanged!,
+              );
+              recovery = disconnect;
+              Future<void> finishRecovery() async {
+                releaseDelete.complete();
+                await disconnect.timeout(deadline);
+                expect(secure.values.containsKey(retiredSlot), isFalse);
+                expect(activityTicket, isNull);
+                expect(releaseWear.isCompleted, isFalse);
+                final siblingTicket = await activity.begin();
+                expect(siblingTicket, isNotNull);
+                await activity.end(siblingTicket!);
+              }
+
+              await enteredReconciliation.future.timeout(deadline);
+              Future<void> holdSiblingRead(String key) async {
+                if (key != siblingSlot || enteredSiblingRead.isCompleted)
+                  return;
+                enteredSiblingRead.complete();
+                await releaseSiblingRead.future;
+                siblingReadFinished = true;
+              }
+
+              Future<void>? retired;
+              if (!scheduled) {
+                await tester.pump();
+                final load =
+                    tester
+                        .widget<FutureBuilder<DashboardSnapshot>>(
+                          find.byType(FutureBuilder<DashboardSnapshot>),
+                        )
+                        .future!;
+                retired = expectLater(
+                  load,
+                  throwsA(
+                    isA<DashboardLoadException>().having(
+                      (error) => error.details,
+                      'details',
+                      'Connection changed during refresh.',
+                    ),
+                  ),
+                );
+              }
+
+              if (retireAccepted) {
+                watch.beforeSync = () {
+                  if (!wearWaiting.isCompleted) wearWaiting.complete();
+                  return releaseWear.future;
+                };
+                widgetSync.input = const PhoneWidgetPublicationInput(load: 1);
+                widgetSync.beforeSync = (snapshot) async {
+                  if (currentSibling(snapshot)) await releaseLauncher.future;
+                };
+                widgetSync.onSync = (snapshot) {
+                  if (currentSibling(snapshot) &&
+                      !launcherPublished.isCompleted) {
+                    launcherPublished.complete(snapshot);
+                  }
+                };
+                var retires = true;
+                var replacedSibling = false;
+                messenger.setMockMethodCallHandler(publication, (call) async {
+                  if (call.method != 'accept') throw MissingPluginException();
+                  if (retires) {
+                    retires = false;
+                    replacedSibling = await storeReport(
+                      sibling,
+                      observedAt: replacementAt,
+                    );
+                    secure.beforeRead = holdSiblingRead;
+                  }
+                  return true;
+                });
+                releaseReconciliation.complete();
+                await retired!.timeout(deadline);
+                expect(replacedSibling, isTrue);
+              } else {
+                secure.beforeRead = holdSiblingRead;
+                if (!scheduled) {
+                  refreshing = screen.onRefresh();
+                  await enteredSiblingRead.future.timeout(deadline);
+                }
+                releaseReconciliation.complete();
+                await retired?.timeout(deadline);
+              }
+              await enteredSiblingRead.future.timeout(deadline);
+              await tester.idle();
+              expect(deleteQueued.isCompleted, isFalse);
+              expect(activityTicket, isNotNull);
+              releaseSiblingRead.complete();
+              if (retireAccepted) await wearWaiting.future.timeout(deadline);
+              expect(await deleteQueued.future.timeout(deadline), isTrue);
+              await deleteStarted.future.timeout(deadline);
+              expect(secure.values.containsKey(retiredSlot), isTrue);
+              if (retireAccepted) {
+                expect(launcherPublished.isCompleted, isFalse);
+                releaseLauncher.complete();
+                expect(
+                  (await launcherPublished.future.timeout(
+                    deadline,
+                  )).accounts.single.lastSuccessfulSyncAt,
+                  replacementAt,
+                );
+                await finishRecovery();
+                expect(siblingPublished.isCompleted, isFalse);
+                releaseWear.complete();
+              }
+              final published = await siblingPublished.future.timeout(deadline);
+              expect(published.accounts.single.source, sibling);
+              if (scheduled) {
+                await finishRecovery();
+                releaseWear.complete();
+                final stale = await scheduledDrop.future.timeout(deadline);
+                expect(
+                  stale.accounts.map((account) => account.source),
+                  contains(gemini),
+                );
+              }
+            } finally {
+              for (final release in [
+                releaseReconciliation,
+                releaseSiblingRead,
+                releaseDelete,
+                releaseLauncher,
+                releaseWear,
+              ]) {
+                if (!release.isCompleted) release.complete();
+              }
+              try {
+                await refreshing;
+                await recovery;
+              } finally {
+                await tester.pumpWidget(const SizedBox());
+                await scheduler.dispose();
+                messenger.setMockMethodCallHandler(activityChannel, null);
+                if (retireAccepted) {
+                  messenger.setMockMethodCallHandler(publication, null);
+                }
+                await bridge.invoke('test', 'setActivity', {});
+              }
+            }
+          });
+        },
+        timeout: const Timeout(Duration(seconds: 60)),
+      );
+    }
 
     for (final (label, automatic) in [
       ('a due tick', true),
@@ -13646,6 +14464,21 @@ DashboardSnapshot _alertTestSnapshot({
       );
 }
 
+class _GeminiAppsDialogObserver extends NavigatorObserver {
+  final opened = Completer<DialogRoute<void>>();
+  final closed = Completer<void>();
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (route is DialogRoute<void>) opened.complete(route);
+  }
+
+  @override
+  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (route is DialogRoute<void>) closed.complete();
+  }
+}
+
 class _MemoryRecoveryNotificationStore
     implements RecoveryNotificationPreferenceStore {
   bool enabled = true;
@@ -13900,6 +14733,7 @@ class _FakeWatchSyncService implements WatchSyncService {
 
   /// Summaries the native ownership check dropped after readiness.
   final dropped = <DashboardSnapshot>[];
+  void Function(DashboardSnapshot)? onDrop;
 
   /// Native resumes of pending or owed publication.
   var resumes = 0;
@@ -13920,6 +14754,7 @@ class _FakeWatchSyncService implements WatchSyncService {
     if (isCurrent != null && !await isCurrent()) {
       // Native refuses it as superseded.
       dropped.add(snapshot);
+      onDrop?.call(snapshot);
       throw const WatchSummarySuperseded();
     }
     syncedSnapshots.add(snapshot);
@@ -13994,6 +14829,9 @@ class _FakePhoneWidgetSyncService implements PhoneWidgetSyncService {
   /// owns the launcher.
   var refusals = 0;
   PhoneWidgetPublicationInput input = PhoneWidgetPublicationInput.unordered;
+  Future<void> Function()? beforeLoad;
+  Future<void> Function(DashboardSnapshot)? beforeSync;
+  void Function(DashboardSnapshot)? onSync;
 
   @override
   Future<bool> sync(
@@ -14001,10 +14839,12 @@ class _FakePhoneWidgetSyncService implements PhoneWidgetSyncService {
     PhoneWidgetPreferences preferences, {
     PhoneWidgetSyncGuard? isCurrent,
   }) async {
+    if (beforeSync case final hold?) await hold(snapshot);
     if (isCurrent != null && !await isCurrent()) return false;
     syncedSnapshots.add(snapshot);
     syncedPreferences.add(preferences);
     syncedInputs.add(PhoneWidgetPublicationInput.current);
+    onSync?.call(snapshot);
     if (fail) throw StateError('Widget unavailable');
     if (refusals == 0) return true;
     refusals--;
@@ -14012,7 +14852,10 @@ class _FakePhoneWidgetSyncService implements PhoneWidgetSyncService {
   }
 
   @override
-  Future<PhoneWidgetPublicationInput> beginLoad() async => input;
+  Future<PhoneWidgetPublicationInput> beginLoad() async {
+    if (beforeLoad case final hold?) await hold();
+    return input;
+  }
 
   /// The shared revision a native authority last settled; each save advances
   /// it. Null without a native authority, whose saves settle no revision.

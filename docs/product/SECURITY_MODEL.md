@@ -277,16 +277,26 @@ transaction over network waits.
 
 ## Google Plan handoffs
 
-- Each staged action binds one normalized observation to the selected account and
-  source generation. Reconnect retires the previous scope. Browser and CLI results
-  require the active request and an Activity-owned fetch at admission and publication.
-  Ambiguous accounts and old or replayed results supply no new data.
-- The Gemini Apps prototype runs only from a browser action on the visible top-level
-  `https://gemini.google.com/usage` page. Temporary `activeTab` access and isolated
-  `scripting` preserve frame and content security restrictions. Sign-in and cookies
-  stay in the browser. The extension verifies the current document and gives only
-  account scope, observation time, used percentages and verified resets to its private
-  result page. The in-memory receipt can be consumed once.
+- An explicit Firefox extension action uses temporary `activeTab` access and isolated
+  `scripting` on the visible top-level `https://gemini.google.com/usage` page. The
+  extension checks the document ID, visible account and window evidence. Keep sign-in,
+  cookies, the raw account marker and page contents in the browser. Preserve browser
+  frame and content security restrictions.
+- The private preview issues a `WPG1` receipt of at most 1,024 UTF-8 bytes for up to
+  two minutes from capture. The receipt carries the temporary action code and a
+  SHA-256 digest of the UTF-8 source key, a newline and the visible account identifier.
+  Keep receipts, codes and raw account markers out of logs, artifacts and remote URLs.
+- In Android Debug Live, an explicit Paste reads one bounded plain-text clipboard item.
+  Check the code, receipt age and scope before preview. The extension verifies its
+  browser document. Treat pasted data as untrusted. Android approval consumes the
+  current action once and authorizes import of the previewed windows and fingerprint.
+  Refresh requires the bound fingerprint. Reconnect can establish a replacement scope
+  after approval. A canceled or invalid reading preserves the previous good report.
+- Staging and publication use existing foreground, Live mode and source-generation
+  checks. Success requires a stored current report. Reconnect and Disconnect retire
+  the old source generation. Only compatible normalized metrics travel through the
+  existing widget and Wear paths. Keep codes, receipts and account identifiers off
+  those surfaces.
 - The Debug Antigravity prototype targets the unmodified Android ARM64 CLI through
   the Termux foreground-action bridge for the fixed `agy usage --json` command. The
   CLI owns sign-in. The bridge gives the explicit one-shot PendingIntent only to
@@ -296,8 +306,9 @@ transaction over network waits.
   readings to its caller. The signed-in decoder remains gated.
   Keep CLI credentials, raw output and account identifiers out of diagnostics and
   Wear payloads.
-- The shipped routes schedule no collection and accept no external callbacks. See the
-  [pending Android and account gates](PROVIDER_REPORTING.md#google-plan-allowances).
+- Gemini Apps collection starts with an explicit foreground import in Debug Live.
+  Ordinary loads use the cache. Antigravity's phone route remains closed.
+  See the [pending Android and account gates](PROVIDER_REPORTING.md#google-plan-allowances).
 
 ## DeepSeek Prepaid Wallet
 

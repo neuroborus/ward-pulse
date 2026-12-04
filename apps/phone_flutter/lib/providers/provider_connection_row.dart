@@ -122,6 +122,21 @@ class ProviderConnectionRow extends StatelessWidget {
   }
 }
 
+/// Labeled actions shared by connection rows.
+class ConnectionActionButtons extends StatelessWidget {
+  const ConnectionActionButtons(this.actions, {super.key});
+
+  final Map<String, VoidCallback?> actions;
+
+  @override
+  Widget build(BuildContext context) => Wrap(
+    children: [
+      for (final MapEntry(:key, :value) in actions.entries)
+        TextButton(onPressed: value, child: Text(key)),
+    ],
+  );
+}
+
 /// Spinner sized for a catalog row status.
 class RowProgress extends StatelessWidget {
   const RowProgress();

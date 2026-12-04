@@ -64,6 +64,9 @@ public final class ConnectionCacheEngineTest {
         cancellationAndMigration(); corruptionAndFailures(); identityAndAggregate(); fetchExclusion(); cleanupAcknowledgement(); supersededCancellation(); failedCommitMemoryCannotActivate(); siblingWritesCannotActivateCandidate(); emptyPriorStateSurvivesSiblingWrite(); activeBackupCleanupProtection(); timestampPrecisionAndLegacyUpgrade(); rejectionLifecycle(); rejectionOwnership(); noticeFailures(); noticeMetadataValidation();
         verifiedReconnectRetiresNotice(); failedReconnectReportPreservesConfirmedState();
         failedSnapshotTransactionsRetainConfirmedPair();
+        pairedSelectionFailureRecovery();
+        pairedSelectionRefreshOrdering();
+        pairedSelectionFailedRefreshOrdering();
         failedFirstLegacyCleanupRetainsEmptyState();
         claudePlanRetirement();
         failedClaudePlanRetirementFences();
@@ -127,6 +130,229 @@ public final class ConnectionCacheEngineTest {
         switchMode(engine, "ui", "live");
         check(!engine.admitForegroundSelection(connection, 0L, pending, activity::get, launch)
             && !launched.get(), "Returning to Live cannot revive an earlier attempt.");
+    }
+
+    static void pairedSelectionFailureRecovery() {
+        String connection = "google.gemini-apps.plan";
+        String prefix = connection + ".";
+        String candidate = "b".repeat(64);
+        for (boolean failActivation : new boolean[]{false, true}) {
+            Disk disk = new Disk();
+            ConnectionCacheEngine engine = new ConnectionCacheEngine(disk);
+            engine.initializeMode(false);
+            AtomicBoolean activity = new AtomicBoolean(true);
+            Map<String, String> original = version(login(engine, connection));
+            check(engine.writeSnapshot(connection, original, "confirmed", 1000000L), "Warm pair is durable.");
+            String slot = disk.data.get(prefix + "slot");
+            String originalRow = (String) engine.readSnapshotPair(connection, original).get("rowId");
+            Map<String, String> expected = new HashMap<>(original);
+            expected.put("reconnectMode", "active");
+
+            AtomicReference<Map<String, Object>> staged = new AtomicReference<>();
+            AtomicReference<Exception> reserveFailure = new AtomicReference<>();
+            disk.fail = !failActivation;
+            engine.acquire("ui", connection, "replaceSelection", expected, null, 0L, null,
+                    activity::get, staged::set, reserveFailure::set);
+            if (failActivation) {
+                check(staged.get() != null, "Reservation stages a slot while preserving the original pair.");
+                disk.fail = true;
+                boolean failed = false;
+                try {
+                    engine.finish("ui", connection, (String) staged.get().get("lease"), "activate",
+                            candidate, "candidate", 2000000L);
+                } catch (IllegalStateException expectedFailure) { failed = true; }
+                check(failed, "Paired activation fails as a single commit.");
+            } else {
+                check(staged.get() == null && reserveFailure.get() != null, "Reservation failure grants no slot.");
+            }
+            check(slot.equals(disk.data.get(prefix + "slot")) && ID.equals(disk.data.get(prefix + "identity"))
+                    && "confirmed".equals(disk.data.get(prefix + "snapshot")), "The last confirmed pair stays on disk.");
+            check(engine.isPairedSelectionFenced(connection) && !engine.valid(connection, original)
+                    && !engine.admitForegroundSelection(connection, 0L, expected, activity::get, () -> {}),
+                    "The fenced source cannot admit a report while recovery is outstanding.");
+            Map<String, String> fenceProof = engine.pairedSelectionExclusion(connection, 0L);
+            check(fenceProof != null && !engine.readSnapshotPair(connection, original).containsKey("snapshot")
+                    && !engine.writeSnapshot(connection, original, "candidate", 2000000L),
+                    "The fence excludes the source from both cache reads and writes.");
+            engine.clearSnapshot(connection, null);
+            disk.fail = false;
+            Map<String, String> siblingVersion = version(login(engine, C));
+            check(engine.writeSnapshot(C, siblingVersion, "sibling", 2000000L)
+                    && "confirmed".equals(disk.data.get(prefix + "snapshot")), "Sibling writes preserve the old pair.");
+            Map<String, Map<String, String>> fencedAggregate = Map.of(connection, fenceProof, C, siblingVersion);
+            check(engine.validAll(fencedAggregate), "The exclusion proof admits an aggregate with only the sibling report.");
+            if (!failActivation) {
+                disk.fail = true;
+                AtomicReference<Exception> retryFailure = new AtomicReference<>();
+                engine.acquire("ui", connection, "retryPairedSelection", null, null, 0L, null,
+                        activity::get, ignored -> {}, retryFailure::set);
+                check(retryFailure.get() != null && engine.isPairedSelectionFenced(connection),
+                        "A failed retry leaves the source fenced.");
+                disk.fail = false;
+            }
+            String recovery = failActivation ? "retirePairedSelection" : "retryPairedSelection";
+            AtomicReference<Map<String, Object>> recovered = new AtomicReference<>();
+            engine.acquire("ui", connection, recovery, null, null, 0L, null, activity::get,
+                    recovered::set, error -> { throw new RuntimeException(error); });
+            check(!engine.isPairedSelectionFenced(connection) && !engine.validAll(fencedAggregate),
+                    "Successful recovery clears the fence and retires its exclusion proof.");
+            Map<String, Object> lease = recovered.get();
+            if (failActivation) {
+                check("deleted".equals(lease.get("mode")) && lease.get("slot") == null
+                        && lease.get("snapshot") == null && ((List<?>) lease.get("cleanupSlots")).contains(slot),
+                        "Disconnect commits retirement and queues the old slot before cleanup.");
+                check(((List<?>) lease.get("cleanupSlots")).contains(staged.get().get("writeSlot")),
+                        "The abandoned candidate slot is also queued for cleanup.");
+            } else {
+                check(originalRow.equals(engine.readSnapshotPair(connection, original).get("rowId")),
+                        "Retry restores the same confirmed row under its original credential.");
+            }
+            engine.finish("ui", connection, (String) lease.get("lease"), "release", null);
+            if (!failActivation) {
+                Map<String, Object> read = acquire(engine, "ui", connection, "read", null);
+                @SuppressWarnings("unchecked")
+                Map<String, String> repairedProof = (Map<String, String>) read.get("pairedSelectionExclusion");
+                check(repairedProof != null, "A repaired selection carries proof for an unreadable secure slot.");
+                engine.finish("ui", connection, (String) read.get("lease"), "release", null);
+                Map<String, Map<String, String>> repairedAggregate = Map.of(connection, repairedProof, C, siblingVersion);
+                check(engine.validAll(repairedAggregate), "A failed secure read after Retry can still publish the sibling.");
+                Map<String, String> mismatchedProof = new HashMap<>(repairedProof);
+                mismatchedProof.put("revision", siblingVersion.get("revision"));
+                check(!engine.validAll(Map.of(connection, mismatchedProof)),
+                        "A repaired proof cannot exclude a different source version.");
+                read = acquire(engine, "ui", connection, "read", null);
+                engine.finish("ui", connection, (String) read.get("lease"), "confirm", ID);
+                check(!engine.validAll(repairedAggregate) && engine.validAll(Map.of(connection, original, C, siblingVersion)),
+                        "A successful secure read retires the exclusion and admits both sources.");
+
+                engine.acquire("ui", connection, "replaceSelection", expected, null, 0L, null,
+                        activity::get, staged::set, error -> { throw new RuntimeException(error); });
+                activity.set(false);
+                Map<String, Object> retired = engine.finish("ui", connection, (String) staged.get().get("lease"),
+                        "activate", candidate, "candidate", 2000000L);
+                check(Boolean.TRUE.equals(retired.get("activityRetired"))
+                        && originalRow.equals(engine.readSnapshotPair(connection, original).get("rowId")),
+                        "Retiring the Activity before activation leaves the confirmed pair intact.");
+                activity.set(true);
+
+                engine.acquire("ui", connection, "replaceSelection", expected, null, 0L, null,
+                        activity::get, staged::set, error -> { throw new RuntimeException(error); });
+                engine.clearSnapshot(connection, original);
+                boolean superseded = false;
+                try {
+                    engine.finish("ui", connection, (String) staged.get().get("lease"), "activate",
+                            candidate, "candidate", 2000000L);
+                } catch (IllegalStateException expectedFailure) { superseded = true; }
+                check(superseded && slot.equals(disk.data.get(prefix + "slot"))
+                        && !engine.isPairedSelectionFenced(connection),
+                        "A changed cache epoch retires the admitted activation while leaving the credential intact.");
+            }
+        }
+    }
+
+    private static Map<String, Object> activatePairedSelection(ConnectionCacheEngine engine, String connection) {
+        Map<String, String> expected = version(login(engine, connection));
+        expected.put("reconnectMode", "active");
+        AtomicReference<Map<String, Object>> staged = new AtomicReference<>();
+        engine.acquire("ui", connection, "replaceSelection", expected, null, 0L, null,
+                () -> true, staged::set, error -> { throw new AssertionError(error); });
+        return engine.finish("ui", connection, (String) staged.get().get("lease"),
+                "activate", ID, "initial", 2000000L);
+    }
+
+    static void pairedSelectionRefreshOrdering() {
+        String connection = "google.gemini-apps.plan";
+        for (boolean correctedClock : new boolean[]{false, true}) {
+            long[] now = {3000L};
+            Disk disk = new Disk();
+            ConnectionCacheEngine engine = new ConnectionCacheEngine(disk, () -> now[0]);
+            engine.initializeMode(false);
+            Map<String, Object> initial = activatePairedSelection(engine, connection);
+            Map<String, String> bound = version(initial);
+            String initialRow = (String) initial.get("rowId");
+            check(initialRow != null && initialRow.equals(engine.readSnapshotPair(connection, bound).get("rowId"))
+                    && "2000000".equals(disk.data.get(connection + ".snapshotAt")),
+                    "Paired activation returns the durable first row and preserves the capture time.");
+
+            // Restart so the first refresh depends on the persisted activation clock.
+            now[0] = correctedClock ? 2500L : 3100L;
+            engine = new ConnectionCacheEngine(disk, () -> now[0]);
+            engine.initializeMode(false);
+            Map<String, Object> coldRead = acquire(engine, "ui", connection, "read", null);
+            @SuppressWarnings("unchecked")
+            Map<String, String> readExclusion = (Map<String, String>) coldRead.get("pairedSelectionExclusion");
+            check(readExclusion != null && engine.validAll(Map.of(connection, readExclusion)),
+                    "A normally bound pair after restart supplies proof to exclude only its own unreadable selection.");
+            engine.finish("ui", connection, (String) coldRead.get("lease"), "confirm", ID);
+            check(!engine.validAll(Map.of(connection, readExclusion)),
+                    "Confirming that secure slot retires the exclusion.");
+            AtomicReference<Map<String, Object>> fetched = new AtomicReference<>();
+            engine.acquireFetch("ui", connection, 0L, fetched::set, error -> { throw new AssertionError(error); });
+            String ticket = (String) fetched.get().get("fetchTicket");
+            Map<String, Object> stamp = engine.stampFetch("ui", connection, ticket, bound);
+            check(Long.valueOf(correctedClock ? 1L : 0L).equals(stamp.get("era")),
+                    "The first refresh detects rollback between capture time and the persisted activation clock.");
+            Map<String, Object> write = engine.writeSnapshotOrdered("ui", connection, bound,
+                    "older-observation", 1000000L, (String) stamp.get("stamp"), 0L, () -> true);
+            Map<String, Object> row = engine.readSnapshotPair(connection, bound, true, 0L);
+            if (correctedClock) {
+                check("stored".equals(write.get("status")) && write.get("rowId") != null
+                        && write.get("rowId").equals(row.get("rowId"))
+                        && "older-observation".equals(row.get("snapshot")),
+                        "A later native era accepts and retains the lower observation timestamp.");
+            } else {
+                check("older".equals(write.get("status")) && initialRow.equals(row.get("rowId"))
+                        && "initial".equals(row.get("snapshot")),
+                        "A lower observation timestamp cannot replace a row within the same era.");
+            }
+            engine.releaseFetch("ui", connection, ticket);
+            if (correctedClock) continue;
+
+            engine.acquireFetch("ui", connection, null, fetched::set, error -> { throw new AssertionError(error); });
+            String unscopedTicket = (String) fetched.get().get("fetchTicket");
+            String unscopedStamp = (String) engine.stampFetch("ui", connection, unscopedTicket, bound).get("stamp");
+            Map<String, Object> unscopedWrite = engine.writeSnapshotOrdered("ui", connection, bound,
+                    "unscoped", 2100000L, unscopedStamp, 0L, () -> true);
+            check("superseded".equals(unscopedWrite.get("status")),
+                    "A selection-bound write requires a fetch stamp from the admitted Live generation.");
+            engine.releaseFetch("ui", connection, unscopedTicket);
+        }
+    }
+
+    static void pairedSelectionFailedRefreshOrdering() {
+        String connection = "google.gemini-apps.plan";
+        long[] now = {3000L};
+        Disk disk = new Disk();
+        ConnectionCacheEngine engine = new ConnectionCacheEngine(disk, () -> now[0]);
+        engine.initializeMode(false);
+        Map<String, Object> initial = activatePairedSelection(engine, connection);
+        Map<String, String> bound = version(initial);
+        String initialRow = (String) initial.get("rowId");
+        AtomicReference<Map<String, Object>> fetched = new AtomicReference<>();
+        engine.acquireFetch("ui", connection, 0L, fetched::set, error -> { throw new AssertionError(error); });
+        String earlierTicket = (String) fetched.get().get("fetchTicket");
+        String earlierStamp = (String) engine.stampFetch("ui", connection, earlierTicket, bound).get("stamp");
+        engine.releaseFetch("ui", connection, earlierTicket);
+
+        now[0] = 2500L;
+        engine.acquireFetch("ui", connection, 0L, fetched::set, error -> { throw new AssertionError(error); });
+        String ticket = (String) fetched.get().get("fetchTicket");
+        Map<String, Object> stamp = engine.stampFetch("ui", connection, ticket, bound);
+        check(Long.valueOf(1L).equals(stamp.get("era")), "Refresh is stamped in the post-rollback era.");
+        disk.fail = true;
+        Map<String, Object> failed = engine.writeSnapshotOrdered("ui", connection, bound,
+                "uncommitted", 1000000L, (String) stamp.get("stamp"), 0L, () -> true);
+        disk.fail = false;
+        Map<String, Object> retained = engine.readSnapshotPair(connection, bound, true, 0L);
+        check("storageFailure".equals(failed.get("status")) && Long.valueOf(0L).equals(retained.get("minimumEra"))
+                && initialRow.equals(retained.get("rowId"))
+                && engine.validAll(Map.of(connection, bound), Map.of(),
+                    Map.of(connection, Map.of("era", 0L, "generatedAt", 2000000L, "rowId", initialRow)), Map.of()),
+                "Failed post-rollback Refresh leaves the confirmed row eligible for publication.");
+        check("superseded".equals(engine.writeSnapshotOrdered("ui", connection, bound,
+                "late", 2100000L, earlierStamp, 0L, () -> true).get("status")),
+                "The retained row does not reopen writes from an older era.");
+        engine.releaseFetch("ui", connection, ticket);
     }
 
     static void automaticOwnershipFollowsCredential() {

@@ -538,11 +538,19 @@ final class _GeminiCases {
 
   Future<void> _expectSyntheticProviders() async {
     await ui._openProviders();
-    expect(
-      tester.widget<ProvidersScreen>(ui._providers).geminiMonitoringAction,
-      isNull,
-    );
+    final providers = tester.widget<ProvidersScreen>(ui._providers);
+    expect(providers.geminiMonitoringAction, isNull);
+    expect(providers.geminiAppsImport, isNull);
     await _expectNoDashboardReport();
+    final dashboard = tester.widget<DashboardScreen>(
+      find.byType(DashboardScreen),
+    );
+    expect(
+      dashboard.snapshot.accounts.any(
+        (account) => account.source == _geminiAppsSource,
+      ),
+      isFalse,
+    );
   }
 
   Future<void> _expectNoDashboardReport() async {

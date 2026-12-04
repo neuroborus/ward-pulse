@@ -451,6 +451,7 @@ final class ConnectionSnapshotCache {
     CredentialVersion version, {
     ConnectionFetchStamp? fetchStamp,
     ForegroundActivityProof? activity,
+    bool requireSelection = false,
   }) async {
     if (!owns(snapshot))
       throw const FormatException('Invalid connection snapshot.');
@@ -461,6 +462,7 @@ final class ConnectionSnapshotCache {
         'ordered': true,
         if (fetchStamp != null) 'stamp': fetchStamp.token,
         if (activity != null) 'activityTicket': activity.ticket,
+        if (requireSelection) 'requireSelection': true,
         'snapshot':
             connection == 'cursor.platform'
                 ? jsonEncode({

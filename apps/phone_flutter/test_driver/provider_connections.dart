@@ -19,6 +19,13 @@ Future<void> main() => integrationDriver(
         'gemini-cancel-deny-and-duplicate-result',
         'gemini-account-mismatch',
         'gemini-connect-request-history',
+        'gemini-apps-connect-preview-and-shared-plan-controls',
+        'gemini-apps-refresh-scope-and-storage-failure',
+        'gemini-apps-admitted-cancel-retains-the-pair',
+        'gemini-apps-commit-reconciles-after-dialog-cancel',
+        'gemini-apps-expiry-mode-and-activity-retirement',
+        'gemini-apps-same-scope-reconnect-and-replay-fence',
+        'gemini-apps-import-keeps-sibling-network-quiet',
       ],
       'relaunch' => const [
         'startup-cache',
@@ -43,6 +50,8 @@ Future<void> main() => integrationDriver(
         'gemini-mode-retirement-no-requests',
         'gemini-replacement-retires-report-before-project-mismatch',
         'gemini-disconnect-retires-pending-action-and-report',
+        'gemini-apps-cold-relaunch-from-cache',
+        'gemini-apps-import-keeps-sibling-network-quiet',
       ],
       _ => throw const FormatException('Unknown provider connection phase.'),
     };

@@ -55,6 +55,9 @@ public final class ConnectionCacheEngineBridge {
                 value -> response(id, value, false), error -> response(id, null, true)); return;
             case "admitForegroundSelection": response(id, engine.admitForegroundSelection(connection,
                 Long.parseLong(args.get("generation")), expected, () -> ticket.equals(activityTicket), () -> {}), false); return;
+            case "isPairedSelectionFenced": response(id, engine.isPairedSelectionFenced(connection), false); return;
+            case "pairedSelectionExclusion": response(id, engine.pairedSelectionExclusion(connection,
+                optionalLong(args.get("generation"))), false); return;
             case "admitForegroundDispatch": response(id, engine.admitForegroundDispatch(owner, connection,
                 args.get("fetchTicket"), expected, () -> ticket.equals(activityTicket)), false); return;
             case "acquireFetch": engine.acquireFetch(owner, connection, optionalLong(args.get("generation")),
@@ -71,7 +74,8 @@ public final class ConnectionCacheEngineBridge {
                     engine.finish(owner, connection, args.get("lease"), "release", null);
                     response(id, Map.of("activityRetired", true), false);
                 } else {
-                    response(id, engine.finish(owner, connection, args.get("lease"), args.get("operation"), args.get("identity")), false);
+                    response(id, engine.finish(owner, connection, args.get("lease"), args.get("operation"), args.get("identity"),
+                        args.get("snapshot"), optionalLong(args.get("generatedAt"))), false);
                 }
                 return;
             case "prepareMigration": response(id, engine.prepareMigration(owner, connection, args.get("lease")), false); return;
@@ -129,8 +133,11 @@ public final class ConnectionCacheEngineBridge {
                 String snapshot = args.get("snapshot");
                 long generatedAt = Long.parseLong(args.get("generatedAt"));
                 boolean ordered = Boolean.parseBoolean(args.get("ordered"));
+                boolean requireSelection = Boolean.parseBoolean(args.get("requireSelection"));
+                if (requireSelection && ticket == null) throw new IllegalArgumentException("Activity ticket required.");
                 Map<String, Object> write = engine.writeSnapshotOrdered(owner, connection, expected, snapshot, generatedAt,
-                    ordered ? args.get("stamp") : null, optionalLong(args.get("generation")));
+                    ordered ? args.get("stamp") : null, optionalLong(args.get("generation")),
+                    requireSelection ? () -> ticket.equals(activityTicket) : null);
                 response(id, ordered ? write : "stored".equals(write.get("status")), false); return;
             }
             case "markSnapshotStale":

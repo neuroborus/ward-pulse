@@ -4,6 +4,7 @@ import 'package:flutter/rendering.dart';
 import '../app/pull_to_refresh_list.dart';
 import '../app/surface_order.dart';
 import '../dashboard/dashboard_models.dart';
+import '../dashboard/gemini_apps_import.dart';
 import '../dashboard/gemini_monitoring_connection.dart';
 import '../dashboard/phone_live_bindings.dart';
 import '../settings/alert_threshold_preferences.dart';
@@ -15,6 +16,7 @@ import 'codex_account_row.dart';
 import 'codex_account_service.dart';
 import 'credential_dialog.dart';
 import 'cursor_plan_row.dart';
+import 'gemini_apps_plan_row.dart';
 import 'gemini_monitoring_row.dart';
 import 'provider_connection.dart';
 import 'provider_connection_row.dart';
@@ -39,6 +41,8 @@ class ProvidersScreen extends StatefulWidget {
     this.foregroundReportingConnections = const {},
     this.onRefreshReportingConnection,
     this.geminiMonitoringAction,
+    this.geminiAppsImport,
+    this.onGeminiAppsChanged,
     this.onGeminiMonitoringChanged,
     this.reportingUpdates = const {},
     this.isSnapshotCurrent,
@@ -57,6 +61,8 @@ class ProvidersScreen extends StatefulWidget {
 
   final ProviderCredentialStore credentialStore;
   final GeminiMonitoringAction? geminiMonitoringAction;
+  final GeminiAppsImport? geminiAppsImport;
+  final Future<void> Function()? onGeminiAppsChanged;
   final VoidCallback? onGeminiMonitoringChanged;
   final Future<void> Function(ProviderConnectionId, CredentialChange)?
   onSaveReportingCredential;
@@ -883,6 +889,18 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
   Widget build(BuildContext context) {
     final actionRows =
         <ProviderConnectionId, Widget Function(ProviderConnection)>{
+          if ((widget.geminiAppsImport, widget.onGeminiAppsChanged) case (
+            final action?,
+            final onChanged?,
+          ))
+            ProviderConnectionId.googleGeminiAppsPlan:
+                (connection) => GeminiAppsPlanRow(
+                  connection: connection,
+                  action: action,
+                  buildControls: _controlsBuilderFor(connection),
+                  onChanged: onChanged,
+                  onInitialRead: _registerInitialRowRead,
+                ),
           if ((widget.geminiMonitoringAction, widget.onGeminiMonitoringChanged)
               case (final action?, final onChanged?))
             GeminiMonitoringConnection.source:
