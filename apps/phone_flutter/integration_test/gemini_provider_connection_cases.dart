@@ -10,6 +10,8 @@ const _geminiUpdated = 'Gemini API report updated';
 const _geminiUnavailable = 'Gemini API monitoring unavailable';
 const _providerTestFrame = ValueKey('provider-test-frame');
 
+enum _GeminiActionStatus { notStarted, pending, completed, cancelled, failed }
+
 final class _GeminiCases {
   _GeminiCases(
     WidgetTester tester,
@@ -21,6 +23,7 @@ final class _GeminiCases {
     this.capture,
     this.siblingTraffic,
     this.workspaceTransport,
+    this.reportData,
   ) : ui = _ProviderUi(tester, store, source: _gemini, title: 'Gemini API');
 
   static const _control = MethodChannel(
@@ -36,6 +39,7 @@ final class _GeminiCases {
   final Future<void> Function(String) capture;
   final ({int opens, int sends}) Function() siblingTraffic;
   final _TestTransport workspaceTransport;
+  final Map<String, dynamic> reportData;
   late final _siblingBaseline = siblingTraffic();
 
   WidgetTester get tester => ui.tester;
@@ -246,24 +250,7 @@ final class _GeminiCases {
     expect(syntheticTraffic, 0);
     cases.add('gemini-mode-retirement-no-requests');
 
-    // The canonical pages still name the previous project. Reject them after
-    // committing the verified replacement, even though no report can be published.
-    CapturedConnectionCache? atDispatch;
-    String? selectionAtDispatch;
-    transport.beforeFirstPage = () async {
-      atDispatch = await cache.capture();
-      selectionAtDispatch = await store.readSecret(_gemini);
-    };
-    await _choose('Reconnect', _replacementProject, confirm: true);
-    await _feedback(_geminiUnavailable);
-    transport.beforeFirstPage = null;
-    _expectRequests(5, _reportRequests(_replacementProject));
-    expect(jsonDecode(selectionAtDispatch!), _selection(_replacementProject));
-    expect(atDispatch!.version!.sameCache(savedVersion), isFalse);
-    expect(atDispatch!.record, isNull);
-    expect((await cache.capture()).record, isNull);
-    await _expectNoDashboardReport();
-    _expectSiblingQuiet();
+    await _expectReplacementMismatch(savedVersion);
     cases.add('gemini-replacement-retires-report-before-project-mismatch');
 
     transport.responseProject = _replacementProject;
@@ -292,6 +279,131 @@ final class _GeminiCases {
     _expectSiblingQuiet();
     cases.add('gemini-disconnect-retires-pending-action-and-report');
     return syntheticTraffic;
+  }
+
+  Future<void> _expectReplacementMismatch(
+    CredentialVersion savedVersion,
+  ) async {
+    // Both fixture pages still name the previous project. Observe the verified
+    // replacement and retired report at dispatch, before returning either page.
+    const previouslySent = 5;
+    final expected = _reportRequests(_replacementProject);
+    final previouslyCompleted = transport.completedReplies.length;
+    final row = find.byType(GeminiMonitoringRow, skipOffstage: false);
+    State<GeminiMonitoringRow>? initiatingRow;
+    GeminiMonitoringAction? action;
+    var actionStatus = _GeminiActionStatus.notStarted;
+    var probeEntered = false;
+    var probeExited = false;
+    var verifiedReplacement = false;
+    var cacheVersionRetired = false;
+    var retiredCacheEmpty = false;
+    var feedbackShown = false;
+
+    void observeAction(Future<DashboardSnapshot> result) {
+      actionStatus = _GeminiActionStatus.pending;
+      unawaited(
+        result.then<void>(
+          (_) => actionStatus = _GeminiActionStatus.completed,
+          onError: (Object error, StackTrace _) {
+            actionStatus =
+                error is GeminiMonitoringCancelled
+                    ? _GeminiActionStatus.cancelled
+                    : _GeminiActionStatus.failed;
+          },
+        ),
+      );
+    }
+
+    Map<String, Object> facts() {
+      final initiating = initiatingRow;
+      final current = row.evaluate();
+      final sends = transport.requests.skip(previouslySent);
+      final replies = transport.completedReplies.skip(previouslyCompleted);
+      final scopedMonitoring = expected.skip(1);
+      return {
+        'initiatingRowCaptured': initiating != null,
+        'initiatingRowMounted': initiating?.mounted ?? false,
+        'currentRowsMounted':
+            current.where((element) => element.mounted).length,
+        'initiatingRowIsCurrent':
+            initiating != null &&
+            initiating.mounted &&
+            current.contains(initiating.context),
+        'actionStatus': actionStatus.name,
+        'totalSends': sends.length,
+        'userInfoSends': sends.where((uri) => uri == expected.first).length,
+        'userInfoRepliesCompleted':
+            replies.where((uri) => uri == expected.first).length,
+        'scopedMonitoringSends': sends.where(scopedMonitoring.contains).length,
+        'scopedMonitoringRepliesCompleted':
+            replies.where(scopedMonitoring.contains).length,
+        'firstPageProbeEntered': probeEntered,
+        'firstPageProbeExited': probeExited,
+        'verifiedReplacementAtDispatch': verifiedReplacement,
+        'cacheVersionRetiredAtDispatch': cacheVersionRetired,
+        'retiredCacheEmptyAtDispatch': retiredCacheEmpty,
+        'monitoringFixtureStatus': transport.monitoringStatus,
+        'feedbackShown': feedbackShown,
+      };
+    }
+
+    transport.beforeFirstPage = () async {
+      probeEntered = true;
+      try {
+        final atDispatch = await cache.capture(forSelection: true);
+        final version = atDispatch.version;
+        cacheVersionRetired =
+            version != null && !version.sameCache(savedVersion);
+        retiredCacheEmpty =
+            atDispatch.order != null && atDispatch.record == null;
+        final encoded = await store.readSecret(_gemini);
+        final selection = encoded == null ? null : jsonDecode(encoded);
+        verifiedReplacement =
+            selection is Map<String, dynamic> &&
+            mapEquals(selection, _selection(_replacementProject));
+      } finally {
+        probeExited = true;
+      }
+    };
+    try {
+      await _choose(
+        'Reconnect',
+        _replacementProject,
+        confirm: true,
+        onReady: (button) {
+          initiatingRow = tester.state<State<GeminiMonitoringRow>>(
+            find.ancestor(of: button, matching: row),
+          );
+          action =
+              tester
+                  .widget<ProvidersScreen>(ui._providers)
+                  .geminiMonitoringAction!;
+          action!.onInvocation = observeAction;
+        },
+      );
+      await _feedback(
+        _geminiUnavailable,
+        timeoutFacts: () {
+          final atTimeout = facts();
+          reportData['geminiReplacement'] = atTimeout;
+          return jsonEncode(atTimeout);
+        },
+      );
+      feedbackShown = true;
+    } finally {
+      transport.beforeFirstPage = null;
+      action?.onInvocation = null;
+      reportData.putIfAbsent('geminiReplacement', facts);
+    }
+    _expectRequests(previouslySent, expected);
+    expect(transport.completedReplies.skip(previouslyCompleted), expected);
+    expect(verifiedReplacement, isTrue);
+    expect(cacheVersionRetired, isTrue);
+    expect(retiredCacheEmpty, isTrue);
+    expect((await cache.capture()).record, isNull);
+    await _expectNoDashboardReport();
+    _expectSiblingQuiet();
   }
 
   Future<void> _configure({
@@ -335,8 +447,11 @@ final class _GeminiCases {
     String project, {
     required bool confirm,
     bool verifyReplayedResult = false,
+    ValueChanged<Finder>? onReady,
   }) async {
-    await _press(label);
+    final button = await _ready(label);
+    onReady?.call(button);
+    await ui._tap(button);
     final editor = find.widgetWithText(
       AlertDialog,
       'Set up Gemini API monitoring',
@@ -380,13 +495,17 @@ final class _GeminiCases {
     await ui._until(() => dialog.evaluate().isEmpty, 'Confirmation closed.');
   }
 
-  Future<void> _feedback(String message) async {
-    final text = find.text(message);
+  Future<void> _feedback(
+    String message, {
+    String Function()? timeoutFacts,
+  }) async {
+    final snackbar = find.widgetWithText(SnackBar, message);
     await ui._until(
-      () => text.evaluate().length == 1,
+      () => snackbar.evaluate().length == 1,
       'Feedback shows "$message".',
+      timeoutFacts: timeoutFacts,
     );
-    final messenger = ScaffoldMessenger.of(tester.element(text));
+    final messenger = ScaffoldMessenger.of(tester.element(snackbar));
     messenger.removeCurrentSnackBar();
     await tester.pump();
   }
@@ -635,6 +754,7 @@ final class _GeminiTransport extends Fake
   final Map<String, dynamic> _pageTwo;
   final requests = <Uri>[];
   final bearers = <String?>[];
+  final completedReplies = <Uri>[];
   String userEmail = _geminiAccount;
   String responseProject = _geminiProject;
   int monitoringStatus = 200;
@@ -659,30 +779,50 @@ final class _GeminiTransport extends Fake
     return page;
   }
 
+  ProviderStreamResponse _observeReply(Uri uri, ProviderStreamResponse reply) =>
+      (
+        statusCode: reply.statusCode,
+        headers: reply.headers,
+        body: reply.body.transform(
+          StreamTransformer.fromHandlers(
+            handleDone: (sink) {
+              completedReplies.add(uri);
+              sink.close();
+            },
+          ),
+        ),
+      );
+
   @override
   Future<ProviderStreamRequest> openGet(Uri uri) async => (
     send: (headers) async {
       requests.add(uri);
       bearers.add(headers['Authorization']);
       if (uri == userInfo) {
-        return _response(
-          200,
-          jsonEncode({
-            'email': userEmail,
-            'email_verified': true,
-            'sub': _geminiSubject,
-          }),
+        return _observeReply(
+          uri,
+          _response(
+            200,
+            jsonEncode({
+              'email': userEmail,
+              'email_verified': true,
+              'sub': _geminiSubject,
+            }),
+          ),
         );
       }
       final second = uri.queryParameters['pageToken'] == _pageToken;
       if (!second) await beforeFirstPage?.call();
       if (monitoringStatus != 200) return _response(monitoringStatus);
       final page = second ? _pageTwo : _pageOne;
-      return _response(
-        200,
-        jsonEncode(page).replaceAll(
-          '"project_id":"$_geminiProject"',
-          '"project_id":"$responseProject"',
+      return _observeReply(
+        uri,
+        _response(
+          200,
+          jsonEncode(page).replaceAll(
+            '"project_id":"$_geminiProject"',
+            '"project_id":"$responseProject"',
+          ),
         ),
       );
     },

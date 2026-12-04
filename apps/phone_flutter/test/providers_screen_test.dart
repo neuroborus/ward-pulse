@@ -31,7 +31,7 @@ void main() {
   setUp(injectBudgetDeclarations);
 
   testWidgets(
-    'Gemini row validates setup and observes binding changes after returning',
+    'Gemini setup feedback and binding survive disposal of the initiating row',
     (tester) async {
       const source = ProviderConnectionId.googleGeminiApiPlatform;
       final requests = <GeminiMonitoringTap>[];
@@ -69,6 +69,7 @@ void main() {
                               intent, {
                               onSelectionCommitted,
                               onReport,
+                              onFailure,
                             }) async {
                               final attempt =
                                   intent.consume(allowTestReceipt: false)!;
@@ -88,7 +89,9 @@ void main() {
                                 await write.future;
                                 publish(GeminiMonitoringBinding.verified);
                                 onSelectionCommitted!();
-                                throw const GeminiMonitoringUnavailable();
+                                const error = GeminiMonitoringUnavailable();
+                                onFailure!(error);
+                                throw error;
                               }
                               onReport!(retained, updated: false);
                               return retained;
@@ -166,12 +169,17 @@ void main() {
       write.complete();
       await tester.pumpAndSettle();
       expect(changed, 1);
-      expect(find.text('Gemini API monitoring unavailable'), findsNothing);
+      final feedback = find.widgetWithText(
+        SnackBar,
+        'Gemini API monitoring unavailable',
+      );
+      expect(feedback, findsOneWidget);
       expect(find.text('Gemini API report updated'), findsNothing);
       expect(find.text('Google account verified'), findsOneWidget);
       expect(find.text('Reconnect'), findsOneWidget);
       expect(find.text('Refresh'), findsOneWidget);
 
+      ScaffoldMessenger.of(tester.element(feedback)).removeCurrentSnackBar();
       await tester.tap(find.text('Refresh'));
       await tester.pumpAndSettle();
       expect(requests, hasLength(3));

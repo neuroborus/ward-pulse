@@ -167,6 +167,10 @@ final class GeminiMonitoringAction extends Action<GeminiMonitoringIntent> {
 
   Listenable get bindingChanges => _connection._bindingChanges;
 
+  /// Observes the result future returned to the Providers row.
+  @visibleForTesting
+  ValueChanged<Future<DashboardSnapshot>>? onInvocation;
+
   Future<GeminiMonitoringBinding> readBinding() => _connection._readBinding();
 
   Future<void> cancelPending() => _connection._cancelPending();
@@ -179,7 +183,17 @@ final class GeminiMonitoringAction extends Action<GeminiMonitoringIntent> {
     GeminiMonitoringIntent? intent, {
     VoidCallback? onSelectionCommitted,
     GeminiReportFeedback? onReport,
-  }) => _connection._run(intent, onSelectionCommitted, onReport);
+    ValueChanged<GeminiMonitoringUnavailable>? onFailure,
+  }) {
+    final result = _connection._run(
+      intent,
+      onSelectionCommitted,
+      onReport,
+      onFailure,
+    );
+    onInvocation?.call(result);
+    return result;
+  }
 }
 
 /// The explicit Providers route. Other readers use [cachedRepository].
@@ -290,6 +304,7 @@ final class GeminiMonitoringConnection {
     GeminiMonitoringIntent? receipt,
     VoidCallback? onSelectionCommitted,
     GeminiReportFeedback? onReport,
+    ValueChanged<GeminiMonitoringUnavailable>? onFailure,
   ) async {
     final intent = receipt?.consume(
       allowTestReceipt: _activity is! MethodChannelForegroundActivity,
@@ -319,7 +334,14 @@ final class GeminiMonitoringConnection {
       final mode = await _modeAuthority.begin();
       if (!mode.allowsLiveWork) throw const GeminiMonitoringCancelled();
       return await mode.run(
-        () => _read(attempt, mode, intent, onSelectionCommitted, onReport),
+        () => _read(
+          attempt,
+          mode,
+          intent,
+          onSelectionCommitted,
+          onReport,
+          onFailure,
+        ),
       );
     } on ForegroundActivityRetired {
       throw const GeminiMonitoringCancelled();
@@ -343,6 +365,7 @@ final class GeminiMonitoringConnection {
     GeminiMonitoringTap intent,
     VoidCallback? onSelectionCommitted,
     GeminiReportFeedback? onReport,
+    ValueChanged<GeminiMonitoringUnavailable>? onFailure,
   ) async {
     ForegroundActivityProof proof() {
       final ticket = attempt.ticket!;
@@ -361,11 +384,6 @@ final class GeminiMonitoringConnection {
         saved == null ? null : _MonitoringSelection.decode(saved.value);
     final setup = intent.projectId != null;
     final project = intent.projectId ?? selection?.projectId;
-    if (project == null || (!setup && selection?.subject == null)) {
-      throw const GeminiMonitoringUnavailable(
-        'Reconnect Gemini API to verify the Google account.',
-      );
-    }
 
     var expected = saved?.version;
     var expectedMode = 'active';
@@ -399,111 +417,140 @@ final class GeminiMonitoringConnection {
     }
 
     await confirmSelection(before, expectedMode);
-    String? confirmedAccount;
-    final request = GeminiMonitoringConsent(
-      actionId: attempt.id,
-      activityTicket: attempt.ticket!,
-      generation: mode.generation,
-      expected: before,
-      expectedMode: expectedMode,
-      projectId: project,
-      accountId: setup ? intent.testAccountId : selection!.accountId,
-      confirmActivity: (ticket) {
-        attempt.ticket = ticket;
-        return confirmSelection(before, expectedMode);
-      },
-      confirmAccount: (account, ticket) async {
-        attempt.ticket = ticket;
-        await confirmSelection(before, expectedMode);
-        final confirmed =
-            setup
-                ? await intent.confirmAccount(account, project)
-                : account == selection!.accountId;
-        if (confirmed) {
-          await confirmSelection(before, expectedMode);
-          confirmedAccount = account;
-        }
-        return confirmed;
-      },
-    );
-    final GeminiMonitoringGrant? grant;
-    try {
-      grant = await _authorize(request);
-    } finally {
-      await confirmActionAndMode();
-    }
-    if (grant == null) throw const GeminiMonitoringCancelled();
-    attempt.ticket = grant.activityTicket;
-    await confirmSelection(before, expectedMode);
-
-    if (!identical(grant.request, request) ||
-        grant.accountId != confirmedAccount ||
-        !grant.scopes.containsAll({geminiMonitoringScope, 'openid'}) ||
-        !(grant.scopes.contains('email') ||
-            grant.scopes.contains(_emailScope)) ||
-        !_grantedScopes.containsAll(grant.scopes) ||
-        !ScopedReportingCredential.isValidValue(grant.accessToken)) {
-      throw const GeminiMonitoringUnavailable();
-    }
-    final accessToken = grant.accessToken;
-    final subject = await _client.verifyAccount(
-      accountId: grant.accountId,
-      accessToken: accessToken,
-      confirmCurrent: () => confirmSelection(before, expectedMode),
-    );
-    if (!setup && subject != selection!.subject) {
-      throw const GeminiMonitoringUnavailable(
-        'Google account changed. Reconnect Gemini API.',
-      );
-    }
-    final encoded =
-        setup
-            ? _MonitoringSelection(grant.accountId, project, subject).encode()
-            : saved!.value;
-    final bound =
-        setup
-            ? await _commitSelection(
-              mode,
-              before,
-              expectedMode,
-              encoded,
-              proof(),
-              () => confirmSelection(before, expectedMode),
-              () => _confirmAction(attempt),
-              onSelectionCommitted,
-            )
-            : before;
-    await confirmSelection(bound, 'active');
-    final activity = proof();
-    final repository = MergingConnectionRepository(
-      connection: source,
-      credentialStore: _credentialStore,
-      cache: _cache,
-      foregroundActivity: activity,
-      foregroundCredential: bound,
-      fallback: const NoProvidersDashboardRepository(),
-      normalizeReport: normalizeGeminiApiPlatformReportJson,
-      mapError: (error) => mapReportingError(error, _logger),
-      loadCredentialReport: (value, confirmCurrent) async {
-        if (value != encoded) throw ConnectionFetchRetired(source.storageKey);
-        return _client.fetchReport(
-          projectId: project,
-          accessToken: accessToken,
-          confirmCurrent: () async {
-            _confirmAction(attempt);
-            await confirmCurrent();
-            _confirmAction(attempt);
-          },
-        );
-      },
-    );
+    var feedbackOwner = (version: before, state: expectedMode);
     final DashboardSnapshot snapshot;
     var updated = false;
     try {
-      snapshot = await repository.loadWithReportSelection(() => updated = true);
-    } finally {
+      if (project == null || (!setup && selection?.subject == null)) {
+        throw const GeminiMonitoringUnavailable(
+          'Reconnect Gemini API to verify the Google account.',
+        );
+      }
+      String? confirmedAccount;
+      final request = GeminiMonitoringConsent(
+        actionId: attempt.id,
+        activityTicket: attempt.ticket!,
+        generation: mode.generation,
+        expected: before,
+        expectedMode: expectedMode,
+        projectId: project,
+        accountId: setup ? intent.testAccountId : selection!.accountId,
+        confirmActivity: (ticket) {
+          attempt.ticket = ticket;
+          return confirmSelection(before, expectedMode);
+        },
+        confirmAccount: (account, ticket) async {
+          attempt.ticket = ticket;
+          await confirmSelection(before, expectedMode);
+          final confirmed =
+              setup
+                  ? await intent.confirmAccount(account, project)
+                  : account == selection!.accountId;
+          if (confirmed) {
+            await confirmSelection(before, expectedMode);
+            confirmedAccount = account;
+          }
+          return confirmed;
+        },
+      );
+      final GeminiMonitoringGrant? grant;
+      try {
+        grant = await _authorize(request);
+      } finally {
+        await confirmActionAndMode();
+      }
+      if (grant == null) throw const GeminiMonitoringCancelled();
+      attempt.ticket = grant.activityTicket;
+      await confirmSelection(before, expectedMode);
+
+      if (!identical(grant.request, request) ||
+          grant.accountId != confirmedAccount ||
+          !grant.scopes.containsAll({geminiMonitoringScope, 'openid'}) ||
+          !(grant.scopes.contains('email') ||
+              grant.scopes.contains(_emailScope)) ||
+          !_grantedScopes.containsAll(grant.scopes) ||
+          !ScopedReportingCredential.isValidValue(grant.accessToken)) {
+        throw const GeminiMonitoringUnavailable();
+      }
+      final accessToken = grant.accessToken;
+      final subject = await _client.verifyAccount(
+        accountId: grant.accountId,
+        accessToken: accessToken,
+        confirmCurrent: () => confirmSelection(before, expectedMode),
+      );
+      if (!setup && subject != selection!.subject) {
+        throw const GeminiMonitoringUnavailable(
+          'Google account changed. Reconnect Gemini API.',
+        );
+      }
+      final encoded =
+          setup
+              ? _MonitoringSelection(grant.accountId, project, subject).encode()
+              : saved!.value;
+      final bound =
+          setup
+              ? await _commitSelection(
+                mode,
+                before,
+                expectedMode,
+                encoded,
+                proof(),
+                () => confirmSelection(before, expectedMode),
+                () => _confirmAction(attempt),
+                onSelectionCommitted,
+              )
+              : before;
+      feedbackOwner = (version: bound, state: 'active');
       await confirmSelection(bound, 'active');
+      final activity = proof();
+      final repository = MergingConnectionRepository(
+        connection: source,
+        credentialStore: _credentialStore,
+        cache: _cache,
+        foregroundActivity: activity,
+        foregroundCredential: bound,
+        fallback: const NoProvidersDashboardRepository(),
+        normalizeReport: normalizeGeminiApiPlatformReportJson,
+        mapError: (error) => mapReportingError(error, _logger),
+        loadCredentialReport: (value, confirmCurrent) async {
+          if (value != encoded) throw ConnectionFetchRetired(source.storageKey);
+          return _client.fetchReport(
+            projectId: project,
+            accessToken: accessToken,
+            confirmCurrent: () async {
+              _confirmAction(attempt);
+              await confirmCurrent();
+              _confirmAction(attempt);
+            },
+          );
+        },
+      );
+      snapshot = await repository.loadWithReportSelection(() => updated = true);
+    } catch (error) {
+      if (error is DashboardLoadException &&
+          error.snapshotOrdering.values.any(
+            (order) => order.selectionUnverified,
+          )) {
+        // The credential can still be active after its report fetch retires.
+        throw const GeminiMonitoringCancelled();
+      }
+      if (error is GeminiMonitoringCancelled ||
+          error is ForegroundActivityRetired ||
+          error is DataModeRetired ||
+          error is ConnectionFetchRetired) {
+        rethrow;
+      }
+      await confirmSelection(feedbackOwner.version, feedbackOwner.state);
+      _confirmAction(attempt);
+      onFailure?.call(
+        error is GeminiMonitoringUnavailable
+            ? error
+            : const GeminiMonitoringUnavailable(),
+      );
+      rethrow;
     }
+    await confirmSelection(feedbackOwner.version, feedbackOwner.state);
+    _confirmAction(attempt);
     _cache.retainForegroundReport(snapshot);
     onReport?.call(snapshot, updated: updated);
     return snapshot;

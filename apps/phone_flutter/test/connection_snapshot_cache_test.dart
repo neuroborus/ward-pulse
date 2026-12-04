@@ -1289,6 +1289,7 @@ void main() {
           return reply.future;
         };
         Future<DashboardSnapshot>? committed;
+        final failures = <String>[];
         final pending = expectLater(
           connection.action.invoke(
             GeminiMonitoringIntent.test(
@@ -1296,6 +1297,7 @@ void main() {
               projectId: 'replacement-project',
             ),
             onSelectionCommitted: () => committed = readCached(),
+            onFailure: (failure) => failures.add(failure.message),
           ),
           throwsA(isA<DashboardLoadException>()),
         );
@@ -1307,6 +1309,7 @@ void main() {
           expect(committed, isNotNull);
           final reconciled = await committed!;
           expect(reconciled.accounts.single.source, siblingId);
+          expect(failures, isEmpty);
         } finally {
           reply.complete(
             const ProviderHttpResponse(
@@ -1317,6 +1320,7 @@ void main() {
           );
           await pending;
         }
+        expect(failures, ['Gemini API monitoring unavailable']);
 
         transport.reply = (_) async => success;
         await refresh();
@@ -1329,6 +1333,86 @@ void main() {
           '/v3/projects/replacement-project/timeSeries',
         );
         expect(siblingReads, 1);
+      },
+    );
+
+    test(
+      'a project mismatch reports failure only while the native fetch is current',
+      () async {
+        const replacement = 'replacement-project';
+        await store.writeSecret(
+          source,
+          jsonEncode({
+            'accountId': account,
+            'projectId': replacement,
+            'subject': subject,
+          }),
+        );
+        final binding = (await store.readVersion(source))!;
+        final mode = await authority.read();
+        final page =
+            jsonDecode(
+                  File(
+                    '../../fixtures/providers/google/gemini_monitoring_page_1.json',
+                  ).readAsStringSync(),
+                )
+                as Map<String, dynamic>;
+        page.remove('nextPageToken');
+        final mismatch = ProviderHttpResponse(
+          statusCode: HttpStatus.ok,
+          headers: const {},
+          body: jsonEncode(page),
+        );
+        final failures = <String>[];
+        Future<DashboardSnapshot> request() => connection.action.invoke(
+          GeminiMonitoringIntent.test(),
+          onFailure: (failure) => failures.add(failure.message),
+        );
+
+        transport.reply = (_) async => mismatch;
+        await expectLater(
+          request(),
+          throwsA(
+            isA<DashboardLoadException>().having(
+              (error) => error.details,
+              'details',
+              contains('unverified Gemini API project or service'),
+            ),
+          ),
+        );
+        expect(failures, ['Gemini API monitoring unavailable']);
+
+        late String fetchTicket;
+        Object? releaseResult;
+        observed.onComplete = (method, arguments, result) {
+          if (method == 'admitForegroundDispatch' && result == true) {
+            fetchTicket = arguments['fetchTicket'] as String;
+          }
+        };
+        transport.reply = (_) async {
+          releaseResult = await bridge.invoke('activity', 'releaseFetch', {
+            'connection': source.storageKey,
+            'fetchTicket': fetchTicket,
+          });
+          return mismatch;
+        };
+        try {
+          await expectLater(
+            request(),
+            throwsA(isA<GeminiMonitoringCancelled>()),
+          );
+        } finally {
+          observed.onComplete = null;
+        }
+        expect(releaseResult, isTrue);
+        expect(failures, ['Gemini API monitoring unavailable']);
+        expect((await store.readVersion(source))!.values, binding.values);
+        expect(await authority.isCurrent(mode.generation), isTrue);
+        expect((await reportCache.capture()).record, isNull);
+        expect(transport.requests.map((uri) => uri.path), [
+          '/v3/projects/$replacement/timeSeries',
+          '/v3/projects/$replacement/timeSeries',
+        ]);
       },
     );
 
@@ -1390,6 +1474,8 @@ void main() {
             onReport:
                 (_, {required updated}) =>
                     fail('A retired attempt published reporting feedback.'),
+            onFailure:
+                (_) => fail('A retired attempt published failure feedback.'),
           ),
           throwsA(isA<GeminiMonitoringCancelled>()),
         );

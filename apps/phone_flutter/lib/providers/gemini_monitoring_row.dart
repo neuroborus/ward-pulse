@@ -26,9 +26,9 @@ final class GeminiMonitoringCancelled implements Exception {
 }
 
 final class GeminiMonitoringUnavailable implements Exception {
-  const GeminiMonitoringUnavailable([
-    this.message = 'Gemini API monitoring unavailable',
-  ]);
+  const GeminiMonitoringUnavailable([this.message = defaultMessage]);
+
+  static const defaultMessage = 'Gemini API monitoring unavailable';
   final String message;
   @override
   String toString() => message;
@@ -93,6 +93,7 @@ final class GeminiMonitoringRow extends StatefulWidget {
     GeminiMonitoringIntent, {
     VoidCallback? onSelectionCommitted,
     GeminiReportFeedback? onReport,
+    ValueChanged<GeminiMonitoringUnavailable>? onFailure,
   })
   onAction;
   final Future<void> Function(VoidCallback) onDisconnect;
@@ -221,6 +222,13 @@ class _GeminiMonitoringRowState extends State<GeminiMonitoringRow> {
     final operation = ++_operation;
     setState(() => _busy = true);
     final onReportChanged = widget.onReportChanged;
+    final messenger = ScaffoldMessenger.of(context);
+    void showFeedback(String message) {
+      if (messenger.mounted) {
+        messenger.showSnackBar(SnackBar(content: Text(message)));
+      }
+    }
+
     try {
       await widget.onAction(
         GeminiMonitoringIntent._tap(
@@ -232,23 +240,17 @@ class _GeminiMonitoringRowState extends State<GeminiMonitoringRow> {
         onSelectionCommitted: onReportChanged,
         onReport: (report, {required updated}) {
           onReportChanged();
-          if (!mounted || operation != _operation) return;
           if (report.overallStatus != ProviderStatus.ok ||
               report.accounts.isEmpty) {
-            _message('Gemini API monitoring unavailable');
+            showFeedback(GeminiMonitoringUnavailable.defaultMessage);
           } else if (updated) {
-            _message('Gemini API report updated');
+            showFeedback('Gemini API report updated');
           }
         },
+        onFailure: (error) => showFeedback(error.message),
       );
-    } on GeminiMonitoringCancelled {
-      // Retired work has no row feedback.
-    } on GeminiMonitoringUnavailable catch (error) {
-      if (mounted && operation == _operation) _message(error.message);
     } catch (_) {
-      if (mounted && operation == _operation) {
-        _message('Gemini API monitoring unavailable');
-      }
+      // The action publishes feedback while it still owns the selection.
     } finally {
       if (mounted && operation == _operation) {
         setState(() => _busy = false);
