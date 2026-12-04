@@ -216,7 +216,9 @@ from `apps/phone_flutter/` with the same qualified JNI inputs:
 ```sh
 ORG_GRADLE_PROJECT_wardpulseProviderConnectionTest=true \
   flutter build apk --debug --target=integration_test/provider_connections_test.dart \
-  --dart-define=INTEGRATION_TEST_SHOULD_REPORT_RESULTS_TO_NATIVE=false
+  --dart-define=INTEGRATION_TEST_SHOULD_REPORT_RESULTS_TO_NATIVE=false \
+  --dart-define="GEMINI_MONITORING_PAGE_1=$(base64 -w 0 ../../fixtures/providers/google/gemini_monitoring_page_1.json)" \
+  --dart-define="GEMINI_MONITORING_PAGE_2=$(base64 -w 0 ../../fixtures/providers/google/gemini_monitoring_page_2.json)"
 ```
 
 Verify the isolated APK's application ID `app.wardpulse.providerconnectiontest`, signer,
@@ -250,13 +252,22 @@ same Activity within its 25-second barrier. Record continuity and keep the Flutt
 two-minute and driver's two-minute-fifteen-second deadlines.
 
 Require framework success and both completed reports from the same synthetic APK. The
-driver expects eight ordered cases in `save` and fifteen in `relaunch`. In that order,
-it checks three and five wallet requests, zero and one Workspace requests during wallet
-coverage, one and eight Plan requests, and zero and three Workspace requests overall.
+driver expects 11 ordered cases in `save` and 22 in `relaunch`. The original eight
+and fifteen cases run first. Their request counts are three and five for the wallet,
+zero and one for Workspace during wallet coverage, one and eight for Plan, and zero
+and three for Workspace across the original cases. The Gemini cases require four and
+eleven UserInfo and Monitoring requests combined, with zero Gemini requests from startup
+or synthetic modes and zero sibling requests from explicit Gemini actions.
+
 Inspect the original DeepSeek and OpenRouter Providers and Dashboard frames, including
-the stale Plan view. Retain redacted evidence, retire the isolated phase processes and
-forwarding, and restore the verified ordinary app to the foreground. All three transports
-return synthetic responses. Provider networking stays disabled during acceptance.
+the stale Plan view. Inspect `gemini-save-request-history` and
+`gemini-relaunch-request-history` for the February 1 gap and February 29 zero marker.
+The chart assertions verify 11 requests on January 31 in the save frame and 17 in
+the relaunch frame. Bind the evidence to the candidate HEAD, package, APK hash, installed
+signer, active ABI and FFI, and case. Retain redacted evidence, retire the isolated phase
+processes and forwarding, and restore the verified ordinary app to the foreground.
+The fixture transports return synthetic responses. Provider networking stays disabled
+during acceptance.
 
 ## DeepSeek Chat Plan gate
 

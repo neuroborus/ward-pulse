@@ -1,16 +1,21 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:ui' show PlatformDispatcher;
+import 'dart:ui' show ImageByteFormat, PlatformDispatcher;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
+import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:ward_pulse_phone/app/ward_pulse_app.dart';
+import 'package:ward_pulse_phone/charts/usage_history_chart.dart';
 import 'package:ward_pulse_phone/dashboard/connection_snapshot_cache.dart';
 import 'package:ward_pulse_phone/dashboard/dashboard_models.dart';
 import 'package:ward_pulse_phone/dashboard/dashboard_repository.dart';
 import 'package:ward_pulse_phone/dashboard/dashboard_screen.dart';
+import 'package:ward_pulse_phone/dashboard/gemini_monitoring_connection.dart';
 import 'package:ward_pulse_phone/dashboard/phone_live_bindings.dart';
 import 'package:ward_pulse_phone/dashboard/status_pill.dart';
 import 'package:ward_pulse_phone/providers/connection_lifecycle.dart';
@@ -24,10 +29,13 @@ import 'package:ward_pulse_phone/settings/settings_screen.dart';
 import 'package:ward_pulse_phone/settings/watch_ring_preferences.dart';
 import 'package:ward_pulse_phone/sync/data_mode.dart';
 import 'package:ward_pulse_phone/sync/foreground_activity.dart';
+import 'package:ward_pulse_phone/sync/gemini_monitoring.dart';
 import 'package:ward_pulse_phone/sync/provider_reporting.dart';
 import 'package:ward_pulse_phone/sync/provider_reporting_clients.dart';
 import 'package:ward_pulse_phone/sync/selected_data_freshness.dart';
 import 'package:ward_pulse_phone/sync/watch_sync_service.dart';
+
+part 'gemini_provider_connection_cases.dart';
 
 const _wallet = ProviderConnections.deepSeekPlatform;
 const _plan = ProviderConnections.openRouterPlan;
@@ -79,6 +87,9 @@ void main() {
     final planTransport = _TestTransport(
       Uri.https('openrouter.ai', '/api/v1/key'),
     )..respond = () async => _response(200, _dailyCounts);
+    final geminiTransport = _GeminiTransport(refresh: phase == 'relaunch');
+    const geminiAuthorizer = MethodChannelGeminiMonitoringAuthorizer();
+    final geminiAt = DateTime.utc(2024, 3, 1, 0, phase == 'save' ? 4 : 5);
     var planRetry = _ReplyGate<void>();
     final siblingInFlight = _ReplyGate<ProviderStreamResponse>();
     final saveBarrier = _WalletSaveBarrier();
@@ -101,6 +112,12 @@ void main() {
     final live = PhoneLiveBindings.create(
       cachePlatform: saveBarrier,
       clock: reportTime,
+      geminiAuthorizer: geminiAuthorizer.authorize,
+      cancelGeminiAuthorization: geminiAuthorizer.cancel,
+      geminiMonitoringClient: GeminiMonitoringClient(
+        clock: () => geminiAt,
+        http: ProviderReportingHttp(transport: geminiTransport),
+      ),
       openRouterPlanClient: OpenRouterPlanClient(
         http: ProviderReportingHttp(
           transport: planTransport,
@@ -169,6 +186,7 @@ void main() {
       claudeAccountService: live.claudeAccountService,
       claudePlanPaused: live.claudePlanPaused,
       enabledConnections: live.enabledConnections,
+      geminiMonitoringAction: live.geminiMonitoring?.action,
       foregroundReportingChecks: live.foregroundReportingChecks,
       scheduleHeadlessSync: (_) async {},
       watchSyncService: const _IsolatedWatch(),
@@ -180,7 +198,9 @@ void main() {
 
     expect((await authority.read()).mode, DataMode.live);
     try {
-      await tester.pumpWidget(app());
+      await tester.pumpWidget(
+        RepaintBoundary(key: _providerTestFrame, child: app()),
+      );
       if (phase == 'save') {
         expect(await store.readVersion(_wallet), isNull);
         for (final (label, mode) in [
@@ -643,6 +663,23 @@ void main() {
       expect(workspaceTransport.matchesRequests, isTrue);
       binding.reportData!['planRequests'] = planTransport.sends;
       binding.reportData!['workspaceRequests'] = workspaceTransport.sends;
+      final gemini = _GeminiCases(
+        tester,
+        store,
+        cacheFor(_gemini),
+        geminiTransport,
+        geminiAt,
+        cases,
+        (name) => capture(name, provider: 'gemini'),
+        () => (
+          opens:
+              transport.opens + planTransport.opens + workspaceTransport.opens,
+          sends:
+              transport.sends + planTransport.sends + workspaceTransport.sends,
+        ),
+        workspaceTransport,
+      );
+      binding.reportData!.addAll(await gemini.run(phase));
     } finally {
       saveBarrier.release();
       workspaceReply.cancel();

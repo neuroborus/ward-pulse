@@ -6,6 +6,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:ward_pulse_bindings/ward_pulse_bindings.dart'
+    show normalizeGeminiApiPlatformReportJson;
 import 'package:ward_pulse_phone/dashboard/connection_snapshot_cache.dart';
 import 'package:ward_pulse_phone/dashboard/phone_live_bindings.dart';
 import 'package:ward_pulse_phone/providers/provider_connection.dart';
@@ -132,6 +134,123 @@ void main() {
       await bridge.reset();
       await bridge.invoke('mode-authority', 'initializeMode', {});
     });
+    test(
+      'periodic headless sync reads the saved Gemini report without HTTP',
+      () async {
+        const source = ProviderConnectionId.googleGeminiApiPlatform;
+        final secure = FakeSecureStorage();
+        final platform = ObservingCachePlatform(bridge.platform('headless'));
+        final credentials = SecureProviderCredentialStore(
+          storage: secure,
+          platform: platform,
+        );
+        await credentials.writeSecret(
+          source,
+          jsonEncode({
+            'accountId': 'gemini-fixture@example.invalid',
+            'projectId': 'project-example',
+            'subject': 'synthetic-google-subject',
+          }),
+        );
+        final version = (await credentials.readVersion(source))!;
+        final cache = ConnectionSnapshotCache(
+          connection: source.storageKey,
+          platform: platform,
+          readCredentialVersion: () => credentials.readVersion(source),
+        );
+        final retrievedAt = DateTime.utc(2024, 3, 1, 0, 4);
+        const fixtures = '../../fixtures/providers/google';
+        final seeded = DashboardSnapshot.fromJsonString(
+          normalizeGeminiApiPlatformReportJson(
+            jsonEncode({
+              'accountId': 'google-project-local',
+              'projectId': 'project-example',
+              'requestedAtMicros': retrievedAt.microsecondsSinceEpoch,
+              'retrievedAtMicros': retrievedAt.microsecondsSinceEpoch,
+              'pages': [
+                {
+                  'responseJson':
+                      File(
+                        '$fixtures/gemini_monitoring_page_1.json',
+                      ).readAsStringSync(),
+                },
+                {
+                  'pageToken': 'synthetic-page-2',
+                  'responseJson':
+                      File(
+                        '$fixtures/gemini_monitoring_page_2.json',
+                      ).readAsStringSync(),
+                },
+              ],
+            }),
+          ),
+        );
+        expect(await cache.store(seeded, version), isTrue);
+
+        final sourceCalls = <String>[];
+        String? selectedCache;
+        platform.beforeInvoke = (method, arguments) {
+          if (arguments['connection'] == source.storageKey) {
+            sourceCalls.add(method);
+          }
+        };
+        platform.onComplete = (method, arguments, result) {
+          if (method == 'readSnapshot' &&
+              arguments['connection'] == source.storageKey &&
+              result is Map &&
+              result['valid'] == true) {
+            selectedCache = result['snapshot'] as String? ?? selectedCache;
+          }
+        };
+        final requests = <Uri>[];
+        var clients = 0;
+        final output = _SurfaceCapture();
+        _bindSurfaces(
+          capture: output,
+          replies: {'watchSummaryEstablished': false},
+        );
+        final succeeded = await HttpOverrides.runZoned(
+          () => runHeadlessProviderTask(
+            HeadlessProviderSync.taskName,
+            sync:
+                () => providerSyncOnce(
+                  load:
+                      (owner) => loadProviderSyncWork(
+                        owner,
+                        createLive:
+                            () => PhoneLiveBindings.create(
+                              secureStorage: secure,
+                              cachePlatform: platform,
+                            ),
+                        readWindows: (_) => const [],
+                      ),
+                ),
+          ),
+          createHttpClient: (_) {
+            clients++;
+            return _RecordingOfflineClient(requests);
+          },
+        );
+
+        expect(succeeded, isTrue);
+        expect(clients, greaterThan(0));
+        expect(sourceCalls, contains('readSnapshot'));
+        expect(sourceCalls, isNot(contains('acquireFetch')));
+        expect(sourceCalls, isNot(contains('writeSnapshot')));
+        expect(requests, isEmpty);
+        final report = DashboardSnapshot.fromJsonString(
+          selectedCache!,
+        ).accounts.singleWhere((account) => account.source == source);
+        expect(report.lastSuccessfulSyncAt, retrievedAt);
+        expect(report.buckets.first.requests, 11);
+        final proof = output.watchSelections.single!;
+        expect(
+          proof['versions'],
+          containsPair(source.storageKey, version.values),
+        );
+        expect(proof['payloadOrders'], contains(source.storageKey));
+      },
+    );
     for (final boundary in [
       'cache capture',
       'paired cache read',
@@ -3919,6 +4038,24 @@ void main() {
 }
 
 typedef _RecordedFailure = ({String step, Object error, StackTrace stackTrace});
+
+final class _RecordingOfflineClient extends Fake implements HttpClient {
+  _RecordingOfflineClient(this.requests);
+
+  final List<Uri> requests;
+
+  @override
+  Duration? connectionTimeout;
+
+  @override
+  Future<HttpClientRequest> getUrl(Uri url) async {
+    requests.add(url);
+    throw const SocketException('Unexpected headless HTTP request.');
+  }
+
+  @override
+  Future<HttpClientRequest> postUrl(Uri url) => getUrl(url);
+}
 
 final class _OpenAiReportingTransport implements ProviderHttpTransport {
   const _OpenAiReportingTransport({

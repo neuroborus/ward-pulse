@@ -16,6 +16,9 @@ Future<void> main() => integrationDriver(
         'retired-pending-send',
         'retired-publication',
         'plan-live-save',
+        'gemini-cancel-deny-and-duplicate-result',
+        'gemini-account-mismatch',
+        'gemini-connect-request-history',
       ],
       'relaunch' => const [
         'startup-cache',
@@ -33,16 +36,37 @@ Future<void> main() => integrationDriver(
         'workspace-independent-reconnect',
         'workspace-refresh-survives-plan-delete',
         'plan-refresh-survives-workspace-delete',
+        'gemini-startup-cache',
+        'gemini-refresh-request-history',
+        'gemini-canceled-replacement-keeps-report',
+        'gemini-same-scope-failure-keeps-report',
+        'gemini-mode-retirement-no-requests',
+        'gemini-replacement-retires-report-before-project-mismatch',
+        'gemini-disconnect-retires-pending-action-and-report',
       ],
       _ => throw const FormatException('Unknown provider connection phase.'),
     };
     final cases = data?['cases'];
+    final screenshots = data?['screenshots'];
+    final hasGeminiFrame =
+        screenshots is List &&
+        screenshots.whereType<Map>().any(
+          (shot) =>
+              shot['screenshotName'] == 'gemini-$phase-request-history' &&
+              shot['bytes'] is List &&
+              (shot['bytes'] as List).isNotEmpty,
+        );
     if (data?['completed'] != true ||
         data?['source'] != 'deepseek.platform' ||
         data?['siblingRequests'] != (phase == 'save' ? 0 : 1) ||
         data?['walletRequests'] != (phase == 'save' ? 3 : 5) ||
         data?['planRequests'] != (phase == 'save' ? 1 : 8) ||
         data?['workspaceRequests'] != (phase == 'save' ? 0 : 3) ||
+        data?['geminiRequests'] != (phase == 'save' ? 4 : 11) ||
+        data?['geminiStartupRequests'] != 0 ||
+        data?['geminiSyntheticRequests'] != 0 ||
+        data?['geminiSiblingRequests'] != 0 ||
+        !hasGeminiFrame ||
         cases is! List ||
         cases.length != expected.length) {
       throw const FormatException(

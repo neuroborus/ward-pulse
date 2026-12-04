@@ -9,24 +9,21 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import app.wardpulse.watchsync.ForegroundActivityTicket
-import com.google.android.gms.auth.api.identity.AuthorizationRequest
-import com.google.android.gms.auth.api.identity.AuthorizationResult
-import com.google.android.gms.auth.api.identity.Identity
-import com.google.android.gms.common.api.Scope
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 
-internal fun createGeminiAuthorization(activity: MainActivity, messenger: BinaryMessenger): GeminiAuthorizationBridge =
-    GeminiMonitoringAuthorization(activity, messenger, PlayServicesGeminiAuthorization(activity))
-
-private const val GOOGLE_ACCOUNT_TYPE = "com.google"
+internal const val GOOGLE_ACCOUNT_TYPE = "com.google"
 
 internal interface GeminiAuthorizationSdk {
-    fun chooser(): Intent
+    fun chooser(requestCode: Int): Intent
     fun savedAccount(name: String): Account?
     fun authorize(account: Account, complete: (Result<GeminiSdkResult>) -> Unit)
     fun decodeConsent(data: Intent): GeminiSdkResult
+
+    fun launchConsent(activity: Activity, resolution: PendingIntent, requestCode: Int) {
+        activity.startIntentSenderForResult(resolution.intentSender, requestCode, null, 0, 0, 0)
+    }
 }
 
 internal data class GeminiSdkResult(
@@ -35,41 +32,7 @@ internal data class GeminiSdkResult(
     val scopes: List<String>,
 )
 
-private class PlayServicesGeminiAuthorization(private val activity: Activity) : GeminiAuthorizationSdk {
-    override fun chooser(): Intent =
-        AccountManager.newChooseAccountIntent(null, null, arrayOf(GOOGLE_ACCOUNT_TYPE), null, null, null, null)
-
-    override fun savedAccount(name: String): Account? =
-        AccountManager.get(activity).getAccountsByType(GOOGLE_ACCOUNT_TYPE).firstOrNull { it.name == name }
-
-    override fun authorize(account: Account, complete: (Result<GeminiSdkResult>) -> Unit) {
-        val request = AuthorizationRequest.builder()
-            .setAccount(account)
-            .setRequestedScopes(listOf(
-                Scope("https://www.googleapis.com/auth/monitoring.read"),
-                Scope("openid"),
-                Scope("email"),
-            ))
-            .build()
-        Identity.getAuthorizationClient(activity).authorize(request).addOnCompleteListener { task ->
-            complete(runCatching { decode(task.result) })
-        }
-    }
-
-    override fun decodeConsent(data: Intent): GeminiSdkResult =
-        decode(Identity.getAuthorizationClient(activity).getAuthorizationResultFromIntent(data))
-
-    private fun decode(result: AuthorizationResult): GeminiSdkResult {
-        val resolution = result.pendingIntent
-        return if (resolution != null) {
-            GeminiSdkResult(resolution, null, emptyList())
-        } else {
-            GeminiSdkResult(null, result.accessToken, result.grantedScopes.orEmpty())
-        }
-    }
-}
-
-private class GeminiMonitoringAuthorization(
+internal class GeminiMonitoringAuthorization(
     private val activity: MainActivity,
     messenger: BinaryMessenger,
     private val sdk: GeminiAuthorizationSdk,
@@ -125,7 +88,7 @@ private class GeminiMonitoringAuthorization(
                                     admit(transaction, Stage.SDK) { grant(transaction, response) }
                                 } else {
                                     launch(transaction, Stage.SDK, Stage.CONSENT) { code ->
-                                        activity.startIntentSenderForResult(resolution.intentSender, code, null, 0, 0, 0)
+                                        sdk.launchConsent(activity, resolution, code)
                                     }
                                 }
                             },
@@ -164,7 +127,7 @@ private class GeminiMonitoringAuthorization(
         current = transaction
         if (saved == null) {
             launch(transaction, Stage.SELECTING, Stage.CHOOSER) { code ->
-                activity.startActivityForResult(sdk.chooser(), code)
+                activity.startActivityForResult(sdk.chooser(code), code)
             }
         } else if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.N_MR1 &&
             activity.checkSelfPermission(Manifest.permission.GET_ACCOUNTS) != PackageManager.PERMISSION_GRANTED

@@ -128,6 +128,15 @@ android {
                 }
         }
     }
+
+    sourceSets.named("debug") {
+        if (providerConnectionTest) {
+            java.srcDir("src/providerConnectionTest/kotlin")
+            manifest.srcFile("src/providerConnectionTest/AndroidManifest.xml")
+        } else {
+            java.srcDir("src/ordinaryDebug/kotlin")
+        }
+    }
 }
 
 kotlin {
