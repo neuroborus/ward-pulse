@@ -149,6 +149,7 @@ void main() {
       expect(changed, 0);
       expect(find.text('Connect'), findsOneWidget);
       expect(find.text('Refresh'), findsNothing);
+      expect(find.byType(SnackBar), findsNothing);
 
       await enterProject();
       Future<void> reopenProviders() async {
@@ -197,6 +198,66 @@ void main() {
       expect(find.text('Refresh'), findsNothing);
     },
   );
+
+  for (final reportsFailure in [false, true]) {
+    testWidgets(
+      reportsFailure
+          ? 'Gemini failure callback and rethrow show feedback once'
+          : 'Gemini refresh shows a current admission denial',
+      (tester) async {
+        await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+          SystemChannels.lifecycle.name,
+          SystemChannels.lifecycle.codec.encodeMessage(
+            'AppLifecycleState.resumed',
+          ),
+          (_) {},
+        );
+        final connection = providerConnectionCatalog().singleWhere(
+          (row) => row.id == ProviderConnectionId.googleGeminiApiPlatform,
+        );
+        final bindingChanges = ValueNotifier(0);
+        addTearDown(bindingChanges.dispose);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: GeminiMonitoringRow(
+                connection: connection,
+                readBinding: () async => GeminiMonitoringBinding.verified,
+                bindingChanges: bindingChanges,
+                onAction: (
+                  _, {
+                  onSelectionCommitted,
+                  onReport,
+                  onFailure,
+                }) async {
+                  const error = GeminiMonitoringUnavailable();
+                  if (reportsFailure) onFailure!(error);
+                  throw error;
+                },
+                onDisconnect: (_) async => fail('Unexpected disconnect'),
+                onReportChanged: () => fail('Unexpected report change'),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final refresh = find.widgetWithText(TextButton, 'Refresh');
+        await tester.tap(refresh);
+        await tester.pumpAndSettle();
+        final feedback = find.widgetWithText(
+          SnackBar,
+          GeminiMonitoringUnavailable.defaultMessage,
+        );
+        expect(feedback, findsOneWidget);
+        expect(tester.widget<TextButton>(refresh).onPressed, isNotNull);
+
+        ScaffoldMessenger.of(tester.element(feedback)).removeCurrentSnackBar();
+        await tester.pumpAndSettle();
+        expect(find.byType(SnackBar), findsNothing);
+      },
+    );
+  }
 
   testWidgets(
     'paused Claude Connect explains the policy without opening sign-in',

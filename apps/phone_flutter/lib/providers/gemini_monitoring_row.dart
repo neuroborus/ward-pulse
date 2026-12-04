@@ -223,9 +223,11 @@ class _GeminiMonitoringRowState extends State<GeminiMonitoringRow> {
     setState(() => _busy = true);
     final onReportChanged = widget.onReportChanged;
     final messenger = ScaffoldMessenger.of(context);
+    var feedbackShown = false;
     void showFeedback(String message) {
       if (messenger.mounted) {
         messenger.showSnackBar(SnackBar(content: Text(message)));
+        feedbackShown = true;
       }
     }
 
@@ -249,8 +251,16 @@ class _GeminiMonitoringRowState extends State<GeminiMonitoringRow> {
         },
         onFailure: (error) => showFeedback(error.message),
       );
+    } on GeminiMonitoringUnavailable catch (error) {
+      // Admission can fail before the action publishes feedback.
+      if (!feedbackShown &&
+          mounted &&
+          operation == _operation &&
+          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+        showFeedback(error.message);
+      }
     } catch (_) {
-      // The action publishes feedback while it still owns the selection.
+      // The action reports current outcomes and silently retires stale attempts.
     } finally {
       if (mounted && operation == _operation) {
         setState(() => _busy = false);
