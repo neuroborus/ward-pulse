@@ -42,12 +42,15 @@ final class _GeminiCases {
 
   Future<Map<String, int>> run(String phase) async {
     final siblingBaseline = _siblingBaseline;
+    final isSave = phase == 'save';
+    if (!isSave) await _expectStartupCache();
     final startupTraffic = transport.requests.length;
     expect(startupTraffic, 0);
+    if (!isSave) cases.add('gemini-startup-cache');
     await _seedSibling();
     final int syntheticTraffic;
     try {
-      syntheticTraffic = phase == 'save' ? await _connect() : await _relaunch();
+      syntheticTraffic = isSave ? await _connect() : await _relaunch();
       _expectSiblingQuiet();
     } finally {
       await store.deleteSecret(_workspace);
@@ -128,14 +131,55 @@ final class _GeminiCases {
     return 0;
   }
 
-  Future<int> _relaunch() async {
+  Future<void> _expectStartupCache() async {
     await _expectSelection(_geminiProject);
-    final startup = await ui.expectDashboardAccount(_gemini);
-    expect(startup.buckets.first.requests, 11);
-    expect(startup.lastSuccessfulSyncAt, DateTime.utc(2024, 3, 1, 0, 4));
-    _expectRequests(0, []);
-    cases.add('gemini-startup-cache');
+    await ui._tab('Dashboard');
+    final dashboard = find.byType(DashboardScreen);
+    final retrievedAt = DateTime.utc(2024, 3, 1, 0, 4);
+    final january31 = DateTime.utc(2024, 1, 31);
+    DashboardSnapshot? snapshot;
+    ProviderSnapshot? report;
+    int? januaryRequests;
+    // Seeding Workspace can retire a reconciliation that captured its
+    // absence. Wait for Dashboard to accept the Plan deletion first.
+    await ui._until(
+      () {
+        snapshot =
+            dashboard.evaluate().length == 1
+                ? tester.widget<DashboardScreen>(dashboard).snapshot
+                : null;
+        final accounts = snapshot?.accounts ?? const <ProviderSnapshot>[];
+        report =
+            accounts.where((account) => account.source == _gemini).singleOrNull;
+        januaryRequests =
+            report?.buckets
+                .where((bucket) => bucket.startAt == january31)
+                .singleOrNull
+                ?.requests;
+        return snapshot != null &&
+            accounts.every((account) => account.source != _plan) &&
+            report?.lastSuccessfulSyncAt == retrievedAt &&
+            januaryRequests == 11;
+      },
+      'Dashboard accepts the persisted Gemini report after Plan deletion.',
+      timeoutFacts: () {
+        final accounts = snapshot?.accounts;
+        final hasPlan = accounts?.any((account) => account.source == _plan);
+        final hasWorkspace = accounts?.any(
+          (account) => account.source == _workspace,
+        );
+        return 'Dashboard mounted: ${snapshot != null}. '
+            'Plan report present: $hasPlan. '
+            'Workspace report present: $hasWorkspace. '
+            'Gemini report present: ${report != null}. '
+            'Gemini retrieval time: ${report?.lastSuccessfulSyncAt}. '
+            'Gemini January 31 requests: $januaryRequests. '
+            'Gemini HTTP requests: ${transport.requests.length}.';
+      },
+    );
+  }
 
+  Future<int> _relaunch() async {
     await _press('Refresh');
     await _feedback(_geminiUpdated);
     expect((await _state())['lastAccount'], _geminiAccount);
