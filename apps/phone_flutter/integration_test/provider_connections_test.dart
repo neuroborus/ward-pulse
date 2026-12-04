@@ -177,8 +177,7 @@ void main() {
       );
     }
 
-    Widget app({Key? key}) => WardPulseApp(
-      key: key,
+    Widget app() => WardPulseApp(
       repository: live.repository,
       clock: () => displayAt,
       credentialStore: store,
@@ -516,11 +515,9 @@ void main() {
           capturedAt.month,
           capturedAt.day + 1,
         );
+        // Rebuild the display clock while retaining the loaded DashboardHost.
         await tester.pumpWidget(
-          RepaintBoundary(
-            key: _providerTestFrame,
-            child: app(key: const ValueKey('stale-plan-app')),
-          ),
+          RepaintBoundary(key: _providerTestFrame, child: app()),
         );
         final stale = await expectIndependentReport(ProviderStatus.stale);
         expect(stale.toJson(), fresh.toJson());
@@ -892,7 +889,8 @@ final class _ProviderUi {
     Finder screen,
     Finder target, {
     Finder? anchor,
-    bool Function()? ready,
+    VoidCallback? onNotVisible,
+    FutureOr<bool> Function()? ready,
     String? description,
   }) async {
     final scrollables = find.descendant(
@@ -903,6 +901,7 @@ final class _ProviderUi {
     await _until(
       () async {
         if (visible.evaluate().length == 1) return ready?.call() ?? true;
+        onNotVisible?.call();
         if (target.evaluate().length == 1) {
           await tester.ensureVisible(target);
         } else if (scrollables.evaluate().isNotEmpty &&

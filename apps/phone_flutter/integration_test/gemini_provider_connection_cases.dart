@@ -428,10 +428,58 @@ final class _GeminiCases {
     );
     const title = 'Google · Gemini API · Usage history';
     final chartFinder = find.widgetWithText(UsageHistoryChart, title);
-    await ui._showInList(find.byType(DashboardScreen), chartFinder);
-    await Scrollable.ensureVisible(tester.element(chartFinder), alignment: 0.2);
-    await tester.pump();
-    final chart = tester.widget<UsageHistoryChart>(chartFinder);
+    final bars = find.descendant(
+      of: chartFinder,
+      matching: find.byKey(const ValueKey('usage-history-bars')),
+    );
+    final plotTop = bars.hitTestable(at: const Alignment(-0.99, -0.99));
+    final plotBottom = bars.hitTestable(at: const Alignment(0.99, 0.99));
+    final boundary = tester.renderObject<RenderRepaintBoundary>(
+      find.byKey(_providerTestFrame),
+    );
+    var aligned = false;
+    Rect? previousPlot;
+    late final ({UsageHistoryChart chart, Rect plot}) frame;
+    await ui._showInList(
+      find.byType(DashboardScreen),
+      chartFinder,
+      onNotVisible: () {
+        previousPlot = null;
+      },
+      ready: () async {
+        if (chartFinder.evaluate().length != 1 ||
+            tester.view.viewInsets.bottom != 0 ||
+            boundary.debugNeedsPaint) {
+          previousPlot = null;
+          return false;
+        }
+        if (!aligned ||
+            bars.evaluate().length != 1 ||
+            plotTop.evaluate().length != 1 ||
+            plotBottom.evaluate().length != 1) {
+          aligned = true;
+          previousPlot = null;
+          await Scrollable.ensureVisible(
+            tester.element(chartFinder),
+            alignment: 0.2,
+          );
+          return false;
+        }
+        // The native viewport can still move after scrolling to the chart.
+        final plot = tester.getRect(bars);
+        final settled = !plot.isEmpty && plot == previousPlot;
+        previousPlot = plot;
+        if (settled) {
+          frame = (
+            chart: tester.widget<UsageHistoryChart>(chartFinder),
+            plot: plot,
+          );
+        }
+        return settled;
+      },
+      description: 'Dashboard shows the settled Gemini usage history plot.',
+    );
+    final chart = frame.chart;
     expect(chart.buckets, hasLength(30));
     expect(chart.buckets[0].startAt, DateTime.utc(2024, 1, 31));
     expect(chart.buckets[0].requests, januaryRequests);
@@ -455,18 +503,15 @@ final class _GeminiCases {
       ),
       findsOneWidget,
     );
-    final bars = find.descendant(
-      of: chartFinder,
-      matching: find.byKey(const ValueKey('usage-history-bars')),
-    );
-    await _expectRenderedSlots(tester.getRect(bars), chart.accent!);
+    await _expectRenderedSlots(boundary, frame.plot, chart.accent!);
     await capture('request-history');
   }
 
-  Future<void> _expectRenderedSlots(Rect plot, Color ink) async {
-    final boundary = tester.renderObject<RenderRepaintBoundary>(
-      find.byKey(_providerTestFrame),
-    );
+  Future<void> _expectRenderedSlots(
+    RenderRepaintBoundary boundary,
+    Rect plot,
+    Color ink,
+  ) async {
     final origin = boundary.globalToLocal(plot.topLeft);
     final ratio = tester.view.devicePixelRatio;
     final image = await boundary.toImage(pixelRatio: ratio);
