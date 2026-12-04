@@ -28,6 +28,7 @@ private class PlayServicesGeminiAuthorization(private val activity: Activity) : 
                 Scope("openid"),
                 Scope("email"),
             ))
+            .setOptOutIncludingGrantedScopes(true)
             .build()
         Identity.getAuthorizationClient(activity).authorize(request).addOnCompleteListener { task ->
             complete(runCatching { decode(task.result) })

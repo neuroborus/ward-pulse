@@ -177,7 +177,8 @@ void main() {
       );
     }
 
-    Widget app() => WardPulseApp(
+    Widget app({Key? key}) => WardPulseApp(
+      key: key,
       repository: live.repository,
       clock: () => displayAt,
       credentialStore: store,
@@ -409,7 +410,7 @@ void main() {
             }),
           ),
         );
-        await ui.expectWorkspaceWithoutWallet();
+        await ui.expectRetainedReportsWithoutWallet();
         final workspace =
             (await workspaceCache.capture()).record!.snapshot.accounts.single;
         expect(workspace.source, _workspace);
@@ -515,7 +516,12 @@ void main() {
           capturedAt.month,
           capturedAt.day + 1,
         );
-        await tester.pumpWidget(app());
+        await tester.pumpWidget(
+          RepaintBoundary(
+            key: _providerTestFrame,
+            child: app(key: const ValueKey('stale-plan-app')),
+          ),
+        );
         final stale = await expectIndependentReport(ProviderStatus.stale);
         expect(stale.toJson(), fresh.toJson());
         expect((await planCache.capture()).record!.rowId, refreshedPlan.rowId);
@@ -1125,24 +1131,24 @@ final class _ProviderUi {
     return account!;
   }
 
-  Future<void> expectWorkspaceWithoutWallet() async {
+  Future<void> expectRetainedReportsWithoutWallet() async {
     await _tab('Dashboard');
     final dashboard = find.byType(DashboardScreen);
     await _until(
       () {
         if (dashboard.evaluate().length != 1) return false;
-        final snapshot = tester.widget<DashboardScreen>(dashboard).snapshot;
-        return snapshot.accounts.length == 2 &&
-            snapshot.accounts.any((account) => account.source == _plan) &&
-            snapshot.accounts
-                    .where((account) => account.source == _workspace)
-                    .singleOrNull
-                    ?.buckets
-                    .singleOrNull
-                    ?.requests ==
-                7;
+        final accounts =
+            tester.widget<DashboardScreen>(dashboard).snapshot.accounts;
+        ProviderSnapshot? reportFor(ProviderConnectionId source) =>
+            accounts.where((account) => account.source == source).singleOrNull;
+
+        return reportFor(_plan) != null &&
+            reportFor(_workspace)?.buckets.singleOrNull?.requests == 7 &&
+            reportFor(_gemini) != null &&
+            accounts.every((account) => account.source != _wallet);
       },
-      'Dashboard shows the retained Workspace report and has cleared the wallet.',
+      'Dashboard shows OpenRouter Plan, Workspace and Gemini reports '
+      'and has cleared the wallet.',
     );
     final warning = find.byTooltip(
       'Dismiss DeepSeek · Platform wallet rejection warning',
