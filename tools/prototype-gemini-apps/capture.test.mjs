@@ -1,152 +1,283 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 import { bindGeminiAppsCapture, readUsagePage } from "./capture.mjs";
 import { bindLocalHandoff } from "./handoff.mjs";
+import { accountFingerprint, parseReceipt, receiptLifetimeMs, serializeReceipt } from "./receipt.mjs";
+import { usagePageUrl as fixtureUrl } from "./test/firefox/usage-target.mjs";
 
-test("the browser action accepts only an isolated reading from the same top-level document", async () => {
+const accountScope = "local-test@example.invalid";
+const capturedAtMs = Date.parse("2026-12-03T08:00:00Z");
+const resetAtMs = Date.parse("2026-12-07T08:00:00Z");
+const code = "0123456789AB";
+
+test("the browser action accepts only an isolated reading from the same top-level document", async (context) => {
+  let elapsed = 0;
+  let now = capturedAtMs + 500;
+  context.mock.method(performance, "now", () => elapsed);
+  context.mock.method(Date, "now", () => now);
   const tab = { active: true, id: 7, url: "https://gemini.google.com/usage?hl=en" };
   const injections = [];
   const completed = [];
   const result = {
     documentUrl: tab.url,
-    accountScope: "local-test@example.invalid",
-    observedAtMicros: 1796284800000000,
-    fiveHour: { usedPercent: 0, verifiedResetAtMicros: null },
-    weekly: { usedPercent: 53.25, verifiedResetAtMicros: null },
+    accountScope,
+    capturedAtMs,
+    fiveHour: ["0", null],
+    weekly: [null, resetAtMs],
     pageText: "Unrelated page text",
   };
   let click;
   let updated;
-  let frameId = 4;
-  let confirmationId = "document-before";
-  let navigate = false;
+  let replaced;
+  let scenario = {};
   bindGeminiAppsCapture({
     action: { onClicked: { addListener: (listener) => { click = listener; } } },
     tabs: {
       onUpdated: { addListener: (listener) => { updated = listener; } },
       onRemoved: { addListener: () => {} },
+      onReplaced: { addListener: (listener) => { replaced = listener; } },
+      get: async (tabId) => {
+        scenario.lookups?.push(tabId);
+        scenario.duringGet?.();
+        return { ...tab, ...scenario.currentTab };
+      },
     },
     scripting: {
       executeScript: async (options) => {
         injections.push(options);
         if (options.target.documentIds) {
-          if (navigate) updated(tab.id, { status: "loading" });
-          return [{ frameId: 0, result: tab.url, documentId: confirmationId }];
+          scenario.duringConfirmation?.();
+          return [{
+            frameId: 0,
+            result: { documentUrl: tab.url, accountScope },
+            documentId: "document-before",
+            ...scenario.confirmation,
+          }];
         }
-        return [{ frameId, result, documentId: "document-before" }];
+        return [{ frameId: 0, result, documentId: "document-before", ...scenario.capture }];
       },
     },
-  }, async (observation) => completed.push(observation));
+  }, async (observation, deadline) => completed.push({ observation, deadline }));
 
   await click({ ...tab, url: "https://gemini.google.com/app" });
+  await click({ ...tab, url: fixtureUrl });
+  await click({ ...tab, active: false });
   assert.equal(injections.length, 0);
-  await click(tab);
-  assert.equal(completed.length, 0);
-  frameId = 0;
-  confirmationId = "document-after";
-  await click(tab);
-  assert.equal(completed.length, 0);
-  confirmationId = "document-before";
-  navigate = true;
-  await click(tab);
-  assert.equal(completed.length, 0);
-  navigate = false;
+  for (const [description, rejection] of [
+    ["subframe", { capture: { frameId: 4 } }],
+    ["missing document ID on capture", { capture: { documentId: undefined }, maxInjections: 1 }],
+    ["missing document ID on confirmation", { confirmation: { documentId: undefined } }],
+    ["document ID changed", { confirmation: { documentId: "document-after" } }],
+    ["document changed URL", { confirmation: { result: { documentUrl: fixtureUrl, accountScope } } }],
+    ["document became hidden", { confirmation: { result: null } }],
+    ["account changed", {
+      confirmation: { result: { documentUrl: tab.url, accountScope: "other@example.invalid" } },
+    }],
+    ["navigation during confirmation", {
+      duringConfirmation: () => updated(tab.id, { status: "loading" }),
+    }],
+    ["tab replacement during final lookup", { duringGet: () => replaced(8, tab.id) }],
+    ["inactive tab at final lookup", { currentTab: { active: false } }],
+    ["changed tab URL at final lookup", { currentTab: { url: fixtureUrl } }],
+    ["two unknown windows", { capture: { result: { ...result, fiveHour: [null, null] } } }],
+    ["confirmation outlasted the receipt despite wall-clock rollback", {
+      duringConfirmation: () => {
+        elapsed += receiptLifetimeMs + 1;
+        now -= 250;
+      },
+    }],
+  ]) {
+    scenario = rejection;
+    const before = injections.length;
+    await click(tab);
+    assert.equal(completed.length, 0, description);
+    if (scenario.maxInjections !== undefined) {
+      assert.equal(injections.length - before, scenario.maxInjections, description);
+    }
+  }
+  scenario = { lookups: [] };
   await click(tab);
   assert.deepEqual(injections.at(-2), {
     target: { tabId: 7, frameIds: [0] },
     world: "ISOLATED",
     func: readUsagePage,
+    args: [tab.url],
   });
-  assert.deepEqual(injections.at(-1).target, { tabId: 7, documentIds: ["document-before"] });
-  assert.equal(injections.at(-1).world, "ISOLATED");
+  assert.deepEqual(injections.at(-1), {
+    target: { tabId: 7, documentIds: ["document-before"] },
+    world: "ISOLATED",
+    func: readUsagePage,
+    args: [tab.url, true],
+  });
+  assert.deepEqual(scenario.lookups, [tab.id]);
   assert.deepEqual(completed, [{
-    connection: "google.gemini-apps.plan",
-    accountScope: result.accountScope,
-    observedAtMicros: result.observedAtMicros,
-    fiveHour: result.fiveHour,
-    weekly: result.weekly,
+    deadline: elapsed + receiptLifetimeMs,
+    observation: {
+      accountScope,
+      fingerprint: await accountFingerprint(accountScope),
+      capturedAtMs,
+      fiveHour: result.fiveHour,
+      weekly: result.weekly,
+    },
   }]);
 });
 
-test("only the extension result document can take the observation, once", async () => {
+test("only the private result document can take a preview, once and before expiry", async (context) => {
+  let now = capturedAtMs + 500;
+  let elapsed = 500;
+  context.mock.method(performance, "now", () => elapsed);
+  context.mock.method(Date, "now", () => now);
+  context.mock.timers.enable({ apis: ["setTimeout"] });
   let receive;
-  let resultUrl;
-  const report = { weekly: { usedPercent: 0 } };
+  const opened = [];
+  const report = {
+    accountScope,
+    fingerprint: await accountFingerprint(accountScope),
+    capturedAtMs,
+    fiveHour: ["0", null],
+    weekly: [null, resetAtMs],
+  };
   const deliver = bindLocalHandoff({
     runtime: {
       id: "prototype",
-      getURL: (file) => `chrome-extension://prototype/${file}`,
+      getURL: (file) => `moz-extension://prototype/${file}`,
       onMessage: { addListener: (listener) => { receive = listener; } },
     },
-    tabs: { create: async ({ url }) => { resultUrl = url; } },
+    tabs: { create: async ({ url }) => { opened.push(url); } },
   });
-  await deliver(report);
-  const message = { takeGeminiAppsObservation: new URL(resultUrl).hash.slice(1) };
-  const sender = { id: "prototype", url: resultUrl, frameId: 0 };
   const received = [];
   const reply = (value) => received.push(value);
-  receive(message, { ...sender, url: "https://gemini.google.com/usage" }, reply);
+  function take(resultUrl, senderOverrides = {}) {
+    const message = { takeGeminiAppsObservation: new URL(resultUrl).hash.slice(1) };
+    const sender = { id: "prototype", url: resultUrl, frameId: 0, ...senderOverrides };
+    receive(message, sender, reply);
+  }
+
+  await deliver(report, receiptLifetimeMs);
+  const [resultUrl] = opened;
+  take(resultUrl, { url: "https://gemini.google.com/usage" });
+  take(resultUrl, { frameId: 1 });
+  take(resultUrl, { id: "other" });
   assert.deepEqual(received, []);
-  receive(message, sender, reply);
-  receive(message, sender, reply);
-  assert.deepEqual(received, [report]);
+  take(resultUrl);
+  take(resultUrl);
+  assert.equal(received.length, 1);
+  const { remainingMs, ...preview } = received[0];
+  assert.ok(remainingMs > 0 && remainingMs <= receiptLifetimeMs - 500);
+  assert.deepEqual(preview, report);
+
+  await deliver(report, receiptLifetimeMs);
+  elapsed = receiptLifetimeMs;
+  now -= 250;
+  take(opened[1]);
+  assert.equal(received.length, 1);
+  await deliver(report, receiptLifetimeMs);
+  assert.equal(opened.length, 2);
+
+  now = capturedAtMs + receiptLifetimeMs;
+  await deliver(report, elapsed + receiptLifetimeMs);
+  assert.equal(opened.length, 2);
+});
+
+test("canonical receipts preserve exact decimal text and match the tool-local fixture", async () => {
+  const fingerprint = await accountFingerprint(accountScope);
+  const expectedFingerprint = createHash("sha256")
+    .update(`google.gemini-apps.plan\n${accountScope}`)
+    .digest("hex");
+  assert.equal(fingerprint, expectedFingerprint);
+  const fields = [code, fingerprint, capturedAtMs, ["99.9999999999999", null], ["100", resetAtMs]];
+  const receipt = serializeReceipt(...fields);
+  const golden = await readFile(new URL("test/receipt-v1.txt", import.meta.url));
+  assert.deepEqual(Buffer.from(receipt, "utf8"), golden);
+  assert.deepEqual(parseReceipt(receipt), fields);
+  const partial = [code, fingerprint, capturedAtMs, ["0.000", null], [null, resetAtMs]];
+  assert.deepEqual(parseReceipt(serializeReceipt(...partial)), partial);
+
+  for (const percent of [
+    "100.0000000000001", "99.999999999999999", "100.0000000000000001",
+    "0.00000000000000", "01", "1e1", "+1", "-0", "1.", "101", 100,
+  ]) {
+    assert.throws(() => serializeReceipt(code, fingerprint, capturedAtMs, [percent, null], [null, null]));
+  }
+
+  for (const invalidFields of [
+    ["0123456789AI", ...fields.slice(1)],
+    [code, fingerprint.toUpperCase(), ...fields.slice(2)],
+    [code, fingerprint, 0, ...fields.slice(3)],
+    [code, fingerprint, capturedAtMs + 0.1, ...fields.slice(3)],
+    [code, fingerprint, Math.floor(Number.MAX_SAFE_INTEGER / 1000) + 1, ...fields.slice(3)],
+    [...fields.slice(0, 3), ["1", capturedAtMs], fields[4]],
+    [...fields.slice(0, 3), [null, null], [null, resetAtMs]],
+    [...fields.slice(0, 3), ["1", null, 0], fields[4]],
+    [...fields, null],
+  ]) {
+    assert.throws(() => parseReceipt(`WPG1:${JSON.stringify(invalidFields)}`));
+  }
+  for (const invalid of [
+    receipt.replace("WPG1:", "WPG2:"),
+    receipt.replace("[", "[ "),
+    receipt.replace(code, `\\u0030${code.slice(1)}`),
+    receipt.replace(String(capturedAtMs), `${capturedAtMs}.0`),
+    `${receipt}\n`,
+    "WPG1:" + "é".repeat(510),
+    `${receipt},[]`,
+  ]) {
+    assert.throws(() => parseReceipt(invalid));
+  }
 });
 
 test("visible windows preserve zero and omit hidden readings and ambiguous resets", (context) => {
-  const account = (ariaLabel) => ({ ariaLabel, checkVisibility: () => true });
-  const accounts = [account("Google Account: Local Test (local-test@example.invalid)")];
-  const heading = (innerText, section) => ({
-    innerText,
-    checkVisibility: () => true,
-    closest: () => section,
-  });
-  const section = (percent, timeText, dateTime) => {
-    const windowSection = {
-      readings: [{
-        data: `${percent}% used`,
-        parentElement: { checkVisibility: () => true },
-      }],
-      checkVisibility: () => true,
-      contains(other) { return this === other; },
-    };
-    const resetLabel = {
-      innerText: `Resets at ${timeText}`,
-      parentElement: windowSection,
-      checkVisibility: () => true,
-    };
-    const resetTime = {
-      innerText: timeText,
-      dateTime,
-      parentElement: resetLabel,
-      checkVisibility: () => true,
-    };
+  context.mock.method(Date, "now", () => capturedAtMs);
+  const rects = () => [{ left: 0, right: 20, top: 10, bottom: 20 }];
+  function element(innerText, parentElement) {
+    const node = { innerText, parentElement, checkVisibility: () => true, getClientRects: rects };
+    node.readings = [{ data: innerText, parentElement: node }];
+    return node;
+  }
+  function account(ariaLabel) {
+    return { ...element("Account"), ariaLabel };
+  }
+  function section(label, percent, timeText, dateTime) {
+    const windowSection = element("");
+    windowSection.contains = (other) => windowSection === other;
+    const heading = element(label, windowSection);
+    heading.closest = () => windowSection;
+    const reading = element(`${percent}% used`, windowSection);
+    const resetLabel = element(`Resets at ${timeText}`, windowSection);
+    const time = element(timeText, resetLabel);
+    time.dateTime = dateTime;
     resetLabel.readings = [
       { data: "Resets at", parentElement: resetLabel },
-      { data: timeText, parentElement: resetTime },
+      ...time.readings,
     ];
-    windowSection.querySelectorAll = () => [resetTime];
-    return windowSection;
-  };
-  const weeklyReset = "2026-12-07T08:00:00Z";
-  const fiveHour = section(0, "12:00", "");
-  const weekly = section(53.25, weeklyReset, weeklyReset);
-  const headings = [
-    heading("Usage Limits"),
-    heading("5-hour limit", fiveHour),
-    heading("Weekly limit", weekly),
-  ];
-
-  for (const windowSection of [fiveHour, weekly]) {
-    windowSection.readings[0].parentElement.parentElement = windowSection;
+    windowSection.readings = [...heading.readings, ...reading.readings, ...resetLabel.readings];
+    windowSection.querySelectorAll = () => [time];
+    return { windowSection, heading, reading, time, resetLabel };
   }
+
+  const accounts = [account(`Google Account: Local Test (${accountScope})`)];
+  const weeklyReset = "2026-12-07T09:00:00+01:00";
+  const fiveHour = section("5-hour limit", "0", "12:00", "");
+  const weekly = section("Weekly limit", "53.2500", weeklyReset, weeklyReset);
+  const headings = [element("Usage Limits"), fiveHour.heading, weekly.heading];
   const styles = new Map();
   const globals = {
     window: {},
+    DOMMatrixReadOnly: class {
+      constructor(transform) {
+        this.is2D = transform.startsWith("matrix(");
+        [this.a, this.b, this.c, this.d] = transform.slice(7, -1).split(",").map(Number);
+      }
+    },
     getComputedStyle: (element) => ({
       clip: "auto",
       clipPath: "none",
       maskImage: "none",
+      overflowX: "visible",
+      overflowY: "visible",
       ...styles.get(element),
     }),
     location: new URL("https://gemini.google.com/usage"),
@@ -158,7 +289,14 @@ test("visible windows preserve zero and omit hidden readings and ambiguous reset
         const nodes = readings.values();
         return { nextNode: () => nodes.next().value };
       },
-      createRange: () => ({ selectNodeContents() {}, getClientRects: () => [{ width: 20, height: 10 }] }),
+      createRange: () => {
+        let selected;
+        return {
+          selectNodeContents(node) { selected = node; },
+          getClientRects() { return selected.parentElement.getClientRects(); },
+          getBoundingClientRect() { return selected.parentElement.getClientRects()[0]; },
+        };
+      },
     },
   };
   globals.window.top = globals.window;
@@ -171,57 +309,144 @@ test("visible windows preserve zero and omit hidden readings and ambiguous reset
     });
   }
 
-  const observation = readUsagePage();
-  assert.equal(observation.accountScope, "local-test@example.invalid");
-  assert.deepEqual(observation.fiveHour, { usedPercent: 0, verifiedResetAtMicros: null });
-  assert.deepEqual(observation.weekly, {
-    usedPercent: 53.25,
-    verifiedResetAtMicros: Date.parse(weeklyReset) * 1000,
+  const read = () => readUsagePage(globals.location.href);
+  assert.deepEqual(read(), {
+    documentUrl: globals.location.href,
+    accountScope,
+    capturedAtMs,
+    fiveHour: ["0", null],
+    weekly: ["53.2500", resetAtMs],
   });
+  assert.deepEqual(readUsagePage(globals.location.href, true), {
+    documentUrl: globals.location.href,
+    accountScope,
+  });
+  assert.equal(readUsagePage(fixtureUrl), null);
+  globals.document.visibilityState = "hidden";
+  assert.equal(read(), null);
+  assert.equal(readUsagePage(globals.location.href, true), null);
+  globals.document.visibilityState = "visible";
+
   const clipped = { clipPath: "inset(50%)" };
   styles.set(accounts[0], clipped);
-  const clippedAccount = readUsagePage();
+  assert.equal(read(), null);
   styles.delete(accounts[0]);
 
-  const [resetTime] = weekly.querySelectorAll();
-  const resetLabel = resetTime.parentElement;
-  styles.set(resetTime, clipped);
-  const clippedReset = readUsagePage();
-  styles.delete(resetTime);
-
-  styles.set(resetLabel, { maskImage: "linear-gradient(transparent, transparent)" });
-  const maskedReset = readUsagePage();
-  styles.delete(resetLabel);
-
-  const resetText = resetLabel.readings[1];
-  resetText.parentElement = { parentElement: resetTime, checkVisibility: () => true };
-  styles.set(resetText.parentElement, clipped);
-  const clippedResetText = readUsagePage();
-  styles.delete(resetText.parentElement);
-
-  assert.deepEqual(
-    [clippedAccount, clippedReset.weekly, maskedReset.weekly, clippedResetText.weekly],
-    [null, ...Array(3).fill({ usedPercent: 53.25, verifiedResetAtMicros: null })],
-  );
-
-  weekly.readings[0].parentElement.checkVisibility = ({ checkOpacity }) => !checkOpacity;
-  const unavailable = readUsagePage();
-  assert.equal(unavailable.weekly.usedPercent, null);
-  assert.equal(unavailable.fiveHour.usedPercent, 0);
-  const readingElement = weekly.readings[0].parentElement;
-  readingElement.checkVisibility = () => true;
+  const resetText = weekly.time.readings[0];
+  const clippedText = element(weeklyReset, weekly.time);
+  resetText.parentElement = clippedText;
   for (const [element, style] of [
-    [readingElement, { clipPath: "inset(50%)" }],
-    [weekly, { clipPath: "inset(50%)" }],
-    [readingElement, { clip: "rect(0px, 0px, 0px, 0px)" }],
-    [weekly, { maskImage: "linear-gradient(transparent, transparent)" }],
+    [clippedText, clipped],
+    [weekly.time, clipped],
+    [weekly.resetLabel, { maskImage: "linear-gradient(transparent, transparent)" }],
   ]) {
     styles.set(element, style);
-    const clipped = readUsagePage();
-    assert.equal(clipped.weekly.usedPercent, null);
-    assert.equal(clipped.fiveHour.usedPercent, 0);
+    assert.deepEqual(read().weekly, ["53.2500", null]);
     styles.delete(element);
   }
+
+  weekly.reading.checkVisibility = ({ checkOpacity }) => !checkOpacity;
+  assert.deepEqual(read().weekly, [null, resetAtMs]);
+  assert.deepEqual(read().fiveHour, ["0", null]);
+  fiveHour.reading.checkVisibility = () => false;
+  assert.equal(read(), null);
+  fiveHour.reading.checkVisibility = () => true;
+  weekly.reading.checkVisibility = () => true;
+  for (const [element, style] of [
+    [weekly.reading, clipped],
+    [weekly.reading, { clip: "rect(0px, 0px, 0px, 0px)" }],
+    [weekly.reading, { maskImage: "linear-gradient(transparent, transparent)" }],
+  ]) {
+    styles.set(element, style);
+    const clippedReading = read();
+    assert.deepEqual(clippedReading.weekly, [null, resetAtMs]);
+    assert.deepEqual(clippedReading.fiveHour, ["0", null]);
+    styles.delete(element);
+  }
+  styles.set(weekly.windowSection, clipped);
+  assert.equal(read(), null);
+  styles.delete(weekly.windowSection);
+
+  const container = element("", weekly.windowSection);
+  Object.assign(container, {
+    clientTop: 0,
+    clientHeight: 0,
+    scrollTop: 0,
+    scrollHeight: 30,
+    getBoundingClientRect: () => ({ top: 0, left: 0 }),
+  });
+  const hiddenReading = element("44% used", container);
+  const hiddenHeading = element("Weekly limit", container);
+  const hiddenAccount = account("Google Account: Other (other@example.invalid)");
+  hiddenAccount.parentElement = container;
+  weekly.windowSection.readings.push(...hiddenReading.readings);
+  headings.push(hiddenHeading);
+  accounts.push(hiddenAccount);
+  styles.set(container, { overflowY: "hidden" });
+  assert.deepEqual(read().weekly, ["53.2500", resetAtMs]);
+  headings.pop();
+  accounts.pop();
+  weekly.reading.parentElement = container;
+  weekly.time.parentElement = container;
+  assert.deepEqual(read().weekly, [null, null]);
+  assert.deepEqual(read().fiveHour, ["0", null]);
+  weekly.windowSection.readings.pop();
+  weekly.time.parentElement = weekly.resetLabel;
+  weekly.reading.getClientRects = () => [{ left: 0, right: 20, top: 20, bottom: 30 }];
+  container.clientHeight = 10;
+  assert.deepEqual(read().weekly, [null, resetAtMs]);
+  styles.set(container, { overflowY: "auto" });
+  assert.deepEqual(read().weekly, ["53.2500", resetAtMs]);
+
+  container.clientHeight = 100;
+  container.getBoundingClientRect = () => ({ top: 0, left: 0, bottom: 50, right: 100 });
+  weekly.reading.getClientRects = () => [{ left: 0, right: 20, top: 60, bottom: 70 }];
+  const scale = "matrix(0.5, 0, 0, 0.5, 0, 0)";
+  styles.set(container, { overflowY: "hidden", transform: scale });
+  assert.deepEqual(read().weekly, [null, resetAtMs]);
+  styles.set(container, { overflowY: "hidden" });
+  styles.set(weekly.windowSection, { transform: scale });
+  assert.deepEqual(read().weekly, [null, resetAtMs]);
+  styles.delete(weekly.windowSection);
+  styles.set(container, { overflowY: "hidden", transform: scale });
+  weekly.reading.getClientRects = rects;
+  assert.deepEqual(read().weekly, ["53.2500", resetAtMs]);
+  styles.set(container, { overflowY: "hidden", transform: "matrix(0, 1, -1, 0, 0, 0)" });
+  assert.deepEqual(read().weekly, [null, resetAtMs]);
+
+  Object.assign(container, { clientLeft: 0, clientWidth: 22, scrollLeft: 0, scrollWidth: 100 });
+  weekly.reading.getClientRects = () => [{ left: 10, right: 100, top: 10, bottom: 20 }];
+  for (const overflowX of ["hidden", "auto"]) {
+    styles.set(container, { overflowX });
+    const reading = read();
+    assert.deepEqual(reading.weekly, [null, resetAtMs]);
+    assert.deepEqual(reading.fiveHour, ["0", null]);
+  }
+  weekly.reading.parentElement = weekly.windowSection;
+
+  // The range covers the timestamp and its offset, but only the timestamp fits.
+  const timestampLeft = 10;
+  const characterWidth = 8;
+  const offsetStart = timestampLeft + weeklyReset.indexOf("+") * characterWidth;
+  const timestampRight = timestampLeft + weeklyReset.length * characterWidth;
+  Object.assign(weekly.resetLabel, {
+    clientLeft: 0,
+    clientWidth: offsetStart,
+    getBoundingClientRect: () => ({ top: 0, left: 0 }),
+  });
+  weekly.time.getClientRects = () => [{
+    left: timestampLeft, right: timestampRight, top: 10, bottom: 20,
+  }];
+  clippedText.getClientRects = weekly.time.getClientRects;
+  styles.set(weekly.resetLabel, { overflowX: "hidden" });
+  assert.deepEqual(read().weekly, ["53.2500", null]);
+  weekly.resetLabel.clientWidth = timestampRight;
+  assert.deepEqual(read().weekly, ["53.2500", resetAtMs]);
+
+  weekly.heading.closest = () => fiveHour.windowSection;
+  assert.equal(read(), null);
+  weekly.heading.closest = () => weekly.windowSection;
   accounts.push(account("Google Account: Other (other@example.invalid)"));
-  assert.equal(readUsagePage(), null);
+  assert.equal(read(), null);
+  assert.equal(readUsagePage(globals.location.href, true), null);
 });

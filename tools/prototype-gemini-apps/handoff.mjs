@@ -1,4 +1,6 @@
-/** Deliver normalized data once to an extension-owned result document. */
+import { receiptLifetimeMs } from "./receipt.mjs";
+
+/** Deliver a preview once to an extension-owned result document. */
 export function bindLocalHandoff(browser) {
   const resultPage = browser.runtime.getURL("result.html");
   const pending = new Map();
@@ -9,8 +11,10 @@ export function bindLocalHandoff(browser) {
         sender.id !== browser.runtime.id || sender.frameId !== 0 ||
         sender.url !== `${resultPage}#${ticket}`) return;
     const entry = pending.get(ticket);
+    if (!entry) return;
     discard(ticket);
-    if (entry && performance.now() <= entry.deadline) reply(entry.observation);
+    const remainingMs = entry.remaining();
+    if (remainingMs > 0) reply({ ...entry.preview, remainingMs });
   });
 
   function discard(ticket) {
@@ -18,11 +22,15 @@ export function bindLocalHandoff(browser) {
     pending.delete(ticket);
   }
 
-  return async (observation) => {
+  return async (preview, deadline) => {
+    const expiresAt = preview.capturedAtMs + receiptLifetimeMs;
+    const remaining = () => Math.min(expiresAt - Date.now(), deadline - performance.now());
+    const lifetime = remaining();
+    if (!(lifetime > 0) || Date.now() < preview.capturedAtMs) return;
+
     const ticket = crypto.randomUUID();
-    const lifetime = 30_000;
     const timeout = setTimeout(() => discard(ticket), lifetime);
-    pending.set(ticket, { observation, deadline: performance.now() + lifetime, timeout });
+    pending.set(ticket, { preview, remaining, timeout });
     try {
       await browser.tabs.create({ url: `${resultPage}#${ticket}` });
     } catch {

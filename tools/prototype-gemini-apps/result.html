@@ -1,8 +1,25 @@
 <!doctype html>
 <html lang="en">
   <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Gemini Apps usage limits</title>
+  <style>
+    #report { white-space: pre-wrap; overflow-wrap: anywhere; }
+    #receipt { display: block; box-sizing: border-box; width: 100%; }
+  </style>
   <h1>Gemini Apps usage limits</h1>
   <pre id="report" aria-live="polite">Reading unavailable</pre>
+  <form id="export" hidden>
+    <label for="code">WardPulse action code</label>
+    <input id="code" type="text" required maxlength="12" autocomplete="off"
+      autocapitalize="characters" spellcheck="false">
+    <button type="submit">Show receipt</button>
+  </form>
+  <section id="delivery" hidden>
+    <label for="receipt">Receipt to paste in WardPulse</label>
+    <textarea id="receipt" rows="5" readonly spellcheck="false"></textarea>
+    <button id="copy" type="button">Copy</button>
+  </section>
+  <p id="status" role="status"></p>
   <script type="module" src="result.mjs"></script>
 </html>
