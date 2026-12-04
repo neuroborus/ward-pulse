@@ -11,7 +11,8 @@ pub use anthropic as claude;
 /// Legacy Codex entrypoints, backed by the OpenAI plan adapter.
 pub use openai::plan as codex;
 
-use ward_pulse_core::model::{ConnectionKind, ProviderConnectionId, ProviderFamily};
+use serde::Serialize;
+use ward_pulse_core::model::{BudgetPeriod, ConnectionKind, ProviderConnectionId, ProviderFamily};
 
 pub use mock::{
     debug_multi_provider_dashboard, debug_multi_provider_dashboard_json, mock_provider_snapshot,
@@ -39,6 +40,16 @@ impl BucketCapabilities {
     };
 }
 
+/// How far a source's reported spend reaches when it is captured.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BudgetSpendCoverage {
+    /// Spend includes the in-progress UTC day.
+    CurrentDay,
+    /// Spend ends at the last completed UTC day; the current day is never reported.
+    CompletedDays,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProviderCapabilities {
     pub supports_cost: bool,
@@ -51,7 +62,14 @@ pub struct ProviderCapabilities {
     pub supports_cost_model_breakdown: bool,
     pub supports_workspace_breakdown: bool,
     pub supports_active_agents: bool,
+    /// Budget periods this source can report spend for, in display order.
+    pub budget_periods: &'static [BudgetPeriod],
+    pub budget_spend_coverage: BudgetSpendCoverage,
 }
+
+/// Every budget period, for sources whose spend includes the current day.
+pub(crate) const ALL_BUDGET_PERIODS: &[BudgetPeriod] =
+    &[BudgetPeriod::Today, BudgetPeriod::Week, BudgetPeriod::Month];
 
 /// Capabilities belong to a source, never to a union of sibling connections.
 pub const fn connection_capabilities(connection: ProviderConnectionId) -> ProviderCapabilities {

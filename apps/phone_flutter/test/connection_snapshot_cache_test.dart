@@ -45,9 +45,12 @@ import 'package:ward_pulse_phone/sync/recovery_notifications.dart';
 import 'package:ward_pulse_phone/sync/recovery_watchlist.dart';
 import 'package:ward_pulse_phone/sync/recovery_wake.dart';
 
+import 'budget_declarations_test_support.dart';
 import 'connection_cache_test_support.dart';
+import 'cursor_billing_test_support.dart';
 
 void main() {
+  setUp(injectBudgetDeclarations);
   late NativeCacheTestBridge bridge;
   late FakeSecureStorage secure;
   final firstAt = DateTime.utc(2026, 10, 13, 8);
@@ -1970,14 +1973,27 @@ void main() {
             'weekStartMs': 1783900800000,
             'monthStartMs': 1782864000000,
             'dailyUsagePages': [fixture('cursor/daily_usage.json')],
-            'usageEventPages': [fixture('cursor/usage_events.json')],
+            'billingItemPages': [fixture('cursor/billing_items.json')],
           }),
         ),
       ];
       final normalized = <String>[];
       final expectedAccounts = <Map<String, dynamic>>[];
+      final expectedCoverageEnds = <DateTime?>[];
       for (final (id, tag, accountId, normalize, report) in cases) {
-        final snapshot = DashboardSnapshot.fromJsonString(normalize(report));
+        final raw = normalize(report);
+        // Only the completed-days source carries the exclusive midnight cutoff.
+        final coverageEnd =
+            id == ProviderConnections.anthropicPlatform
+                ? DateTime.utc(2026, 7, 19)
+                : null;
+        final rawAccount =
+            ((jsonDecode(raw) as Map)['accounts'] as List).single as Map;
+        expect(
+          rawAccount['budgetCoverageEndExclusive'],
+          coverageEnd == null ? isNull : '2026-07-19T00:00:00Z',
+        );
+        final snapshot = DashboardSnapshot.fromJsonString(raw);
         final roundTrip = DashboardSnapshot.fromJsonString(
           snapshot.toJsonString(),
         );
@@ -2005,9 +2021,16 @@ void main() {
           retained.accounts.single.allowances.map((value) => value.toJson()),
           account.allowances.map((value) => value.toJson()),
         );
+        for (final readBack in [retained, retained.withStaleStatus()]) {
+          expect(
+            readBack.accounts.single.budgetCoverageEndExclusive,
+            coverageEnd,
+          );
+        }
         expect(await snapshots.validSnapshot(retained), isTrue);
         normalized.add(retained.toJsonString());
         expectedAccounts.add(retained.accounts.single.toJson());
+        expectedCoverageEnds.add(coverageEnd);
 
         for (final field in ['provider', 'connection']) {
           final wrong = roundTrip.toJson();
@@ -2040,6 +2063,10 @@ void main() {
       expect(
         merged.accounts.map((account) => account.toJson()),
         expectedAccounts,
+      );
+      expect(
+        merged.accounts.map((account) => account.budgetCoverageEndExclusive),
+        expectedCoverageEnds,
       );
       expect(
         DashboardSnapshot.fromJsonString(merged.toJsonString()).toJson(),
@@ -2633,9 +2660,11 @@ void main() {
       redraws.add(Map.of(visible));
       return true;
     });
+    // Anthropic declares Week but no Today; the saved Today publishes no row.
     const preferences = PhoneWidgetPreferences(
       selectedIds: [
         'budget.openai.platform.today',
+        'budget.anthropic.platform.week',
         'budget.anthropic.platform.today',
       ],
     );
@@ -2700,10 +2729,15 @@ void main() {
         a.storageKey,
       ]);
       expect(acceptedVisible['row_count'], 2);
-      expect([
-        acceptedVisible['row_0_spent_minor'],
-        acceptedVisible['row_1_spent_minor'],
-      ], unorderedEquals(['700', '900']));
+      // By identity: Anthropic reports the same spend for Today and Week.
+      expect(
+        {
+          for (var i = 0; i < 2; i++)
+            acceptedVisible['row_${i}_label']:
+                acceptedVisible['row_${i}_spent_minor'],
+        },
+        {'OpenAI platform · Today': '700', 'Anthropic platform · Week': '900'},
+      );
       expect(acceptedVisible['stale'], '0');
       expect(
         visible,
@@ -3901,6 +3935,10 @@ void main() {
           'snapshot': snapshot.toJson(),
         }),
         '{unmarked-unreadable',
+        jsonEncode({
+          'monetaryBasis': 'cursor-extra-paid-calendar-v1',
+          'snapshot': snapshot.toJson(),
+        }),
       ];
       for (final encoded in legacy) {
         await bridge.invoke('test', 'setDisk', {
@@ -3941,6 +3979,38 @@ void main() {
         expect(retained.version.values, version.values);
         expect(retained.value, 'synthetic-team-key');
       }
+      // A failed refresh cannot recover event-derived spend from the v1 row.
+      await expectLater(
+        repository(
+          'offline',
+          id,
+          () async => throw StateError('Synthetic offline report'),
+        ).load(),
+        throwsA(isA<DashboardLoadException>()),
+      );
+      expect(
+        await bridge.invoke('test', 'readSnapshot', {
+          'connection': id,
+          'expected': version.values,
+        }),
+        legacy.last,
+      );
+      expect(
+        (await credentials('ui', id).read())!.version.values,
+        version.values,
+      );
+      expect(
+        await cache('old', id).store(
+          _snapshot(
+            'cursor',
+            id,
+            firstAt.subtract(const Duration(milliseconds: 1)),
+            1,
+          ),
+          version,
+        ),
+        isFalse,
+      );
       final fresh =
           await repository(
             'live',
@@ -3949,8 +4019,113 @@ void main() {
           ).load();
       expect(fresh.accounts.single.today.spent?.minorUnits, 20);
       expect((await cache('cold', id).capture()).snapshot!.generatedAt, nextAt);
+      final stored =
+          await bridge.invoke('test', 'readSnapshot', {
+                'connection': id,
+                'expected': version.values,
+              })
+              as String;
+      final replaced = jsonDecode(stored) as Map;
+      expect(replaced['monetaryBasis'], 'cursor-billed-calendar-v2');
+      expect(
+        (await credentials('ui', id).read())!.version.values,
+        version.values,
+      );
     },
   );
+
+  test('Cursor delivers daily history at the billing page limit', () async {
+    const connection = ProviderConnections.cursorPlatform;
+    final id = connection.storageKey;
+    final store = SecureProviderCredentialStore(
+      storage: secure,
+      platform: bridge.platform('foreground'),
+    );
+    await store.writeSecret(connection, 'synthetic-team-key');
+    final version = (await store.readVersion(connection))!;
+    final billedCache = cache('foreground', id);
+    final seedTransport = SyntheticCursorBillingTransport(
+      firstAt,
+      complete: true,
+      includedRequests: 1,
+    );
+    final partialTransport = SyntheticCursorBillingTransport(nextAt);
+
+    DashboardRepository live(SyntheticCursorBillingTransport transport) =>
+        buildLiveProviderStack(
+          credentialStore: store,
+          claudeAccountService: null,
+          openAiAndCodex: const NoProvidersDashboardRepository(),
+          caches: {id: billedCache},
+          clock: () => transport.capturedAt,
+          cursorReportingClient: transport.client(),
+          logger: const _SilentLogger(),
+        );
+
+    final rules = AlertThresholdPreferences(
+      connections: {
+        id: const ConnectionAlertThresholds(
+          today: AlertPercentThreshold(at: 80),
+          week: AlertPercentThreshold(at: 80),
+          month: AlertPercentThreshold(at: 80),
+          budget: ConnectionBudget(today: 2500, week: 2500, month: 2500),
+        ),
+      },
+    );
+    final seed = await live(seedTransport).load();
+    expect(seed.accounts.single.today.spent?.minorUnits, 9900);
+    expect(seed.accounts.single.buckets.single.requests, 4);
+    final evaluatedSeed = applyUserAlertSettings(seed, rules);
+    expect(evaluatedSeed.alerts, hasLength(3));
+    expect((await billedCache.capture()).snapshot?.generatedAt, firstAt);
+
+    final result = await live(partialTransport).load();
+    // The control takes the stale fallback and fails this assertion.
+    expect(result.accounts.single.lastSuccessfulSyncAt, nextAt);
+    expect(result.generatedAt, nextAt);
+    expect(result.syncIssue, isNull);
+    expect(partialTransport.dailyRequests, 1);
+    expect(partialTransport.billingRequests, 100);
+    final outcome = result.reportingOutcomes.single;
+    expect(outcome.connection, connection);
+    expect(outcome.category, ReportingOutcomeCategory.success);
+    expect(outcome.source, ReportingOutcomeSource.live);
+    expect(outcome.freshness, ReportingOutcomeFreshness.current);
+    expect(outcome.credentialVersion?.values, version.values);
+
+    final evaluated = applyUserAlertSettings(result, rules);
+    final account = evaluated.accounts.single;
+    expect(account.buckets.single.requests, 11);
+    expect(account.status, ProviderStatus.warning);
+    expect(account.lastError?.code, 'reportingWorkLimit');
+    for (final budget in [account.today, account.week, account.month]) {
+      expect(budget.status, ProviderStatus.unknown);
+      expect(budget.spent, isNull);
+      expect(budget.usedPercent, isNull);
+    }
+    expect(
+      evaluated.alertConditions.map((condition) => condition.state),
+      List.filled(3, AlertConditionState.unknown),
+    );
+    expect(evaluated.alerts, isEmpty);
+
+    final stored = await cache('cold', id).capture();
+    expect(stored.snapshot?.generatedAt, nextAt);
+    expect(
+      stored.snapshot?.accounts.single.toJson(),
+      result.accounts.single.toJson(),
+    );
+    final row =
+        await bridge.invoke('test', 'readSnapshot', {
+              'connection': id,
+              'expected': version.values,
+            })
+            as String;
+    expect(
+      (jsonDecode(row) as Map)['monetaryBasis'],
+      'cursor-billed-calendar-v2',
+    );
+  });
 
   test(
     'Cursor new-basis cold fallback keeps success times and refuses older writes',
@@ -3972,7 +4147,7 @@ void main() {
               })
               as String;
       final wrapper = jsonDecode(encoded) as Map;
-      expect(wrapper['monetaryBasis'], 'cursor-extra-paid-calendar-v1');
+      expect(wrapper['monetaryBasis'], 'cursor-billed-calendar-v2');
       expect(
         (wrapper['snapshot'] as Map)['generatedAt'],
         original.toIso8601String(),
@@ -4270,7 +4445,9 @@ void main() {
         Map<String, dynamic>? anthropicInput;
         Map<String, dynamic>? cursorInput;
         var clockReads = 0;
-        final capturedAt = firstAt.add(const Duration(microseconds: 500));
+        final capturedAt = firstAt.add(
+          const Duration(milliseconds: 789, microseconds: 500),
+        );
         final repository = buildLiveProviderStack(
           credentialStore: credentials,
           claudeAccountService: const EmptyClaudeAccountService(),
@@ -4378,12 +4555,19 @@ void main() {
           DateTime.utc(2026, 10, 1).millisecondsSinceEpoch,
         );
         expect(cursorInput!['requestStartMs'], cursorInput!['monthStartMs']);
-        final eventRequest = transport.eventRequest!;
-        expect(eventRequest['startDate'], cursorInput!['requestStartMs']);
         expect(
-          eventRequest['endDate'],
-          (cursorInput!['endExclusiveMs'] as int) - 1,
+          transport.uris
+              .singleWhere((uri) => uri.path == '/v2/teams/billing-items')
+              .queryParameters,
+          {
+            'startTime': '2026-10-01T00:00:00.000Z',
+            'endTime': '2026-10-13T08:00:00.789Z',
+            'pageSize': '500',
+          },
         );
+        expect(cursorInput!['billingItemPages'], [
+          _EmptyReportingTransport.billingPage,
+        ]);
         expect(snapshot.accounts.single.connection, console.storageKey);
         expect(snapshot.accounts.single.today.spent!.minorUnits, 77);
         expect(
@@ -4446,7 +4630,7 @@ void main() {
             '/v1/organizations/usage_report/messages',
             '/v1/organizations/cost_report',
             '/teams/daily-usage-data',
-            '/teams/filtered-usage-events',
+            '/v2/teams/billing-items',
           ]),
         );
         expect(snapshot.toJsonString(), isNot(contains('synthetic-')));
@@ -6144,12 +6328,12 @@ final class _ObservedDashboardRepository extends DashboardRepository {
       delegate.isSnapshotCurrent(snapshot);
 }
 
-final class _EmptyReportingTransport implements ProviderHttpTransport {
+final class _EmptyReportingTransport with BufferedReportingTestTransport {
   _EmptyReportingTransport({this.denyCursor = false});
   final bool denyCursor;
+  static const billingPage = '{"data":[],"pagination":{"hasMore":false}}';
   final requests = <String>[];
   final uris = <Uri>[];
-  Map<String, dynamic>? eventRequest;
   ProviderHttpResponse reply(Uri uri, [String? requestBody]) {
     requests.add(uri.path);
     uris.add(uri);
@@ -6160,8 +6344,17 @@ final class _EmptyReportingTransport implements ProviderHttpTransport {
         body: '{}',
       );
     }
+    if (uri.path == '/v2/teams/billing-items') {
+      return const ProviderHttpResponse(
+        statusCode: 200,
+        headers: {},
+        body: billingPage,
+      );
+    }
+    // Lets a client that still sends the superseded usage-events request
+    // complete, so it fails on the billing assertions.
     if (uri.path == '/teams/filtered-usage-events') {
-      eventRequest = jsonDecode(requestBody!) as Map<String, dynamic>;
+      final eventRequest = jsonDecode(requestBody!) as Map<String, dynamic>;
       return ProviderHttpResponse(
         statusCode: 200,
         headers: const {},
@@ -6176,8 +6369,8 @@ final class _EmptyReportingTransport implements ProviderHttpTransport {
             'hasPreviousPage': false,
           },
           'period': {
-            'startDate': eventRequest!['startDate'],
-            'endDate': eventRequest!['endDate'],
+            'startDate': eventRequest['startDate'],
+            'endDate': eventRequest['endDate'],
           },
         }),
       );

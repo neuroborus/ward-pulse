@@ -15,6 +15,7 @@
 - Avoid introducing new dependencies. Add a crate/package only when it is conventional for the ecosystem and clearly justified.
 - Keep Rust domain logic deterministic and independent from Flutter, Android, Google Play APIs, secure storage, and platform transport.
 - Keep platform shells responsible for UI, transport, storage, background scheduling, and phone-to-watch propagation.
+- Do not add point exceptions keyed on a provider, family, connection or row identity; derive behaviour from the owning adapter's capability declaration ([no point exceptions](.agents/skills/android-surfaces/SKILL.md#no-point-exceptions)).
 - Prefer small, focused changes.
 - Follow [delegation](.agents/skills/delegation/SKILL.md): code is authored only by Agent Runner execution under the [current owner-selected mode](.agents/skills/delegation/references/owner-selected-mode.md), followed by the coordinator's full independent zero-findings pass. Neither the coordinator nor a standalone subagent may implement a fallback outside Runner.
 - Do not generate full Flutter or Gradle projects unless the current task explicitly requires it.

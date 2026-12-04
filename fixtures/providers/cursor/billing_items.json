@@ -1,0 +1,45 @@
+{
+  "data": [
+    {
+      "eventTime": "2026-07-19T11:00:00.000Z",
+      "product": "cursor",
+      "chargeCategory": "usage",
+      "usageType": "on_demand",
+      "pricing": { "currency": "USD", "contracted": "0.0725000000" }
+    },
+    {
+      "eventTime": "2026-07-19T11:00:00.000Z",
+      "product": "cursor",
+      "chargeCategory": "usage",
+      "usageType": "included",
+      "pricing": { "currency": "USD", "contracted": "0.0000000000" }
+    },
+    {
+      "eventTime": "2026-07-19T11:00:00.000Z",
+      "chargeCategory": "credit",
+      "pricing": { "currency": "USD", "contracted": "9.9900000000" }
+    },
+    {
+      "eventTime": "2026-07-19T10:00:00.000Z",
+      "product": "cursor",
+      "chargeCategory": "usage",
+      "usageType": "on_demand",
+      "pricing": { "currency": "USD", "contracted": "0.1225000000" }
+    },
+    {
+      "eventTime": "2026-07-13T12:00:00.000Z",
+      "product": "cursor",
+      "chargeCategory": "usage",
+      "usageType": "on_demand",
+      "pricing": { "currency": "USD", "contracted": "0.3050000000" }
+    },
+    {
+      "eventTime": "2026-07-01T12:00:00.000Z",
+      "product": "cursor",
+      "chargeCategory": "usage",
+      "usageType": "on_demand",
+      "pricing": { "currency": "USD", "contracted": "42.7562000000" }
+    }
+  ],
+  "pagination": { "hasMore": false }
+}

@@ -800,11 +800,11 @@ compatibility is unsupported. The older slot 109 marker incompatibility in
 [Split band](#split-band-revised-2026-09-16) remains: stable service names do not repair it.
 
 **Integration acceptance: known Pending.** Generator output and review art are authored,
-not native acceptance. Current packaging is phone 0.1.0+3, Wear 4, legacy 2, Push default 5,
-all versionNames 0.1.0 with identities/signers retained. Only the guarded default advances
+not native acceptance. Its packaging was phone 0.1.0+3, Wear 4, legacy 2, Push default 5,
+all versionNames 0.1.0 with identities/signers retained. Only the guarded default advanced
 3→5; historical candidate 4 flags/instrumentation and the real 3→4 journal remain intact.
-This is not a release cut. The
-[current qualification](RELEASE_CHECKLIST.md#guarded-integration-allocation-2026-10-30)
+That allocation was not a release cut. The
+[2026-10-30 qualification](RELEASE_CHECKLIST.md#guarded-integration-allocation-2026-10-30)
 retains the sole Native FINALIZE inventory, all nine deferred HOST duties and all six cells:
 Push old-old/new-old/new-new and Legacy old-old/old-new/new-new. Unavailable historical cells
 require explicit Root-reviewed forward-only reconciliation; retained 4/final 5 cannot recreate
@@ -814,7 +814,7 @@ required old-old, Wear 2→4 retaining Push 1, then explicit **Update watch face
 Installing Wear 4 was instead followed by Push 2 before an explicit update; the trigger
 remains unknown. New-Wear4/old-Push1 and explicit 1→2 remain unobserved gaps. The earlier
 correction allocated 2→3 without an observed explicit manager update. Preserve those gaps;
-the current guarded path is a later normal UI 4→5 Update, not replay of the old harness.
+that allocation's guarded path is a later normal UI 4→5 Update, not replay of the old harness.
 Freshly prove installed Push 4/hash/signer, owned manager slot, eight choices and quiet-writer
 custody while Legacy stays active; verify returned same-slot identity and separate settled
 retention. Unexpected advancement stops that witness: no code 6, replay, downgrade, reset or
@@ -1074,7 +1074,7 @@ It is bound to the actual legacy resource package `app.wardpulse.watchface`, Rou
 review with actual renderer `AMBIENT`, visibility and Dozing confirmed, followed by
 `INTERACTIVE`/Awake after wake. Physical 466 active Face and Glance were verified with secure unlock
 and actual AC power/FULL 100%. Physical diagnostic data is separate from the healthy public
-cohort recaptured at 13:36:53–13:36:58 UTC; see the [screenshot index](../assets/README.md#shared-state-capture-refresh-2026-10-25).
+cohort recaptured at 13:36:53–13:36:58 UTC; see the [capture history](../assets/CAPTURE_HISTORY.md#shared-state-capture-refresh-2026-10-25).
 Independent review of the API 34 ten-fixture, twenty-frame set covered mapping, legend fit,
 zero/one/two/three bands, paired zero values, long credits and budgets, using the clean
 settled case-06 supplement. Cases 02–10 retain actual `AMBIENT` mode evidence. Case 01's
@@ -1315,7 +1315,7 @@ bottom-ring-contour or public-cleanliness claim follows. Original summaries/sett
 restored; a fresh separate Square observation confirmed asynchronous notification restoration.
 All seven healthy anonymous Live public originals and proportional exports were captured and
 Root-reviewed with filled defaults and matching actual phone themes. Scoped publication review
-passed for this [shared-state cohort](../assets/README.md#shared-state-capture-refresh-2026-10-27);
+passed for this [shared-state cohort](../assets/CAPTURE_HISTORY.md#shared-state-capture-refresh-2026-10-27);
 the screenshot index owns its capture-state and publication record.
 These observations do not establish active Push rendering, every clock string or row-count
 gap, physical/custom or extreme-weather behavior, signed-money native fit, or live Codex/Spark

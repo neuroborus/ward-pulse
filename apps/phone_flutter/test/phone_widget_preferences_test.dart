@@ -1,14 +1,20 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ward_pulse_phone/dashboard/dashboard_models.dart';
+import 'package:ward_pulse_phone/providers/budget_declarations.dart';
 import 'package:ward_pulse_phone/settings/watch_ring_preferences.dart';
 import 'package:ward_pulse_phone/widget/phone_widget_preferences.dart';
 import 'package:ward_pulse_phone/widget/phone_widget_payload.dart';
+import 'package:ward_pulse_phone/widget/widget_screen.dart';
+
+import 'budget_declarations_test_support.dart';
 
 void main() {
+  setUp(injectBudgetDeclarations);
   test(
     'widget expenses distinguish known uncapped, saved unknown and empty defaults',
     () {
@@ -33,15 +39,23 @@ void main() {
             for (final period in ['today', 'week', 'month'])
               period: {
                 ...BudgetState.unknownPeriod(period).toJson(),
-                if (period == 'today')
+                if (period != 'month')
                   'spent': const Money(minorUnits: 0, currency: 'EUR').toJson(),
               },
           },
         ],
       });
-      final known = phoneWidgetCatalog(
+      final declarations = shippedBudgetDeclarations;
+      final catalog = phoneWidgetCatalog(
         source,
-      ).singleWhere((m) => m.id.endsWith('.today'));
+        budgetDeclarations: declarations,
+      );
+      // Reported Today spend offers no row: Anthropic declares no Today.
+      expect(catalog.map((m) => m.id), [
+        'budget.anthropic.platform.week',
+        'budget.anthropic.platform.month',
+      ]);
+      final known = catalog.first;
       expect(phoneWidgetMetricIsAvailable(known), isTrue);
       expect(
         known.isAvailable,
@@ -52,27 +66,40 @@ void main() {
         resolvePhoneWidgetMetrics(
           source,
           const PhoneWidgetPreferences(),
+          budgetDeclarations: declarations,
         ).map((m) => m.id),
-        ['budget.anthropic.platform.today'],
+        ['budget.anthropic.platform.week'],
       );
       expect(
         phoneWidgetMetricSubtitle(known),
         contains('EUR 0.00 spent · No cap'),
       );
       const saved = PhoneWidgetPreferences(
-        selectedIds: ['budget.anthropic.platform.week'],
+        selectedIds: [
+          'budget.anthropic.platform.today',
+          'budget.anthropic.platform.month',
+        ],
       );
-      final unknown = resolvePhoneWidgetMetrics(source, saved).single;
+      final unknown =
+          resolvePhoneWidgetMetrics(
+            source,
+            saved,
+            budgetDeclarations: declarations,
+          ).single;
+      expect(unknown.id, 'budget.anthropic.platform.month');
       expect(phoneWidgetMetricIsAvailable(unknown), isFalse);
-      expect(
-        phoneWidgetPayloadSubtitle(source, saved),
-        contains('Unavailable'),
+      final savedSubtitle = phoneWidgetPayloadSubtitle(
+        source,
+        saved,
+        budgetDeclarations: declarations,
       );
-      expect(phoneWidgetPayloadSubtitle(source, saved), isNot(contains('%')));
+      expect(savedSubtitle, contains('Unavailable'));
+      expect(savedSubtitle, isNot(contains('%')));
       expect(
         phoneWidgetPayloadSubtitle(
           source,
           const PhoneWidgetPreferences(selectedIds: []),
+          budgetDeclarations: declarations,
         ),
         'No metrics selected',
       );
@@ -80,19 +107,128 @@ void main() {
         phoneWidgetPayloadSubtitle(
           DashboardSnapshot.empty(),
           const PhoneWidgetPreferences(),
+          budgetDeclarations: declarations,
         ),
         'No default metrics available',
       );
       const missing = PhoneWidgetPreferences(
         selectedIds: ['allowance.claude.missing'],
       );
-      expect(resolvePhoneWidgetMetrics(source, missing), isEmpty);
       expect(
-        phoneWidgetPayloadSubtitle(source, missing),
+        resolvePhoneWidgetMetrics(
+          source,
+          missing,
+          budgetDeclarations: declarations,
+        ),
+        isEmpty,
+      );
+      expect(
+        phoneWidgetPayloadSubtitle(
+          source,
+          missing,
+          budgetDeclarations: declarations,
+        ),
         '1 selected · No current metrics available',
       );
     },
   );
+
+  testWidgets('an undeclared saved budget keeps its place but uses no slot', (
+    tester,
+  ) async {
+    const key = 'wardpulse.widget.selectedIds';
+    const hidden = 'budget.anthropic.platform.today';
+    const eligible = [
+      'budget.anthropic.platform.week',
+      'budget.anthropic.platform.month',
+      'budget.cursor.platform.today',
+      'budget.cursor.platform.week',
+      'budget.cursor.platform.month',
+    ];
+    FlutterSecureStorage.setMockInitialValues({
+      key: jsonEncode([hidden, ...eligible]),
+    });
+    const storage = FlutterSecureStorage();
+    final store = SecurePhoneWidgetPreferenceStore(storage: storage);
+    final snapshot = DashboardSnapshot.fromJson({
+      ...DashboardSnapshot.empty().toJson(),
+      'accounts': [
+        _spendingAccount('claude', 'anthropic.platform'),
+        _spendingAccount('cursor', 'cursor.platform'),
+        {
+          ..._spendingAccount('cursor', 'cursor.plan'),
+          'allowances': [
+            {
+              'id': 'cursor-plan-models',
+              'status': 'ok',
+              'source': 'plan',
+              'label': 'Cursor Models',
+              'usedPercent': 40.0,
+            },
+          ],
+        },
+      ],
+    });
+    Future<void>? saving;
+    Future<PhoneWidgetPreferences> pumpPicker(
+      BudgetDeclarations declarations,
+    ) async {
+      final preferences = await store.read();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: WidgetScreen(
+              snapshot: snapshot,
+              preferences: preferences,
+              budgetDeclarations: declarations,
+              onPreferencesChanged:
+                  (update) => saving = store.write(update(preferences)),
+              onRefresh: () async {},
+            ),
+          ),
+        ),
+      );
+      return preferences;
+    }
+
+    Iterable<CheckboxListTile> checkedTiles() {
+      final tiles = tester.widgetList<CheckboxListTile>(
+        find.byType(CheckboxListTile),
+      );
+      return tiles.where((tile) => tile.value == true);
+    }
+
+    final models = find.widgetWithText(CheckboxListTile, 'Cursor Models');
+
+    await pumpPicker(shippedBudgetDeclarations);
+    expect(checkedTiles(), hasLength(5));
+    await tester.ensureVisible(models);
+    await tester.tap(models);
+    await tester.pump();
+    await saving;
+    expect(jsonDecode((await storage.read(key: key))!), [
+      hidden,
+      ...eligible,
+      cursorOwnPoolId,
+    ]);
+
+    final reread = await pumpPicker(shippedBudgetDeclarations);
+    expect(reread.slotIds(budgetDeclarations: shippedBudgetDeclarations), [
+      ...eligible,
+      cursorOwnPoolId,
+    ]);
+    expect(checkedTiles(), hasLength(6));
+
+    // Declared again, Today returns to its saved place among the six slots.
+    await pumpPicker(anthropicTodayDeclared);
+    expect(reread.slotIds(budgetDeclarations: anthropicTodayDeclared), [
+      hidden,
+      ...eligible,
+    ]);
+    expect(reread.storedIds.last, cursorOwnPoolId);
+    expect(checkedTiles(), hasLength(6));
+    expect(tester.widget<CheckboxListTile>(models).value, isFalse);
+  });
 
   test(
     'widget keeps six independent rows even when three watch pairs would not fit',
@@ -563,3 +699,20 @@ void main() {
     );
   });
 }
+
+/// A source with known spend in every period.
+Map<String, Object?> _spendingAccount(String provider, String connection) => {
+  'accountId': connection,
+  'provider': provider,
+  'connection': connection,
+  'status': 'ok',
+  'credits': <Object>[],
+  'buckets': <Object>[],
+  'modelBreakdown': <Object>[],
+  'allowances': <Object>[],
+  for (final period in ['today', 'week', 'month'])
+    period: {
+      ...BudgetState.unknownPeriod(period).toJson(),
+      'spent': const Money(minorUnits: 1200, currency: 'USD').toJson(),
+    },
+};

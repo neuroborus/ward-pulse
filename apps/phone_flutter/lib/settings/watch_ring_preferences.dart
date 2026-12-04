@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../dashboard/dashboard_models.dart';
+import '../dashboard/phone_live_bindings.dart';
+import '../providers/budget_declarations.dart';
 import '../providers/claude_plan_pause.dart';
 import '../providers/provider_connection.dart';
 import '../sync/credit_request_runway.dart';
@@ -92,6 +94,7 @@ final class WatchRingMetric {
     this.limit,
     this.unavailableReason,
     this.account,
+    this.coverage,
   });
 
   final String id;
@@ -119,6 +122,9 @@ final class WatchRingMetric {
 
   /// Why this metric cannot be added or sent as a watch ring.
   final String? unavailableReason;
+
+  /// Last UTC day a completed-days budget counted, for in-app subtitles only.
+  final String? coverage;
 
   bool get isAvailable =>
       usedPercent != null &&
@@ -158,7 +164,9 @@ final class WatchRingMetric {
   }
 
   /// Catalog checkbox subtitle.
-  String get catalogSubtitle {
+  String get catalogSubtitle => withCoverage(_catalogSubtitle);
+
+  String get _catalogSubtitle {
     final reason = unavailableReason;
     if (reason != null) {
       return reason;
@@ -170,6 +178,14 @@ final class WatchRingMetric {
     final left = '${remaining.round()}% left · ${status.label}';
     return _planTitle != null ? '$label · $left' : left;
   }
+
+  /// [subtitle] followed by the [coverage] end, when this budget has one; a
+  /// sentence-style reason gets the end as its own sentence.
+  String withCoverage(String subtitle) => switch (coverage) {
+    null => subtitle,
+    final end when subtitle.endsWith('.') => '$subtitle $end.',
+    final end => '$subtitle · $end',
+  };
 
   /// Remaining capacity for display — matches Wear/WFF remaining arcs.
   double? get remainingPercent {
@@ -379,6 +395,8 @@ int _comparePlanWindows(
 /// [collapseClaudePlan] and [collapseCodexPlan] collapse plan windows for Watch/WFF.
 /// The phone widget disables both so each window remains selectable.
 /// [reportingOutcomes] also describes cold failures without a dashboard snapshot.
+/// Budget rows are exactly the periods each source declares in
+/// [budgetDeclarations], whether or not their spend is currently known.
 List<WatchRingMetric> watchRingCatalog(
   DashboardSnapshot? snapshot, {
   Iterable<ConnectionReportingOutcome> reportingOutcomes = const [],
@@ -387,7 +405,10 @@ List<WatchRingMetric> watchRingCatalog(
   bool collapseCodexPlan = true,
   bool localCapsAvailable = true,
   bool claudePlanPaused = claudePlanPausedInBuild,
+  BudgetDeclarations? budgetDeclarations,
 }) {
+  final declarations =
+      budgetDeclarations ?? PhoneLiveBindings.budgetDeclarations;
   final accounts = snapshot?.accounts ?? const <ProviderSnapshot>[];
   final metrics = <WatchRingMetric>[];
   for (final account in accounts) {
@@ -440,26 +461,35 @@ List<WatchRingMetric> watchRingCatalog(
 
   // Budgets last: a plan window always carries a percentage, while a budget
   // ring waits for a limit, and unset Watchface defaults take the first slots.
+  final accountSources = <String>{};
   for (final account in accounts) {
     if (account.provider == 'mock') {
       continue;
     }
-    metrics.addAll(_connectionBudgetMetrics(account, localCapsAvailable));
+    final source = declarations.sourceKeyOf(account);
+    if (source == null) {
+      continue;
+    }
+    accountSources.add(source);
+    metrics.addAll(
+      _connectionBudgetMetrics(
+        account,
+        source,
+        declarations,
+        localCapsAvailable,
+      ),
+    );
   }
   // A cold reporting failure can have neither an account nor a dashboard snapshot.
   final outcomes = [...?snapshot?.reportingOutcomes, ...reportingOutcomes];
-  for (final connection in [
-    ProviderConnections.anthropicPlatform,
-    ProviderConnections.cursorPlatform,
-  ]) {
-    if (!accounts.any(
-          (account) => account.connection == connection.storageKey,
-        ) &&
-        outcomes.any((outcome) => outcome.connection == connection)) {
-      for (final period in ['today', 'week', 'month']) {
+  for (final connection in providerConnectionCatalog()) {
+    final source = connection.id.storageKey;
+    if (!accountSources.contains(source) &&
+        outcomes.any((outcome) => outcome.connection == connection.id)) {
+      for (final period in declarations.periodsOf(source)) {
         metrics.add(
           _budgetMetric(
-            connection.storageKey,
+            source,
             BudgetState.unknownPeriod(period),
             localCapsAvailable: localCapsAvailable,
           ),
@@ -479,10 +509,41 @@ List<WatchRingMetric> watchRingCatalog(
 bool _isPausedRing(String id, bool claudePlanPaused) =>
     claudePlanPaused && providerFromRingId(id) == 'claude';
 
-Set<String> _effectiveRingIds(Iterable<String> ids, bool claudePlanPaused) => {
-  for (final id in ids)
-    if (!_isPausedRing(id, claudePlanPaused)) id,
-};
+/// Saved budgets for periods their source does not declare stay saved the
+/// same way: they use no band and are not published until declared again.
+Set<String> _effectiveRingIds(
+  Iterable<String> ids,
+  bool claudePlanPaused,
+  BudgetDeclarations? budgetDeclarations,
+) {
+  final declarations =
+      budgetDeclarations ?? PhoneLiveBindings.budgetDeclarations;
+  return {
+    for (final id in ids)
+      if (!_isPausedRing(id, claudePlanPaused) &&
+          !isUndeclaredBudgetRing(id, budgetDeclarations: declarations))
+        id,
+  };
+}
+
+/// Whether [id] is a `budget.<source>.<period>` ring for a period its source
+/// does not declare, including a source no connection names any longer.
+bool isUndeclaredBudgetRing(
+  String id, {
+  BudgetDeclarations? budgetDeclarations,
+}) {
+  const prefix = 'budget.';
+  final period = id.lastIndexOf('.');
+  if (!id.startsWith(prefix) || period < prefix.length) {
+    return false;
+  }
+  final declarations =
+      budgetDeclarations ?? PhoneLiveBindings.budgetDeclarations;
+  return !declarations.declares(
+    id.substring(prefix.length, period),
+    id.substring(period + 1),
+  );
+}
 
 int _selectedPairCount(Set<String> selected) =>
     _splitBands
@@ -501,8 +562,9 @@ int _selectedPairCount(Set<String> selected) =>
 int watchRingSlotCost(
   Iterable<String> ids, {
   bool claudePlanPaused = claudePlanPausedInBuild,
+  BudgetDeclarations? budgetDeclarations,
 }) {
-  final selected = _effectiveRingIds(ids, claudePlanPaused);
+  final selected = _effectiveRingIds(ids, claudePlanPaused, budgetDeclarations);
   return selected.length - _selectedPairCount(selected);
 }
 
@@ -511,7 +573,11 @@ String? watchRingCapacityReason(
   Iterable<String> ids, {
   int maxSlots = watchRingSlotCount,
   bool claudePlanPaused = claudePlanPausedInBuild,
-}) => _capacityReason(_effectiveRingIds(ids, claudePlanPaused), maxSlots);
+  BudgetDeclarations? budgetDeclarations,
+}) {
+  final selected = _effectiveRingIds(ids, claudePlanPaused, budgetDeclarations);
+  return _capacityReason(selected, maxSlots);
+}
 
 String? _capacityReason(Set<String> selected, int maxSlots) {
   final splits = _selectedPairCount(selected);
@@ -548,6 +614,7 @@ List<String> watchRingSelectionIds(
   DashboardSnapshot? snapshot,
   WatchRingPreferences preferences, {
   bool claudePlanPaused = claudePlanPausedInBuild,
+  BudgetDeclarations? budgetDeclarations,
 }) {
   if (!preferences.usesDefaults || snapshot == null) {
     return preferences.migratedIds;
@@ -556,6 +623,7 @@ List<String> watchRingSelectionIds(
     for (final metric in watchRingCatalog(
       snapshot,
       claudePlanPaused: claudePlanPaused,
+      budgetDeclarations: budgetDeclarations,
     ))
       if (metric.isAvailable) metric.id,
   ]).toList(growable: false);
@@ -569,11 +637,15 @@ List<WatchRingMetric> resolveWatchRings(
   DashboardSnapshot snapshot,
   WatchRingPreferences preferences, {
   bool claudePlanPaused = claudePlanPausedInBuild,
+  BudgetDeclarations? budgetDeclarations,
 }) {
+  final declarations =
+      budgetDeclarations ?? PhoneLiveBindings.budgetDeclarations;
   final catalog = {
     for (final metric in watchRingCatalog(
       snapshot,
       claudePlanPaused: claudePlanPaused,
+      budgetDeclarations: declarations,
     ))
       metric.id: metric,
   };
@@ -582,6 +654,7 @@ List<WatchRingMetric> resolveWatchRings(
       snapshot,
       preferences,
       claudePlanPaused: claudePlanPaused,
+      budgetDeclarations: declarations,
     ))
       if (catalog[id] case final metric? when metric.isAvailable) metric,
   ];
@@ -678,15 +751,20 @@ String watchRingPayloadSubtitle(
   DashboardSnapshot snapshot,
   WatchRingPreferences ringPreferences, {
   bool claudePlanPaused = claudePlanPausedInBuild,
+  BudgetDeclarations? budgetDeclarations,
 }) {
+  final declarations =
+      budgetDeclarations ?? PhoneLiveBindings.budgetDeclarations;
   final selectedIds = watchRingSelectionIds(
     snapshot,
     ringPreferences,
     claudePlanPaused: claudePlanPaused,
+    budgetDeclarations: declarations,
   );
   final capacityReason = watchRingCapacityReason(
     selectedIds,
     claudePlanPaused: claudePlanPaused,
+    budgetDeclarations: declarations,
   );
   if (capacityReason != null) {
     return 'Watch updates paused · correct ring choices to resume';
@@ -697,6 +775,7 @@ String watchRingPayloadSubtitle(
         snapshot,
         ringPreferences,
         claudePlanPaused: claudePlanPaused,
+        budgetDeclarations: declarations,
       ),
       snapshot: snapshot,
     ),
@@ -759,27 +838,29 @@ WatchRingMetric _allowanceMetric(
   );
 }
 
-/// Supported reporting periods stay visible even when their spend is unavailable.
+/// Declared reporting periods stay visible even when their spend is unavailable.
 ///
 /// Reported spend is what makes a ceiling meaningful — subscription plans
-/// report none, and a connection may report only some periods.
+/// declare none, and a source may declare only some periods.
 List<WatchRingMetric> _connectionBudgetMetrics(
   ProviderSnapshot account,
+  String source,
+  BudgetDeclarations declarations,
   bool localCapsAvailable,
 ) {
-  final connection = account.connection;
-  if (connection == null) {
-    return const [];
-  }
+  final cutoff = account.budgetCoverageEndExclusive;
+  final coverage =
+      cutoff != null && declarations.countsCompletedDays(source)
+          ? budgetCoverageText(cutoff)
+          : null;
   return [
     for (final budget in [account.today, account.week, account.month])
-      if (budget.spent != null ||
-          connection == 'anthropic.platform' ||
-          connection == 'cursor.platform')
+      if (declarations.declares(source, budget.period))
         _budgetMetric(
-          connection,
+          source,
           budget,
           account: account,
+          coverage: coverage,
           localCapsAvailable: localCapsAvailable,
         ),
   ];
@@ -789,6 +870,7 @@ WatchRingMetric _budgetMetric(
   String connection,
   BudgetState budget, {
   ProviderSnapshot? account,
+  String? coverage,
   required bool localCapsAvailable,
 }) {
   final spent = budget.spent;
@@ -819,6 +901,7 @@ WatchRingMetric _budgetMetric(
     spent: budget.spent,
     limit: limit,
     unavailableReason: unavailableReason,
+    coverage: coverage,
   );
 }
 

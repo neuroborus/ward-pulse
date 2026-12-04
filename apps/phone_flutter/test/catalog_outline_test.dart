@@ -8,7 +8,10 @@ import 'package:ward_pulse_phone/watchface/watchface_screen.dart';
 import 'package:ward_pulse_phone/widget/phone_widget_preferences.dart';
 import 'package:ward_pulse_phone/widget/widget_screen.dart';
 
+import 'budget_declarations_test_support.dart';
+
 void main() {
+  setUp(injectBudgetDeclarations);
   testWidgets(
     'known uncapped spend can be selected only in the widget picker',
     (tester) async {
@@ -27,7 +30,7 @@ void main() {
             for (final period in ['today', 'week', 'month'])
               period: {
                 ...BudgetState.unknownPeriod(period).toJson(),
-                if (period == 'today')
+                if (period != 'month')
                   'spent': const Money(minorUnits: 0, currency: 'USD').toJson(),
               },
           },
@@ -39,6 +42,7 @@ void main() {
           home: Scaffold(
             body: WidgetScreen(
               snapshot: snapshot,
+              budgetDeclarations: shippedBudgetDeclarations,
               preferences: const PhoneWidgetPreferences(selectedIds: []),
               onPreferencesChanged: (update) async {
                 saved =
@@ -51,15 +55,18 @@ void main() {
           ),
         ),
       );
-      final today = find.widgetWithText(CheckboxListTile, 'Today');
-      expect(tester.widget<CheckboxListTile>(today).onChanged, isNotNull);
-      await tester.ensureVisible(today);
-      await tester.tap(today);
+      // Anthropic declares no Today budget, whatever spend the data carries.
+      expect(find.text('Today'), findsNothing);
+      final week = find.widgetWithText(CheckboxListTile, 'Week');
+      expect(tester.widget<CheckboxListTile>(week).onChanged, isNotNull);
+      await tester.ensureVisible(week);
+      await tester.tap(week);
       await tester.pump();
-      expect(saved, ['budget.anthropic.platform.today']);
+      expect(saved, ['budget.anthropic.platform.week']);
       final watchMetric = watchRingCatalog(
         snapshot,
-      ).singleWhere((m) => m.id.endsWith('.today'));
+        budgetDeclarations: shippedBudgetDeclarations,
+      ).singleWhere((m) => m.id.endsWith('.week'));
       expect(watchMetric.isAvailable, isFalse);
     },
   );
@@ -81,6 +88,11 @@ void main() {
           category: ReportingOutcomeCategory.accessDenied,
           source: ReportingOutcomeSource.live,
         ),
+        ConnectionReportingOutcome(
+          connection: ProviderConnections.openAiPlatform,
+          category: ReportingOutcomeCategory.accessDenied,
+          source: ReportingOutcomeSource.live,
+        ),
       ];
       const selected = ['budget.anthropic.platform.week'];
       for (final (snapshot, hasOutcome) in <(DashboardSnapshot?, bool)>[
@@ -96,6 +108,7 @@ void main() {
           picker = WidgetScreen(
             snapshot: snapshot,
             reportingOutcomes: reportingOutcomes,
+            budgetDeclarations: shippedBudgetDeclarations,
             preferences: const PhoneWidgetPreferences(selectedIds: selected),
             onPreferencesChanged: (update) async {
               saved =
@@ -110,6 +123,7 @@ void main() {
           picker = WatchfaceScreen(
             snapshot: snapshot,
             reportingOutcomes: reportingOutcomes,
+            budgetDeclarations: shippedBudgetDeclarations,
             ringPreferences: ringPrefs,
             onRingPreferencesChanged: (
               update, {
@@ -125,8 +139,19 @@ void main() {
         final tiles = tester.widgetList<CheckboxListTile>(
           find.byType(CheckboxListTile),
         );
-        expect(tiles, hasLength(hasOutcome ? 3 : 1));
+        // Declared periods only: Anthropic Week and Month and all three OpenAI
+        // periods carry the spend reason; only the saved choice is removable.
+        expect(tiles, hasLength(hasOutcome ? 5 : 1));
         expect(tiles.where((tile) => tile.onChanged != null), hasLength(1));
+        expect(
+          find.byWidgetPredicate(
+            (widget) =>
+                widget is Tooltip &&
+                widget.message ==
+                    'Reported spend is unavailable for this period.',
+          ),
+          findsNWidgets(hasOutcome ? 5 : 0),
+        );
         final selectedTile = find.byWidgetPredicate(
           (widget) => widget is CheckboxListTile && widget.value == true,
         );

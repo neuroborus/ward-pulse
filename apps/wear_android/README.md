@@ -338,15 +338,16 @@ unscaled text/descriptions and pool colors, with every Parcel recycled in `final
 Existing envelope tests remain separate; this API coverage establishes neither service
 delivery nor WFF paint, and its execution and native acceptance remain **Pending**.
 
-Current packaging is phone 0.1.0+3/Wear 4/legacy 2/Push default 5, all versionNames 0.1.0. Only
-the guarded Push default advances 3→5; preserve package identities, signers, positive property
+The 2026-10-30 allocation was phone 0.1.0+3/Wear 4/legacy 2/Push default 5, all versionNames
+0.1.0; only the guarded Push default advanced 3→5. Current source versions follow the
+[release version table](../../docs/product/RELEASE_CHECKLIST.md#release-versions). Preserve package identities, signers, positive property
 validation and release-tool guards. Historical candidate 4 flags/instrumentation and the real
-3→4 journal remain intact; this is not a release cut. The
+3→4 journal remain intact; that allocation was not a release cut. The
 [adaptive revision](../../docs/product/WATCH_RING_DESIGN.md#revision-2026-10-28--adaptive-bands-from-resolved-count)
 owns required HOST delivery/retained-binding/transition/true-ambient acceptance and deferred
 public captures. Native implementation alone does not close that work.
 
-The [current qualification](../../docs/product/RELEASE_CHECKLIST.md#guarded-integration-allocation-2026-10-30)
+The [2026-10-30 qualification](../../docs/product/RELEASE_CHECKLIST.md#guarded-integration-allocation-2026-10-30)
 retains all six Push/Legacy compatibility cells, explicit Root-reviewed forward-only
 reconciliation for unavailable history, the sole Native FINALIZE inventory and all nine HOST
 duties after whole DONE/process retirement/CLI exit/fresh idle. Round Wear4/asset3/Push4 with
@@ -354,8 +355,9 @@ Legacy active was the historical typed-API/guard cohort. The recorded current ho
 Wear4/asset5. Current operations must retain actual Push5, obtain separate admission and freshly
 verify installed APKs/signers, owned manager slot and active state. The later full recipe
 advanced Push 4→5 before tests; the failed preservation and missing ordinary UI 4→5 witness
-remain gaps. No code 6, replay,
-downgrade, reset or invented button success is authorized.
+remain gaps. The historical 4→5 witness authorizes no code 6, replay, downgrade, reset or
+invented button success; the 0.1.1 source Push default 6 does not by itself authorize
+installing it on the recorded host.
 Later retained-Push selection/rendering is separate HOST work. Item12 stays open and both
 extras queued; this allocation claims no check, device, public or release result.
 
@@ -437,7 +439,7 @@ retention. See the [acceptance record](../../docs/product/RELEASE_CHECKLIST.md#w
 for exact evidence, observed system/scroll limitations and remaining production signing,
 Play, API35 and hardware gates. The
 [dated baseline](../../docs/product/WEAR_GLANCE_DESIGN.md#revision-2026-10-16--watch-face-utility-entry)
-and [indexed manual-selection capture](../../docs/assets/README.md#watch-face-utility-provenance-and-wear-freshness-2026-10-16)
+and [indexed manual-selection capture](../../docs/assets/CAPTURE_HISTORY_THROUGH_2026-10-18.md#watch-face-utility-provenance-and-wear-freshness-2026-10-16)
 are integrated. The setup-route change preserves Glance geometry; screenshots have their
 own dated capture records.
 
@@ -1317,8 +1319,8 @@ single UiAutomation owner. Unsafe or unverified restoration remains **Pending**.
 No native result is claimed by this implementation. All item12 HOST obligations, public
 capture/browser review and Root's whole zero-findings pass remain Pending. A 3→4 result or
 client bitmap cannot close UNKNOWN historical causality, old-Push1 compatibility gaps,
-missing explicit 1→2/2→3 manager evidence or the utility-button gap. Current Source is phone 3/
-Wear 4/legacy 2/Push default 5/common 0.1.0; candidate 4 remains solely the historical test input.
+missing explicit 1→2/2→3 manager evidence or the utility-button gap. Current Source is phone 5/
+Wear 6/legacy 3/Push default 6/common 0.1.1; candidate 4 remains solely the historical test input.
 
 ## Commands
 

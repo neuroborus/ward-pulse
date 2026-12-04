@@ -30,16 +30,19 @@ the new ring order. The icon lives with the other brand icons; see the
 | Phone | [4:5](reddit/02-phone-4x5.png) | [4:3](reddit/02-phone-4x3.png) | Track AI plan limits and API spend on Android. |
 | Combined | [4:5](reddit/03-combined-4x5.png) | [4:3](reddit/03-combined-4x3.png) | See your AI usage on your phone and wrist. |
 
-- **Wear** uses the two foreground watches and the background dashboard from the Wear cover as
-  it stood on 2026-11-24, before its watch screens were replaced.
-- **Phone** uses the wide dashboard on the anonymous device from the earlier
-  [Foldable cover](../store-foldable/0-cover.png).
-- **Combined** uses the phone, widget and watch layout from the
-  [alternate phone cover](../store-phone/0-cover-alternate.png) as it stood on 2026-11-24,
-  before its watch face was replaced.
+- **Wear** uses the two foreground watches and background dashboard from the Wear cover.
+  The watch face shows the orange Anthropic weekly spend ring. Glance shows **Anthropic
+  platform · Week** with 53% left. Both screens use the native captures from the
+  [Wear OS gallery](../store-wear/README.md).
+- **Phone** uses the device layout from the earlier [Foldable cover](../store-foldable/0-cover.png).
+  The Dashboard shows Codex weekly capacity, purchased credits and token history above a
+  native Anthropic Organization reporting card. Week spend is USD 1.24 against a USD 2.62 local cap.
+- **Combined** uses the layout from the [alternate phone cover](../store-phone/0-cover-alternate.png).
+  The home widget shows Anthropic Week at 53% left, with USD 1.24 spent against a USD 2.62 local
+  cap. The watch uses the three-band face from the [Wear OS gallery](../store-wear/README.md).
 
-The Wear and Combined ads still show the paused Claude plan: the watch face rings read
-`69% · 63%`, and the Wear Glance has a Claude / Fable row. Refresh them before use.
+Both sizes of each concept were updated on 2026-11-30. Native screen content follows the
+perspective of the original device displays.
 
 All exports use a dark studio background and the existing WardPulse mark. Set the ad headline and
 call to action in Reddit Ads Manager. Preview the placement with the intended destination.

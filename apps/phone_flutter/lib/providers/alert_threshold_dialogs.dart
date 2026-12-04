@@ -8,20 +8,25 @@ import 'provider_connection.dart';
 /// Edits the alert rules of one connection.
 ///
 /// Which rules apply depends on what the connection reports: a subscription
-/// plan exposes usage windows, an organization key exposes spend. Pops the
-/// edited thresholds, or null when dismissed.
+/// plan exposes usage windows, and a source that declares budget periods
+/// exposes spend. Pops the edited thresholds, or null when dismissed; rules
+/// for undeclared periods return unchanged.
 class ConnectionAlertsDialog extends StatefulWidget {
   const ConnectionAlertsDialog({
     super.key,
     required this.connectionTitle,
     required this.connection,
     required this.thresholds,
+    required this.budgetPeriods,
     this.planWindows = const [],
   });
 
   final String connectionTitle;
   final ProviderConnectionId connection;
   final ConnectionAlertThresholds thresholds;
+
+  /// The budget periods this connection's source declares.
+  final List<String> budgetPeriods;
   final List<AllowanceState> planWindows;
 
   @override
@@ -101,7 +106,10 @@ class _ConnectionAlertsDialogState extends State<ConnectionAlertsDialog> {
                   : 'Opt-in · fire when this connection’s remaining budget reaches '
                       'the chosen % left. Other providers do not count.',
           onSave: _save,
-          editors: isPlan ? _planEditors() : _budgetEditors(),
+          editors: [
+            if (isPlan) ..._planEditors(),
+            if (widget.budgetPeriods.isNotEmpty) ..._budgetEditors(),
+          ],
         ),
       ),
     );
@@ -170,7 +178,7 @@ class _ConnectionAlertsDialogState extends State<ConnectionAlertsDialog> {
 
   List<Widget> _budgetEditors() {
     return [
-      for (final period in _BudgetPeriod.values)
+      for (final period in _BudgetPeriod.declared(widget.budgetPeriods))
         AlertPercentThresholdEditor(
           key: _key(period.name),
           title: period.label,
@@ -190,16 +198,21 @@ class _ConnectionAlertsDialogState extends State<ConnectionAlertsDialog> {
 
 /// Edits the [ConnectionBudget] of one connection.
 ///
-/// Pops the edited budget, or null when dismissed.
+/// Pops the edited budget, or null when dismissed; limits for undeclared
+/// periods return unchanged.
 class ConnectionBudgetDialog extends StatefulWidget {
   const ConnectionBudgetDialog({
     super.key,
     required this.connectionTitle,
     required this.budget,
+    required this.budgetPeriods,
   });
 
   final String connectionTitle;
   final ConnectionBudget budget;
+
+  /// The budget periods this connection's source declares.
+  final List<String> budgetPeriods;
 
   @override
   State<ConnectionBudgetDialog> createState() => _ConnectionBudgetDialogState();
@@ -208,7 +221,7 @@ class ConnectionBudgetDialog extends StatefulWidget {
 class _ConnectionBudgetDialogState extends State<ConnectionBudgetDialog> {
   final _formKey = GlobalKey<FormState>();
   late final _limits = {
-    for (final period in _BudgetPeriod.values)
+    for (final period in _BudgetPeriod.declared(widget.budgetPeriods))
       period: TextEditingController(
         text: _amountText(period.limitOf(widget.budget)),
       ),
@@ -234,7 +247,7 @@ class _ConnectionBudgetDialogState extends State<ConnectionBudgetDialog> {
             'spend, never the limit. Empty means no limit.',
         onSave: _save,
         editors: [
-          for (final period in _BudgetPeriod.values)
+          for (final period in _limits.keys)
             TextFormField(
               controller: _limits[period],
               keyboardType: const TextInputType.numberWithOptions(
@@ -258,7 +271,7 @@ class _ConnectionBudgetDialogState extends State<ConnectionBudgetDialog> {
       return;
     }
     var budget = widget.budget;
-    for (final period in _BudgetPeriod.values) {
+    for (final period in _limits.keys) {
       budget = period.withLimit(
         budget,
         _parseBudgetAmount(_limits[period]!.text).minorUnits,
@@ -266,6 +279,37 @@ class _ConnectionBudgetDialogState extends State<ConnectionBudgetDialog> {
     }
     Navigator.of(context).pop(budget);
   }
+}
+
+/// [rules] as a source declaring only [budgetPeriods] sees them: limits and
+/// thresholds of other periods stay saved but count as unset.
+ConnectionAlertThresholds declaredBudgetRules(
+  ConnectionAlertThresholds rules,
+  List<String> budgetPeriods,
+) {
+  const unset = AlertPercentThreshold();
+  var declared = rules;
+  for (final period in _BudgetPeriod.values) {
+    if (!budgetPeriods.contains(period.name)) {
+      final budget = period.withLimit(declared.budget, null);
+      declared = period.withThreshold(declared, unset).copyWith(budget: budget);
+    }
+  }
+  return declared;
+}
+
+/// [latest] with the thresholds of the declared [budgetPeriods] taken from
+/// [edited]; other periods keep their latest rules.
+ConnectionAlertThresholds withDeclaredBudgetAlerts(
+  ConnectionAlertThresholds latest,
+  ConnectionAlertThresholds edited,
+  List<String> budgetPeriods,
+) {
+  var merged = latest;
+  for (final period in _BudgetPeriod.declared(budgetPeriods)) {
+    merged = period.withThreshold(merged, period.thresholdOf(edited));
+  }
+  return merged;
 }
 
 /// Budget periods in the order the dialog shows them.
@@ -277,6 +321,10 @@ enum _BudgetPeriod {
   const _BudgetPeriod(this.label);
 
   final String label;
+
+  /// The periods named in [budgetPeriods], in display order.
+  static Iterable<_BudgetPeriod> declared(List<String> budgetPeriods) =>
+      values.where((period) => budgetPeriods.contains(period.name));
 
   AlertPercentThreshold thresholdOf(ConnectionAlertThresholds rules) =>
       switch (this) {

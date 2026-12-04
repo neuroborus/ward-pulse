@@ -4,7 +4,10 @@ import 'package:ward_pulse_phone/settings/watch_ring_preferences.dart';
 import 'package:ward_pulse_phone/sync/watch_sync_service.dart';
 import 'package:ward_pulse_phone/settings/recovery_notification_preferences.dart';
 
+import 'budget_declarations_test_support.dart';
+
 void main() {
+  setUp(injectBudgetDeclarations);
   test('the switch is the phone\'s alone, so other surfaces cannot lose it', () {
     final payload =
         WatchDashboardSummaryPayload.fromSnapshot(

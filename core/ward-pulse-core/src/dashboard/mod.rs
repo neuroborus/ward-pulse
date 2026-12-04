@@ -134,6 +134,7 @@ mod tests {
             model_breakdown: Vec::new(),
             last_successful_sync_at: None,
             last_error: None,
+            budget_coverage_end_exclusive: None,
         }
     }
 
@@ -191,6 +192,7 @@ mod tests {
                 model_breakdown: Vec::new(),
                 last_successful_sync_at: None,
                 last_error: None,
+                budget_coverage_end_exclusive: None,
             }],
         );
 

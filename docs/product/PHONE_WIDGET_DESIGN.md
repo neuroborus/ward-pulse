@@ -138,6 +138,28 @@ English `Reset DD MMM HH:mm`, with a zero-padded day; timezone redraw reformats 
 Budget and sibling resets, as-of values and rollover are never inferred. No ticker or new
 freshness mechanism is added; retained-data STALE and publication/coalescing stay unchanged.
 
+### Declared budget periods — 2026-12-01 clarification
+
+Measurement: on 2026-12-01 the Anthropic organization cost report returned no bucket for the
+in-progress UTC day under any requested range, so Anthropic spend can count only completed UTC
+days. Decision (Owner, 2026-12-01): each source declares the budget periods it reports, and
+that declaration alone decides which budget rows exist, following Watch Ring Design rule 6.
+Anthropic organization reporting declares Week and Month over completed UTC days and no Today;
+OpenAI platform and Cursor team reporting declare Today, Week and Month; plan sources declare
+none. This narrowly supersedes the sentence naming supported Anthropic/Cursor periods above.
+
+A declared period with unknown spend stays a row, disabled for new selections with the
+existing reason; a saved one resolves as an unavailable budget row and stays removable. An
+undeclared period offers no row even when a snapshot carries spend for it. A saved undeclared
+period stays stored in its saved order, uses no slot and is not published; it returns to its
+saved position if a later declaration includes it. Undeclared IDs are skipped before the six
+slots are counted, so the stored list can be longer than six. In-app Widget and Watchface
+budget subtitles of a completed-day source add `Through YYYY-MM-DD UTC`, the UTC day before
+its exclusive coverage end; launcher rows, the private cache and the Watch payload are
+unchanged. Six slots, defaults, ordering, explicit-empty selection, Watch eligibility and
+review art are unchanged. No device was used; native and launcher acceptance remain
+**Pending**.
+
 ### Atomic cache publication — 2026-11-09 technical correction
 
 `HomeWidgetPhoneWidgetSyncService.writeHomeWidgetPayload` sends a complete map through

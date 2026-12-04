@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math';
 
 import '../dashboard/dashboard_models.dart';
 import '../providers/cursor_session_token.dart';
@@ -153,23 +154,45 @@ final class CursorPlanClient {
   }
 }
 
+enum CursorBillingStop { workLimit, rateLimited }
+
+typedef CursorPlatformReports =
+    ({
+      List<String> dailyUsage,
+      List<String> billingItemPages,
+      CursorBillingStop? billingStop,
+    });
+
 final class CursorPlatformClient {
-  CursorPlatformClient({ProviderReportingHttp? http, Uri? baseUri})
-    : _http = http ?? ProviderReportingHttp(),
-      _baseUri = baseUri ?? Uri.parse('https://api.cursor.com');
+  CursorPlatformClient({
+    ProviderReportingHttp? http,
+    Uri? baseUri,
+    Duration Function()? monotonicElapsed,
+    Future<void> Function(Duration)? delay,
+  }) : _http = http ?? ProviderReportingHttp(),
+       _baseUri = baseUri ?? Uri.parse('https://api.cursor.com'),
+       _monotonicElapsed = monotonicElapsed,
+       _delay = delay ?? Future<void>.delayed;
 
   /// Daily usage window kept in step with the dashboard usage history.
   static const _usageWindow = Duration(days: 14);
 
-  static const _eventPageSize = 1000;
+  static const _billingPageSize = 500;
 
-  /// Stops runaway paging when a team reports an implausible page count.
-  static const _maxEventPages = 100;
+  static const _maxBillingPages = 100;
+  static const _billingDeadline = Duration(seconds: 150);
+  static const _pageSpacing = Duration(milliseconds: 1100);
+  static const _maxPageBytes = 1024 * 1024;
+  static const _maxBillingBytes = 16 * _maxPageBytes;
+  static const _missingReportingScope =
+      'Team API key missing required scope: read:*';
 
   final ProviderReportingHttp _http;
   final Uri _baseUri;
+  final Duration Function()? _monotonicElapsed;
+  final Future<void> Function(Duration) _delay;
 
-  Future<({List<String> dailyUsage, List<String> usageEvents})> fetchReports({
+  Future<CursorPlatformReports> fetchReports({
     required String adminApiKey,
     required ReportPeriodBounds period,
   }) async {
@@ -177,154 +200,157 @@ final class CursorPlatformClient {
     final start = end - _usageWindow.inMilliseconds;
     final auth = encodeBasicAuth(adminApiKey);
 
+    // Daily usage goes first: its known missing-scope reply classifies the key
+    // before any billing request is made with it.
     final daily = await _http.post(
       _baseUri.replace(path: '/teams/daily-usage-data'),
       headers: {'Authorization': auth, 'Content-Type': 'application/json'},
       body: jsonEncode({'startDate': start, 'endDate': end}),
       label: 'Cursor daily usage',
+      classifyUnauthorized: _classifyDailyUnauthorized,
     );
-    final events =
-        period.requestStartMs < end
-            ? await _fetchUsageEventPages(auth: auth, period: period)
-            : const <String>[];
-    return (dailyUsage: [daily.body], usageEvents: events);
+    if (period.requestStartMs >= end) {
+      return (
+        dailyUsage: [daily.body],
+        billingItemPages: const <String>[],
+        billingStop: null,
+      );
+    }
+
+    final (pages, stop) = await _fetchBillingItemPages(
+      auth: auth,
+      period: period,
+    );
+    return (
+      dailyUsage: [daily.body],
+      billingItemPages: pages,
+      billingStop: stop,
+    );
   }
 
-  Future<List<String>> _fetchUsageEventPages({
+  /// The range starts at the earlier of Monday UTC and the month start, so it
+  /// never exceeds Cursor's 31-day billing-items limit.
+  Future<(List<String>, CursorBillingStop?)> _fetchBillingItemPages({
     required String auth,
     required ReportPeriodBounds period,
   }) async {
+    final stopwatch = Stopwatch()..start();
+    final elapsed = _monotonicElapsed ?? () => stopwatch.elapsed;
+    final deadline = elapsed() + _billingDeadline;
+    String utc(int milliseconds) =>
+        DateTime.fromMillisecondsSinceEpoch(
+          milliseconds,
+          isUtc: true,
+        ).toIso8601String();
+    final parameters = {
+      'startTime': utc(period.requestStartMs),
+      'endTime': utc(period.endExclusiveMs),
+      'pageSize': '$_billingPageSize',
+    };
     final pages = <String>[];
-    int? advertisedPages;
-    int? advertisedRows;
-    var rows = 0;
+    final cursors = <String>{};
+    String? cursor;
+    var remainingBytes = _maxBillingBytes;
+    Duration? dispatchedAt;
 
-    for (var page = 1; page <= _maxEventPages; page++) {
-      final response = await _http.post(
-        _baseUri.replace(path: '/teams/filtered-usage-events'),
-        headers: {'Authorization': auth, 'Content-Type': 'application/json'},
-        body: jsonEncode({
-          'startDate': period.requestStartMs,
-          'endDate': period.endExclusiveMs - 1,
-          'page': page,
-          'pageSize': _eventPageSize,
-        }),
-        label: 'Cursor usage events',
-      );
-      final body = decodeReportObject(response.body);
-      // Inspect exact numeric lexemes too: a fractional echo can round to an
-      // integer during jsonDecode. Quoted JSON strings are consumed unchanged.
-      final lexemes = decodeReportObject(
-        response.body.replaceAllMapped(
-          _jsonStringOrNumber,
-          (match) => match[0]!.startsWith('"') ? match[0]! : '"${match[0]}"',
-        ),
-      );
-      final events = body['usageEvents'];
+    (List<String>, CursorBillingStop?) result(CursorBillingStop? stop) => (
+      List.unmodifiable(pages),
+      stop,
+    );
+
+    while (remainingBytes > 0) {
+      if (dispatchedAt case final previous?) {
+        final nextStart = previous + _pageSpacing;
+        if (nextStart >= deadline) break;
+        var wait = nextStart - elapsed();
+        while (wait > Duration.zero) {
+          await _delay(wait);
+          wait = nextStart - elapsed();
+        }
+      }
+
+      final BoundedReportingResult read;
+      try {
+        read = await _http.getBounded(
+          _baseUri.replace(
+            path: '/v2/teams/billing-items',
+            queryParameters: {
+              ...parameters,
+              if (cursor != null) 'cursor': cursor,
+            },
+          ),
+          headers: {'Authorization': auth},
+          label: 'Cursor billing items',
+          maxBytes: min(_maxPageBytes, remainingBytes),
+          elapsed: elapsed,
+          deadline: deadline,
+          onDispatch: (startedAt) => dispatchedAt = startedAt,
+          classifyUnauthorized: _classifyBillingUnauthorized,
+        );
+      } on ProviderReportingException catch (error) {
+        if (error.failure != ProviderReportingFailure.rateLimited) rethrow;
+        return result(CursorBillingStop.rateLimited);
+      }
+      if (read is! BoundedReportingResponse) break;
+      remainingBytes -= read.bytes;
+      final body = decodeReportObject(read.response.body);
+      final items = body['data'];
       final pagination = body['pagination'];
-      final echo = body['period'];
-      if (events is! List || pagination is! Map || echo is! Map) {
-        throw _invalidEventPagination;
+      if (items is! List ||
+          items.length > _billingPageSize ||
+          items.any((item) => item is! Map) ||
+          pagination is! Map) {
+        throw _invalidBillingPagination;
       }
-      final pageLexemes = lexemes['pagination'] as Map;
-      final periodLexemes = lexemes['period'] as Map;
-      final total = _eventInteger(
-        body['totalUsageEventsCount'],
-        lexemes['totalUsageEventsCount'],
-      );
-      final count = _eventInteger(
-        pagination['numPages'],
-        pageLexemes['numPages'],
-      );
-      final current = _eventInteger(
-        pagination['currentPage'],
-        pageLexemes['currentPage'],
-      );
-      final size = _eventInteger(
-        pagination['pageSize'],
-        pageLexemes['pageSize'],
-      );
-      final next = pagination['hasNextPage'];
-      final previous = pagination['hasPreviousPage'];
-      if (total == null ||
-          total < 0 ||
-          count == null ||
-          current == null ||
-          size != _eventPageSize ||
-          events.length > _eventPageSize ||
-          next is! bool ||
-          previous is! bool ||
-          _eventInteger(echo['startDate'], periodLexemes['startDate']) !=
-              period.requestStartMs ||
-          _eventInteger(echo['endDate'], periodLexemes['endDate']) !=
-              period.endExclusiveMs - 1) {
-        throw _invalidEventPagination;
+      final hasMore = pagination['hasMore'];
+      final next = pagination['nextCursor'];
+      // Original page text travels to Rust, which owns item validation.
+      pages.add(read.response.body);
+      if (hasMore == false && !pagination.containsKey('nextCursor')) {
+        return result(null);
       }
-      final terminalEmpty =
-          page == 1 &&
-          total == 0 &&
-          events.isEmpty &&
-          !next &&
-          !previous &&
-          (count == 0 || count == 1) &&
-          (current == 0 || current == 1);
-      if (!terminalEmpty &&
-          (count < 1 ||
-              current != page ||
-              current > count ||
-              previous != (current > 1) ||
-              next != (current < count))) {
-        throw _invalidEventPagination;
+      if (hasMore != true ||
+          next is! String ||
+          next.isEmpty ||
+          !cursors.add(next)) {
+        throw _invalidBillingPagination;
       }
-      if ((advertisedPages != null && advertisedPages != count) ||
-          (advertisedRows != null && advertisedRows != total)) {
-        throw _invalidEventPagination;
+      cursor = next;
+      if (pages.length == _maxBillingPages) {
+        return result(CursorBillingStop.workLimit);
       }
-      advertisedPages = count;
-      advertisedRows = total;
-      rows += events.length;
-      if (rows > total || (!next && rows != total)) {
-        throw _invalidEventPagination;
-      }
-      // Preserve decimal lexemes; metadata inspection must never rewrite pages.
-      pages.add(response.body);
-      if (!next) return List.unmodifiable(pages);
     }
-    throw _invalidEventPagination;
+    return result(CursorBillingStop.workLimit);
   }
 
-  static int? _eventInteger(Object? value, Object? lexeme) {
-    if (value is! num || lexeme is! String) return null;
-    final match = _decimalNumber.firstMatch(lexeme);
-    if (match == null) return null;
-    final fraction = match[3] ?? '';
-    var digits = '${match[2]}$fraction'.replaceFirst(RegExp(r'^0+'), '');
-    if (digits.isEmpty) return 0;
-    final exponent = int.tryParse(match[4] ?? '0');
-    if (exponent == null ||
-        exponent < -digits.length ||
-        exponent > fraction.length + 19)
+  static ProviderReportingFailure _classifyDailyUnauthorized(String body) =>
+      _reportingErrorMessage(body) == _missingReportingScope
+          ? ProviderReportingFailure.permissionDenied
+          : ProviderReportingFailure.authentication;
+
+  static ProviderReportingFailure _classifyBillingUnauthorized(String body) {
+    final message = _reportingErrorMessage(body);
+    if (message == null || message.trim().isEmpty) {
+      return ProviderReportingFailure.unavailable;
+    }
+    return message == _missingReportingScope
+        ? ProviderReportingFailure.permissionDenied
+        : ProviderReportingFailure.authentication;
+  }
+
+  static String? _reportingErrorMessage(String body) {
+    try {
+      return switch (jsonDecode(body)) {
+        {'message': final String message} => message,
+        _ => null,
+      };
+    } on FormatException {
       return null;
-    final scale = fraction.length - exponent;
-    if (scale > 0) {
-      if (scale > digits.length || !digits.endsWith('0' * scale)) return null;
-      digits = digits.substring(0, digits.length - scale);
-    } else if (scale < 0) {
-      if (digits.length - scale > 19) return null;
-      digits += '0' * -scale;
     }
-    return int.tryParse('${match[1]}$digits');
   }
 
-  static final _jsonStringOrNumber = RegExp(
-    r'"(?:[^"\\]|\\.)*"|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?',
-  );
-  static final _decimalNumber = RegExp(
-    r'^(-?)([0-9]+)(?:\.([0-9]+))?(?:[eE]([+-]?[0-9]+))?$',
-  );
-
-  static const _invalidEventPagination = ProviderReportingException(
+  static const _invalidBillingPagination = ProviderReportingException(
     ProviderReportingFailure.invalidResponse,
-    details: 'Invalid Cursor usage-event pagination',
+    details: 'Invalid Cursor billing-item pagination',
   );
 }

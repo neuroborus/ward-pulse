@@ -1,7 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
+import 'dart:io' hide BytesBuilder;
 import 'dart:math';
+import 'dart:typed_data';
 
 import '../dashboard/dashboard_models.dart';
 import 'data_mode.dart';
@@ -56,13 +57,49 @@ final class ProviderHttpResponse {
   final String body;
 }
 
-final class IoProviderHttpTransport implements ProviderHttpTransport {
+typedef ProviderStreamResponse =
+    ({int statusCode, Map<String, String> headers, Stream<List<int>> body});
+
+typedef ProviderStreamRequest =
+    ({
+      Future<ProviderStreamResponse> Function(Map<String, String>) send,
+      void Function() abort,
+    });
+
+/// Opt-in transport for a single GET with independently bounded setup and body.
+abstract interface class ProviderStreamingHttpTransport
+    implements ProviderHttpTransport {
+  Future<ProviderStreamRequest> openGet(Uri uri);
+}
+
+final class IoProviderHttpTransport implements ProviderStreamingHttpTransport {
   IoProviderHttpTransport({HttpClient? client})
     : _client = client ?? (HttpClient()..connectionTimeout = _timeout);
 
   static const _timeout = Duration(seconds: 30);
 
   final HttpClient _client;
+
+  @override
+  Future<ProviderStreamRequest> openGet(Uri uri) async {
+    final request = await _client.getUrl(uri);
+    request.followRedirects = false;
+    return (
+      send: (headers) async {
+        headers.forEach(request.headers.set);
+        final response = await request.close();
+        return (
+          statusCode: response.statusCode,
+          headers: _responseHeaders(response),
+          body: response,
+        );
+      },
+      abort: () {
+        request.done.ignore();
+        request.abort();
+      },
+    );
+  }
 
   @override
   Future<ProviderHttpResponse> get(
@@ -110,18 +147,32 @@ final class IoProviderHttpTransport implements ProviderHttpTransport {
         body: '',
       );
     }
-    final responseHeaders = <String, String>{};
-    response.headers.forEach((name, values) {
-      responseHeaders[name.toLowerCase()] = values.join(',');
-    });
-
     return ProviderHttpResponse(
       statusCode: response.statusCode,
-      headers: responseHeaders,
+      headers: _responseHeaders(response),
       body: await response.transform(utf8.decoder).join().timeout(_timeout),
     );
   }
+
+  static Map<String, String> _responseHeaders(HttpClientResponse response) {
+    final headers = <String, String>{};
+    response.headers.forEach((name, values) {
+      headers[name.toLowerCase()] = values.join(',');
+    });
+    return headers;
+  }
 }
+
+sealed class BoundedReportingResult {}
+
+final class BoundedReportingResponse implements BoundedReportingResult {
+  const BoundedReportingResponse(this.response, this.bytes);
+
+  final ProviderHttpResponse response;
+  final int bytes;
+}
+
+enum ReportingReadLimit implements BoundedReportingResult { bytes, deadline }
 
 /// Shared retry and status mapping for every provider reporting client.
 final class ProviderReportingHttp {
@@ -146,6 +197,33 @@ final class ProviderReportingHttp {
   final double Function() _random;
   final DateTime Function() _clock;
 
+  /// Makes one attempt. [deadline] is absolute on the [elapsed] clock.
+  Future<BoundedReportingResult> getBounded(
+    Uri uri, {
+    required Map<String, String> headers,
+    required String label,
+    required int maxBytes,
+    required Duration Function() elapsed,
+    required Duration deadline,
+    required void Function(Duration) onDispatch,
+    ProviderReportingFailure Function(String)? classifyUnauthorized,
+  }) async {
+    final transport = _transport;
+    if (transport is! ProviderStreamingHttpTransport) {
+      throw StateError('Bounded reporting requires a streaming transport.');
+    }
+    final result = await _BoundedGet(
+      elapsed: elapsed,
+      deadline: deadline,
+      maxBytes: maxBytes,
+      label: label,
+    ).read(transport, uri, headers, onDispatch);
+    if (result case BoundedReportingResponse(:final response)) {
+      _requireOk(response, label, classifyUnauthorized: classifyUnauthorized);
+    }
+    return result;
+  }
+
   Future<ProviderHttpResponse> get(
     Uri uri, {
     required Map<String, String> headers,
@@ -159,16 +237,19 @@ final class ProviderReportingHttp {
     required Map<String, String> headers,
     String? body,
     required String label,
+    ProviderReportingFailure Function(String)? classifyUnauthorized,
   }) {
     return _send(
       () => _transport.post(uri, headers: headers, body: body),
       label: label,
+      classifyUnauthorized: classifyUnauthorized,
     );
   }
 
   Future<ProviderHttpResponse> _send(
     Future<ProviderHttpResponse> Function() request, {
     required String label,
+    ProviderReportingFailure Function(String)? classifyUnauthorized,
   }) async {
     for (var attempt = 0; ; attempt += 1) {
       final ProviderHttpResponse response;
@@ -195,33 +276,42 @@ final class ProviderReportingHttp {
         }
       }
 
-      return switch (response.statusCode) {
-        HttpStatus.ok => response,
-        HttpStatus.unauthorized =>
-          throw ProviderReportingException(
-            _isMissingCursorReportingScope(response.body)
-                ? ProviderReportingFailure.permissionDenied
-                : ProviderReportingFailure.authentication,
-            details: reportResponseDetails(label, response),
-          ),
-        HttpStatus.forbidden =>
-          throw ProviderReportingException(
-            ProviderReportingFailure.permissionDenied,
-            details: reportResponseDetails(label, response),
-          ),
-        HttpStatus.tooManyRequests =>
-          throw ProviderReportingException(
-            ProviderReportingFailure.rateLimited,
-            details: reportResponseDetails(label, response),
-          ),
-        _ =>
-          throw ProviderReportingException(
-            ProviderReportingFailure.unavailable,
-            details: reportResponseDetails(label, response),
-          ),
-      };
+      return _requireOk(
+        response,
+        label,
+        classifyUnauthorized: classifyUnauthorized,
+      );
     }
   }
+
+  static ProviderHttpResponse _requireOk(
+    ProviderHttpResponse response,
+    String label, {
+    ProviderReportingFailure Function(String)? classifyUnauthorized,
+  }) => switch (response.statusCode) {
+    HttpStatus.ok => response,
+    HttpStatus.unauthorized =>
+      throw ProviderReportingException(
+        classifyUnauthorized?.call(response.body) ??
+            ProviderReportingFailure.authentication,
+        details: reportResponseDetails(label, response),
+      ),
+    HttpStatus.forbidden =>
+      throw ProviderReportingException(
+        ProviderReportingFailure.permissionDenied,
+        details: reportResponseDetails(label, response),
+      ),
+    HttpStatus.tooManyRequests =>
+      throw ProviderReportingException(
+        ProviderReportingFailure.rateLimited,
+        details: reportResponseDetails(label, response),
+      ),
+    _ =>
+      throw ProviderReportingException(
+        ProviderReportingFailure.unavailable,
+        details: reportResponseDetails(label, response),
+      ),
+  };
 
   Duration _retryDelay(ProviderHttpResponse response, int attempt) {
     final retryAfter = response.headers['retry-after']?.trim();
@@ -243,6 +333,194 @@ final class ProviderReportingHttp {
     final baseMilliseconds = 1000 * (1 << attempt);
     final jitter = 0.5 + (_random().clamp(0.0, 1.0) * 0.5);
     return Duration(milliseconds: (baseMilliseconds * jitter).round());
+  }
+}
+
+/// Owns the request and stream until their phase or the traversal expires.
+final class _BoundedGet {
+  _BoundedGet({
+    required this.elapsed,
+    required this.deadline,
+    required this.maxBytes,
+    required this.label,
+  });
+
+  final Duration Function() elapsed;
+  final Duration deadline;
+  final int maxBytes;
+  final String label;
+  final _phaseExpired = Completer<BoundedReportingResponse>();
+  Timer? _phaseTimer;
+  bool _finished = false;
+  ProviderStreamRequest? _request;
+  ProviderStreamResponse? _headers;
+  StreamIterator<List<int>>? _body;
+
+  Future<BoundedReportingResult> read(
+    ProviderStreamingHttpTransport transport,
+    Uri uri,
+    Map<String, String> headers,
+    void Function(Duration) onDispatch,
+  ) async {
+    DataModeOperation.admitTransport();
+    try {
+      final remaining = deadline - _checkDeadline();
+      final response = Future.any([
+        _read(transport, uri, headers, onDispatch),
+        _phaseExpired.future,
+      ]);
+      return await response.timeout(
+        remaining,
+        onTimeout: () => throw ReportingReadLimit.deadline,
+      );
+    } on ReportingReadLimit catch (limit) {
+      if (_headerRejection() case final rejection?) return rejection;
+      if (_headers?.statusCode == HttpStatus.unauthorized) {
+        throw _unavailable('Could not read response');
+      }
+      return limit;
+    } on IOException {
+      throw _unavailable('Network error');
+    } on TimeoutException {
+      throw _unavailable('Request timed out');
+    } on FormatException {
+      throw _unavailable('Could not read response');
+    } finally {
+      _finished = true;
+      _phaseTimer?.cancel();
+      _abortRequest();
+      if (_body case final body?) {
+        body.cancel().ignore();
+      } else if (_headers case final response?) {
+        _discard(response.body);
+      }
+    }
+  }
+
+  Future<BoundedReportingResponse> _read(
+    ProviderStreamingHttpTransport transport,
+    Uri uri,
+    Map<String, String> headers,
+    void Function(Duration) onDispatch,
+  ) async {
+    final request = await _phase(() async {
+      final opened = await transport.openGet(uri);
+      if (_finished) {
+        opened.abort();
+        throw ReportingReadLimit.deadline;
+      }
+      _request = opened;
+      return opened;
+    });
+    _checkDeadline();
+    final response = await DataModeOperation.dispatch(() {
+      return _phase(() async {
+        onDispatch(_checkDeadline());
+        final response = await request.send(headers);
+        if (_finished) {
+          _discard(response.body);
+          throw ReportingReadLimit.deadline;
+        }
+        _request = null;
+        _headers = response;
+        return response;
+      });
+    }, abort: _abortRequest);
+    _checkDeadline();
+
+    final status = response.statusCode;
+    if (status != HttpStatus.ok && status != HttpStatus.unauthorized) {
+      return _result(response, '', 0);
+    }
+    final iterator = _body = StreamIterator(response.body);
+    final bytes = await _phase(() async {
+      final bytes = BytesBuilder();
+      while (await iterator.moveNext()) {
+        _checkDeadline();
+        final chunk = iterator.current;
+        if (chunk.length > maxBytes - bytes.length) {
+          throw ReportingReadLimit.bytes;
+        }
+        bytes.add(chunk);
+      }
+      _checkDeadline();
+      return bytes.takeBytes();
+    });
+    try {
+      return _result(response, utf8.decode(bytes), bytes.length);
+    } on FormatException {
+      if (status == HttpStatus.unauthorized) rethrow;
+      throw ProviderReportingException(
+        ProviderReportingFailure.invalidResponse,
+        details: '$label · Invalid UTF-8',
+      );
+    }
+  }
+
+  Future<T> _phase<T>(Future<T> Function() work) async {
+    _checkDeadline();
+    final timer =
+        _phaseTimer = Timer(IoProviderHttpTransport._timeout, () {
+          _phaseExpired.completeError(
+            elapsed() >= deadline
+                ? ReportingReadLimit.deadline
+                : TimeoutException('Request timed out.'),
+          );
+        });
+    try {
+      return await work();
+    } finally {
+      timer.cancel();
+    }
+  }
+
+  Duration _checkDeadline() {
+    final now = elapsed();
+    if (_finished || now >= deadline) throw ReportingReadLimit.deadline;
+    return now;
+  }
+
+  void _abortRequest() {
+    final request = _request;
+    _request = null;
+    request?.abort();
+  }
+
+  static void _discard(Stream<List<int>> body) =>
+      body.listen(null).cancel().ignore();
+
+  BoundedReportingResponse? _headerRejection() {
+    final response = _headers;
+    if (response == null) return null;
+    return switch (response.statusCode) {
+      HttpStatus.forbidden ||
+      HttpStatus.tooManyRequests => _result(response, '', 0),
+      _ => null,
+    };
+  }
+
+  static BoundedReportingResponse _result(
+    ProviderStreamResponse response,
+    String body,
+    int bytes,
+  ) => BoundedReportingResponse(
+    ProviderHttpResponse(
+      statusCode: response.statusCode,
+      headers: response.headers,
+      body: body,
+    ),
+    bytes,
+  );
+
+  ProviderReportingException _unavailable(String reason) {
+    final details =
+        _headers?.statusCode == HttpStatus.unauthorized
+            ? 'HTTP 401 · Could not read error response'
+            : reason;
+    return ProviderReportingException(
+      ProviderReportingFailure.unavailable,
+      details: '$label · $details',
+    );
   }
 }
 
@@ -313,16 +591,6 @@ DashboardSyncIssue reportingIssue(ProviderReportingFailure failure) {
 String encodeBasicAuth(String username) {
   final token = base64Encode(utf8.encode('$username:'));
   return 'Basic $token';
-}
-
-bool _isMissingCursorReportingScope(String body) {
-  try {
-    final value = jsonDecode(body);
-    return value is Map<String, dynamic> &&
-        value['message'] == 'Team API key missing required scope: read:*';
-  } on FormatException {
-    return false;
-  }
 }
 
 String? _errorCode(String body) {

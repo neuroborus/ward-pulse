@@ -30,7 +30,7 @@ official plan and all native declarations before stock generation or native writ
 mirrors a genuine transition with phone +2, next even Wear and independent legacy/Push +1.
 A fully matching target changes nothing and preserves pending fragments. Partial generation
 or I/O requires reconciliation, not an automatic retry. The guarded integration allocation
-retains 0.1.0 with phone/Wear/legacy/Push 3/4/2/5; only Push's default advances 3→5.
+retained 0.1.0 with phone/Wear/legacy/Push 3/4/2/5; only Push's default advanced 3→5.
 That scoped packaging change did not itself perform a release cut or release preparation.
 Its metadata/status qualification was recorded Pending; this reconstruction does not close
 the earlier artifact or integration acceptance records. For the 2026-11-04 notes-only
@@ -40,14 +40,51 @@ Mandatory post-DONE HOST qualification includes final readiness, same-target byt
 and actual `just release-status` output, retaining the stock error after fragment consumption;
 no HOST result is claimed here.
 
-The current 0.1.0 source versions are:
+On 2026-12-01, the Owner-approved local `just prepare-release 0.1.1` cut covered `v0.1.0`
+through `78f457a` with one patch note, consumed its fragment and advanced phone/Wear/
+legacy/Push codes to 5/6/3/6. It created no tag, publication or upload, and its scope was
+superseded while 0.1.1 had no `v0.1.1` tag, GitHub release or Play upload.
+
+On 2026-12-02, the Owner asked to re-issue the unpublished 0.1.1 with `30b5d29`, `bc82c4b`
+and `279c205` (Anthropic Organization Week/Month spend through the last completed UTC day;
+declared budget periods), whose patch fragment `anthropic-completed-day-spend` targets
+`@wardpulse/app`. The consumed, never-committed fragment
+`restore-local-caps-after-rule-changes` was restored byte-identically from its generated
+entry (sha256 prefix `b00032b9` matches the original), and the ledger `package.json` and
+`CHANGELOG.md` were reset to their `0.1.0` state. Stock Changesets CLI 3.0.3
+`changeset version` planned only `@wardpulse/app` 0.1.0→0.1.1 and generated one 0.1.1 entry
+with both patch notes, consuming both fragments. Generated notes were not edited by hand; as
+in other 0.1.0 entries, the stock changelog prefixes the committed fragment's note with
+`279c205:`. The workspace lock already recorded 0.1.1, so no lock reconciliation was needed.
+The four native sources were unchanged at 0.1.1 with codes 5/6/3/6, and the native bridge
+was not the regeneration engine. A following `just prepare-release 0.1.1` reported "Already
+prepared; no files changed", `prepare_release.py readiness v0.1.1` passed, and
+`just release-status` exited 1 with the expected stock changed-package/no-changeset error.
+That cut covered `v0.1.0` through `aba41bb`. Its skills-only change needed no release note.
+The preparation created no tag, release or upload.
+
+On 2026-12-03, the Owner included the Cursor Team fixes through `71a76ed` in the unpublished
+0.1.1. Spend reflects billed Cursor ledger usage in USD. When billing is incomplete, request
+history still refreshes and spend and budget percentages remain unavailable with a reason.
+Stock Changesets CLI 3.0.3 regenerated the entry from three patch fragments, consuming the
+Cursor fragment and preserving the two existing notes. Phone, Wear, legacy WFF and Push
+retained 0.1.1 and codes 5/6/3/6. `prepare_release.py readiness v0.1.1` passed, and
+`just prepare-release 0.1.1` confirmed the matching target was already prepared.
+
+Cursor Team validation on `71a76ed` passed `just check-phone`, including all 1,315 Flutter
+tests, and the same Rust bytes passed 192 Rust tests. The synthetic Android API 36 run at
+`05ff728` applies to the matching production and native integration inputs. Live acceptance
+on a large real Cursor Team ledger remains pending. GitHub inspection found no `v0.1.1` tag
+or release. Play upload history requires a separate check before publication.
+
+The current 0.1.1 source versions are:
 
 | Artifact | Package | versionName | versionCode | Source |
 | --- | --- | --- | --- | --- |
-| Phone AAB | `app.wardpulse` | `0.1.0` | `3` | `version` in [pubspec.yaml](../../apps/phone_flutter/pubspec.yaml) (`0.1.0+3`) |
-| Wear host AAB | `app.wardpulse` | `0.1.0` | `4` | `defaultConfig` in [Wear build.gradle.kts](../../apps/wear_android/app/build.gradle.kts) |
-| Legacy WFF AAB | `app.wardpulse.watchface` | `0.1.0` | `2` | `defaultConfig` in [WFF build.gradle.kts](../../apps/watchface_wff/build.gradle.kts) |
-| Bundled Push APK | `app.wardpulse.watchfacepush.main` | `0.1.0` | `5` | `pushVersionCode` / `defaultConfig` in [Push build.gradle.kts](../../apps/wear_android/watchface_push/build.gradle.kts) |
+| Phone AAB | `app.wardpulse` | `0.1.1` | `5` | `version` in [pubspec.yaml](../../apps/phone_flutter/pubspec.yaml) (`0.1.1+5`) |
+| Wear host AAB | `app.wardpulse` | `0.1.1` | `6` | `defaultConfig` in [Wear build.gradle.kts](../../apps/wear_android/app/build.gradle.kts) |
+| Legacy WFF AAB | `app.wardpulse.watchface` | `0.1.1` | `3` | `defaultConfig` in [WFF build.gradle.kts](../../apps/watchface_wff/build.gradle.kts) |
+| Bundled Push APK | `app.wardpulse.watchfacepush.main` | `0.1.1` | `6` | `pushVersionCode` / `defaultConfig` in [Push build.gradle.kts](../../apps/wear_android/watchface_push/build.gradle.kts) |
 
 Phone and Wear share a package and delivered app-signing identity, but need distinct
 versionCodes. WardPulse allocates coordinated pairs as **odd phone / next even Wear**:
@@ -64,15 +101,15 @@ internal positive `versionCode`; see Android's
 [version settings](https://developer.android.com/studio/publish/versioning#version-settings).
 
 Both face packages have independent version histories. Push's positive
-`wardpulsePushVersionCode` input currently defaults to 5. Historical candidate 4 flags and
+`wardpulsePushVersionCode` input currently defaults to 6. Historical candidate 4 flags and
 instrumentation remain unchanged; legacy 1→2 remains independent of the phone 3/Wear 4 pair.
 Preserve the original unobserved Push 1→2 and 2→3 steps and real 3→4 journal; the
-[guarded integration qualification](#guarded-integration-allocation-2026-10-30) owns the
-current forward-only 4→5 path. Root must resolve first
-publication versus existing signing and uploaded-version history before provisioning
-credentials or treating these versions as publishable. If actual history conflicts with
-this RC, return the material decision to Root before release execution; do not silently
-reallocate versions or invent a Play state.
+[guarded integration qualification](#guarded-integration-allocation-2026-10-30) owns that
+allocation's forward-only 4→5 path. The 0.1.1 Push 5→6 is a release-bridge allocation with
+no recorded device acceptance. Root must resolve first publication versus existing signing
+and uploaded-version history before provisioning credentials or treating these versions as
+publishable. If actual history conflicts with these versions, return the material decision
+to Root before release execution; do not silently reallocate versions or invent a Play state.
 
 ## Core
 
@@ -217,7 +254,7 @@ records canonical measurements and their scroll positions. At the extreme utilit
 the departing Make heading intersects the fixed clock near `y24`; it is fully readable in
 the middle position. All instructions/actions are reachable across scrolling, not
 simultaneously visible at every offset. The approved 500×500 fixed-dark
-[manual-selection PNG and provenance](../assets/README.md#watch-face-utility-provenance-and-wear-freshness-2026-10-16)
+[manual-selection PNG and provenance](../assets/CAPTURE_HISTORY_THROUGH_2026-10-18.md#watch-face-utility-provenance-and-wear-freshness-2026-10-16)
 are integrated with the [Watch guide](user-guide/WATCH.md#select-and-customize-the-face).
 The PNG retains its original UI08/explicit-decline identity, bound to the unchanged final
 UI owner; existing screenshot bytes and Glance geometry are preserved.
@@ -387,7 +424,7 @@ relabel these gaps or the dated 2026-10-16 results above.
 
 The main-comparison correction allocated only the guarded Push default 2→3 and required a
 genuine explicit manager update from installed Push 2 to candidate 3. That update was not
-observed; preserve the gap and historical receipts. The current allocation and six-cell
+observed; preserve the gap and historical receipts. The 2026-10-30 allocation and six-cell
 reconciliation above supersede that prospective path. Bundled installation cannot prove
 explicit update; never downgrade, reset, reinstall or synthesize an old baseline.
 
@@ -563,7 +600,7 @@ token, without a PAT, broader-token fallback or alternate repository. Repository
 permit that token to create drafts and upload release assets; refusal fails the job.
 
 The unchanged guarded `just bundle-phone`, `just bundle-wear`, `just bundle-watchface`
-and guarded ordinary release APK builds produce these seven files for the current sources:
+and guarded ordinary release APK builds produce these seven files for the 0.1.0 sources:
 
 | File in the Actions artifact | Purpose |
 | --- | --- |

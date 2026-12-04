@@ -65,10 +65,12 @@ Check the setup for the named connection:
 - [Cursor Team Admin API](/guide/providers-cursor#team-admin-api) needs a Team key with reporting
   access; check [General → View team resources](/guide/providers-cursor#team-key-permissions).
 
-Console reporting can be Connected while a required daily cost bucket is missing. Partial
-history does not establish complete Today/Week/Month totals or no charges. Keep unavailable
-cost distinct from known zero. Money rounds to whole cents, so a tiny positive charge can
-also display as zero cents. Console and Cursor Team budget percentages need known spend
+Console reporting counts **Week** and **Month** through the last completed UTC day and has no
+**Today** total. On Monday UTC, Week has no completed day yet and shows **No spend reported**;
+so does Month on its first UTC day. Console can also be Connected while a required daily cost
+bucket is missing. Partial history does not establish complete totals or no charges. Keep
+unavailable cost distinct from known zero. Money rounds to whole cents, so a tiny positive
+charge can also display as zero cents. Console and Cursor Team budget percentages need known spend
 and a positive same-currency cap; read known spend without a cap on Dashboard. Saved unavailable
 choices remain removable. An unset cap is not a provider outage. Retained Stale amounts keep
 the source's previous successful time, even when a sibling source updates.

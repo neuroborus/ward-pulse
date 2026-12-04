@@ -84,6 +84,27 @@ function hasClassName(node: MarkdownNode, className: string) {
 
 function homepageMarkdown() {
   return (tree: { children: MarkdownNode[] }) => {
+    const playButtonIndex = tree.children.findIndex((node) =>
+      hasClassName(node, 'wardpulse-play-button'),
+    )
+    if (playButtonIndex !== -1)
+      tree.children[playButtonIndex] = {
+        type: 'paragraph',
+        children: [
+          {
+            type: 'link',
+            url: 'https://play.google.com/store/apps/details?id=app.wardpulse',
+            children: [
+              {
+                type: 'image',
+                url: '/google-play-button.png',
+                alt: 'Get WardPulse on Google Play',
+              },
+            ],
+          },
+        ],
+      }
+
     const galleryIndex = tree.children.findIndex((node) =>
       hasClassName(node, 'wardpulse-gallery'),
     )

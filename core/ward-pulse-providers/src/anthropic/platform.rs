@@ -15,7 +15,7 @@ use ward_pulse_core::model::{
 };
 use ward_pulse_core::time::DateTimeUtc;
 
-use crate::{BucketCapabilities, ProviderCapabilities};
+use crate::{BucketCapabilities, BudgetSpendCoverage, ProviderCapabilities};
 
 pub(crate) const CAPABILITIES: ProviderCapabilities = ProviderCapabilities {
     supports_cost: true,
@@ -28,6 +28,8 @@ pub(crate) const CAPABILITIES: ProviderCapabilities = ProviderCapabilities {
     supports_cost_model_breakdown: false,
     supports_workspace_breakdown: true,
     supports_active_agents: false,
+    budget_periods: &[BudgetPeriod::Week, BudgetPeriod::Month],
+    budget_spend_coverage: BudgetSpendCoverage::CompletedDays,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -98,6 +100,20 @@ pub fn anthropic_provider_snapshot_from_report_json(
         serde_json::from_str(report_json).map_err(AnthropicReportError::ReportJson)?;
     let report_start =
         utc_micros(report.week_start.as_str())?.min(utc_micros(report.month_start.as_str())?);
+    // The cost report never returns the in-progress UTC day, so a completed-days
+    // source counts spend through the last UTC midnight of the capture.
+    let coverage_end = match CAPABILITIES.budget_spend_coverage {
+        BudgetSpendCoverage::CompletedDays => Some(utc_day_start(&report.generated_at)?),
+        BudgetSpendCoverage::CurrentDay => None,
+    };
+    // Periods require every day before the advertised cutoff. Cost days are still
+    // fenced by the private capture, so a capture before that cutoff leaves the
+    // missing days, and the affected spend, unknown.
+    let required_end_micros = match &coverage_end {
+        Some(end) => utc_micros(end.as_str())?,
+        None => report.captured_end_micros,
+    };
+    let cost_end_micros = required_end_micros.min(report.captured_end_micros);
     let mut usage_by_bucket = BTreeMap::<DateTimeUtc, (DateTimeUtc, UsageTotals)>::new();
     let mut model_breakdown = BTreeMap::<String, UsageTotals>::new();
 
@@ -105,8 +121,7 @@ pub fn anthropic_provider_snapshot_from_report_json(
         let page: RawUsagePage =
             serde_json::from_str(page_json).map_err(AnthropicReportError::UsageJson)?;
         for bucket in &page.data {
-            let start = utc_timestamp(bucket.starting_at.as_str())?;
-            let day_start = DateTimeUtc::new(format!("{}T00:00:00Z", &start.as_str()[..10]));
+            let day_start = utc_day_start(&bucket.starting_at)?;
             let bucket_end = utc_timestamp(bucket.ending_at.as_str())?;
             let (end, totals) = usage_by_bucket
                 .entry(day_start)
@@ -131,7 +146,7 @@ pub fn anthropic_provider_snapshot_from_report_json(
         for bucket in &page.data {
             let start = utc_timestamp(bucket.starting_at.as_str())?;
             let start_micros = utc_micros(start.as_str())?;
-            if start_micros < report_start || start_micros >= report.captured_end_micros {
+            if start_micros < report_start || start_micros >= cost_end_micros {
                 continue;
             }
             let mut bucket_cents = DecimalCents::default();
@@ -170,8 +185,13 @@ pub fn anthropic_provider_snapshot_from_report_json(
         })
         .collect();
 
-    let budget =
-        |period, start| budget_for(period, start, report.captured_end_micros, &cost_by_bucket);
+    let budget = |period, start| {
+        if CAPABILITIES.budget_periods.contains(&period) {
+            budget_for(period, start, required_end_micros, &cost_by_bucket)
+        } else {
+            Ok(calculate_budget_state(period, None, None, None))
+        }
+    };
     let today = budget(BudgetPeriod::Today, &report.today_start)?;
     let week = budget(BudgetPeriod::Week, &report.week_start)?;
     let month = budget(BudgetPeriod::Month, &report.month_start)?;
@@ -186,6 +206,7 @@ pub fn anthropic_provider_snapshot_from_report_json(
             today,
             week,
             month,
+            budget_coverage_end_exclusive: coverage_end,
             credits: Vec::new(),
             allowances: Vec::new(),
             buckets,
@@ -228,6 +249,15 @@ fn budget_for(
 
 fn utc_timestamp(value: &str) -> Result<DateTimeUtc, AnthropicReportError> {
     super::plan::parse_timestamp(value).map_err(|_| AnthropicReportError::InvalidTimestamp)
+}
+
+/// The UTC midnight that starts the day containing `value`.
+fn utc_day_start(value: &DateTimeUtc) -> Result<DateTimeUtc, AnthropicReportError> {
+    let stamp = utc_timestamp(value.as_str())?;
+    Ok(DateTimeUtc::new(format!(
+        "{}T00:00:00Z",
+        &stamp.as_str()[..10]
+    )))
 }
 
 /// Gregorian day arithmetic; the existing Claude parser validates and normalizes UTC first.
@@ -503,7 +533,7 @@ mod tests {
             "weekStart": "2026-07-13T00:00:00Z",
             "monthStart": "2026-07-01T00:00:00Z",
             "usagePages": [usage],
-            "costPages": [zero_cost_days(1, 17).to_string(), costs]
+            "costPages": [zero_cost_days(1, 16).to_string(), costs]
         })
         .to_string();
 
@@ -517,7 +547,8 @@ mod tests {
                 .legacy_provider(),
             ProviderKind::Claude
         );
-        assert!(snapshot.provider_snapshot.today.spent.is_some());
+        // Week and Month need no current-day bucket; Today is never declared.
+        assert_eq!(snapshot.provider_snapshot.today.spent, None);
         assert_eq!(
             snapshot.provider_snapshot.week.spent,
             Some(Money::minor_units(124, "USD"))
@@ -579,6 +610,10 @@ mod tests {
                 "starting_at": "2026-07-18T00:00:00Z",
                 "ending_at": "2026-07-19T00:00:00Z",
                 "results": [{"amount": "25", "currency": "usd"}]
+            }, {
+                "starting_at": "2026-07-19T00:00:00Z",
+                "ending_at": "2026-07-20T00:00:00Z",
+                "results": [{"amount": "79", "currency": "usd"}]
             }]
         })
         .to_string();
@@ -621,20 +656,6 @@ mod tests {
         assert_eq!(provider.model_breakdown[1].model, "model-b");
         assert_eq!(provider.model_breakdown[1].input_tokens, Some(2));
         assert_eq!(provider.model_breakdown[1].output_tokens, Some(1));
-
-        let mut with_cost: serde_json::Value = serde_json::from_str(&report).unwrap();
-        with_cost["costPages"] = serde_json::json!([include_str!(
-            "../../../../fixtures/providers/claude/cost_report.json"
-        )]);
-        let reported = anthropic_provider_snapshot_from_report_json(&with_cost.to_string())
-            .unwrap()
-            .provider_snapshot;
-        let current = reported.buckets.last().unwrap();
-        assert_eq!(current.cost, Some(Money::minor_units(79, "USD")));
-        assert_eq!(current.end_at.as_str(), "2026-07-20T00:00:00Z");
-        assert_eq!(current.total_tokens, Some(42));
-        assert_eq!(reported.today.spent, current.cost);
-        assert_eq!(reported.model_breakdown, provider.model_breakdown);
     }
 
     #[test]
@@ -693,12 +714,12 @@ mod tests {
     fn a_boundary_bucket_counts_whatever_shape_the_provider_sends() {
         let costs = serde_json::json!({
             "data": [{
-                "starting_at": "2026-07-19T00:00:00.000Z",
-                "ending_at": "2026-07-20T00:00:00.000Z",
+                "starting_at": "2026-07-18T00:00:00.000Z",
+                "ending_at": "2026-07-19T00:00:00.000Z",
                 "results": [{"amount": "100", "currency": "usd"}]
             }, {
-                "starting_at": "2026-07-19T00:00:00Z",
-                "ending_at": "2026-07-20T00:00:00Z",
+                "starting_at": "2026-07-18T00:00:00Z",
+                "ending_at": "2026-07-19T00:00:00Z",
                 "results": [{"amount": "40", "currency": "usd"}]
             }]
         })
@@ -711,7 +732,7 @@ mod tests {
             "weekStart": "2026-07-13T00:00:00Z",
             "monthStart": "2026-07-01T00:00:00Z",
             "usagePages": [],
-            "costPages": [costs]
+            "costPages": [zero_cost_days(13, 17).to_string(), costs]
         })
         .to_string();
 
@@ -720,19 +741,19 @@ mod tests {
 
         // Both shapes name the same instant, so they are one bucket, summed once.
         assert_eq!(
-            snapshot.provider_snapshot.today.spent,
+            snapshot.provider_snapshot.week.spent,
             Some(Money::minor_units(140, "USD"))
         );
-        assert_eq!(snapshot.provider_snapshot.buckets.len(), 1);
+        assert_eq!(snapshot.provider_snapshot.buckets.len(), 6);
         assert_eq!(
-            snapshot.provider_snapshot.buckets[0].start_at.as_str(),
-            "2026-07-19T00:00:00Z"
+            snapshot.provider_snapshot.buckets[5].start_at.as_str(),
+            "2026-07-18T00:00:00Z"
         );
     }
 
     #[test]
     fn rounds_costs_after_aggregation() {
-        for (previous_day, today, expected_previous, expected_today) in [
+        for (previous_day, last_day, expected_previous, expected_last) in [
             (
                 serde_json::json!([]),
                 serde_json::json!([{"amount": "45.49"}, {"amount": "78.49"}]),
@@ -746,9 +767,9 @@ mod tests {
                 78,
             ),
         ] {
-            let mut costs = zero_cost_days(1, 19);
-            costs["data"][17]["results"] = previous_day;
-            costs["data"][18]["results"] = today;
+            let mut costs = zero_cost_days(1, 18);
+            costs["data"][16]["results"] = previous_day;
+            costs["data"][17]["results"] = last_day;
             let report = serde_json::json!({
                 "accountId": "anthropic-local",
                 "generatedAt": "2026-07-19T12:00:00Z",
@@ -763,14 +784,13 @@ mod tests {
                 .unwrap()
                 .provider_snapshot;
             assert_eq!(
-                account.buckets[17].cost,
+                account.buckets[16].cost,
                 Some(Money::minor_units(expected_previous, "USD"))
             );
             assert_eq!(
-                account.buckets[18].cost,
-                Some(Money::minor_units(expected_today, "USD"))
+                account.buckets[17].cost,
+                Some(Money::minor_units(expected_last, "USD"))
             );
-            assert_eq!(account.today.spent, account.buckets[18].cost);
             assert_eq!(account.week.spent, Some(Money::minor_units(124, "USD")));
             assert_eq!(account.month.spent, Some(Money::minor_units(124, "USD")));
         }
@@ -778,12 +798,12 @@ mod tests {
 
     #[test]
     fn rounds_costs_after_repeated_buckets_and_pages() {
-        let mut costs = zero_cost_days(1, 19);
-        costs["data"][18]["results"] = serde_json::json!([{"amount": "0.1"}, {"amount": "0.1"}]);
-        let mut repeated = costs["data"][18].clone();
+        let mut costs = zero_cost_days(1, 18);
+        costs["data"][17]["results"] = serde_json::json!([{"amount": "0.1"}, {"amount": "0.1"}]);
+        let mut repeated = costs["data"][17].clone();
         repeated["results"] = serde_json::json!([{"amount": "0.1"}]);
         costs["data"].as_array_mut().unwrap().push(repeated);
-        let mut next_page = zero_cost_days(19, 19);
+        let mut next_page = zero_cost_days(18, 18);
         next_page["data"][0]["results"] = serde_json::json!([{"amount": "0.1"}, {"amount": "0.1"}]);
         let report = serde_json::json!({
             "accountId": "anthropic-local",
@@ -798,9 +818,8 @@ mod tests {
         let account = anthropic_provider_snapshot_from_report_json(&report.to_string())
             .unwrap()
             .provider_snapshot;
-        assert_eq!(account.buckets.len(), 19);
-        assert_eq!(account.buckets[18].cost, Some(Money::minor_units(1, "USD")));
-        assert_eq!(account.today.spent, Some(Money::minor_units(1, "USD")));
+        assert_eq!(account.buckets.len(), 18);
+        assert_eq!(account.buckets[17].cost, Some(Money::minor_units(1, "USD")));
         assert_eq!(account.week.spent, Some(Money::minor_units(1, "USD")));
         assert_eq!(account.month.spent, Some(Money::minor_units(1, "USD")));
     }
@@ -887,25 +906,25 @@ mod tests {
             ("-9223372036854775808.4", "-0.1", "0.1"),
         ] {
             for aggregation in ["results", "pages", "days"] {
-                let mut costs = zero_cost_days(1, 19);
-                costs["data"][16]["results"] = serde_json::json!([{"amount": first}]);
+                let mut costs = zero_cost_days(1, 18);
+                costs["data"][15]["results"] = serde_json::json!([{"amount": first}]);
                 let mut pages = Vec::new();
                 match aggregation {
                     "results" => {
-                        costs["data"][16]["results"] = serde_json::json!([
+                        costs["data"][15]["results"] = serde_json::json!([
                             {"amount": first}, {"amount": increment}, {"amount": cancellation}
                         ]);
                     }
                     "pages" => {
                         for amount in [increment, cancellation] {
-                            let mut page = zero_cost_days(17, 17);
+                            let mut page = zero_cost_days(16, 16);
                             page["data"][0]["results"] = serde_json::json!([{"amount": amount}]);
                             pages.push(page.to_string());
                         }
                     }
                     _ => {
-                        costs["data"][17]["results"] = serde_json::json!([{"amount": increment}]);
-                        costs["data"][18]["results"] =
+                        costs["data"][16]["results"] = serde_json::json!([{"amount": increment}]);
+                        costs["data"][17]["results"] =
                             serde_json::json!([{"amount": cancellation}]);
                     }
                 }
@@ -926,15 +945,34 @@ mod tests {
                 ));
             }
         }
+
+        // An overflow on the in-progress day lies past the cutoff.
+        let mut costs = zero_cost_days(1, 19);
+        costs["data"][18]["results"] =
+            serde_json::json!([{"amount": "9223372036854775807"}, {"amount": "1"}]);
+        let report = serde_json::json!({
+            "accountId": "anthropic-local",
+            "generatedAt": "2026-07-19T12:00:00Z",
+            "capturedEndMicros": 1_784_462_400_000_000_i64,
+            "todayStart": "2026-07-19T00:00:00Z",
+            "weekStart": "2026-07-13T00:00:00Z",
+            "monthStart": "2026-07-01T00:00:00Z",
+            "usagePages": [],
+            "costPages": [costs.to_string()]
+        });
+        let account = anthropic_provider_snapshot_from_report_json(&report.to_string())
+            .unwrap()
+            .provider_snapshot;
+        assert_eq!(account.week.spent, Some(Money::minor_units(0, "USD")));
     }
 
     #[test]
     fn requires_every_day_even_when_usage_has_no_row_for_a_missing_cost() {
-        for (missing_day, missing_amount) in [(10, false), (17, false), (19, true)] {
-            let mut costs = zero_cost_days(1, 19);
+        for (missing_day, missing_amount) in [(10, false), (16, false), (18, true)] {
+            let mut costs = zero_cost_days(1, 18);
             let days = costs["data"].as_array_mut().unwrap();
             if missing_amount {
-                days[18]["results"] = serde_json::json!([{"currency": "USD"}]);
+                days[17]["results"] = serde_json::json!([{"currency": "USD"}]);
             } else {
                 days.remove(usize::from(missing_day - 1_u8));
             }
@@ -953,7 +991,6 @@ mod tests {
                 .provider_snapshot;
             assert_eq!(account.month.spent, None);
             assert_eq!(account.week.spent.is_some(), missing_day == 10);
-            assert_eq!(account.today.spent.is_some(), !missing_amount);
             if missing_amount {
                 assert_eq!(account.buckets.last().unwrap().cost, None);
             }
@@ -961,16 +998,14 @@ mod tests {
     }
 
     #[test]
-    fn exact_midnight_and_first_microsecond_have_different_required_days() {
-        for (stamp, micros, today, week, month, empty_week, empty_month) in [
+    fn exact_midnight_and_first_microsecond_share_completed_day_coverage() {
+        for (stamp, micros, today, week, month) in [
             (
                 "2026-07-20T00:00:00Z",
                 1_784_505_600_000_000_i64,
                 "2026-07-20",
                 "2026-07-20",
                 "2026-07-01",
-                true,
-                false,
             ),
             (
                 "2026-07-20T00:00:00.000001Z",
@@ -978,8 +1013,6 @@ mod tests {
                 "2026-07-20",
                 "2026-07-20",
                 "2026-07-01",
-                false,
-                false,
             ),
             (
                 "2026-08-01T00:00:00Z",
@@ -987,8 +1020,6 @@ mod tests {
                 "2026-08-01",
                 "2026-07-27",
                 "2026-08-01",
-                false,
-                true,
             ),
             (
                 "2026-08-01T00:00:00.000001Z",
@@ -996,8 +1027,6 @@ mod tests {
                 "2026-08-01",
                 "2026-07-27",
                 "2026-08-01",
-                false,
-                false,
             ),
         ] {
             let mut costs = zero_cost_days(1, 31);
@@ -1022,14 +1051,24 @@ mod tests {
             let account = anthropic_provider_snapshot_from_report_json(&report.to_string())
                 .unwrap()
                 .provider_snapshot;
-            assert_eq!(account.today.spent.is_none(), micros % 1_000_000 == 0);
-            assert_eq!(account.week.spent.is_none(), empty_week);
-            assert_eq!(account.month.spent.is_none(), empty_month);
-            for budget in [&account.today, &account.week, &account.month] {
-                if let Some(spent) = &budget.spent {
-                    assert_eq!(spent.minor_units, 0);
-                }
-            }
+            let midnight = format!("{today}T00:00:00Z");
+            assert_eq!(
+                account
+                    .budget_coverage_end_exclusive
+                    .as_ref()
+                    .map(DateTimeUtc::as_str),
+                Some(midnight.as_str())
+            );
+            // The period that starts at the cutoff has no completed day yet.
+            let zero = Some(Money::minor_units(0, "USD"));
+            let (expected_week, expected_month) = if week == today {
+                (None, zero)
+            } else {
+                (zero, None)
+            };
+            assert_eq!(account.today.spent, None, "{stamp}");
+            assert_eq!(account.week.spent, expected_week, "{stamp}");
+            assert_eq!(account.month.spent, expected_month, "{stamp}");
             assert_eq!(
                 account.last_successful_sync_at.as_ref().unwrap().as_str(),
                 stamp
@@ -1040,8 +1079,10 @@ mod tests {
     #[test]
     fn filters_cost_days_to_the_interval_and_normalizes_equivalent_utc_bounds() {
         let mut costs = zero_cost_days(1, 19);
-        costs["data"][18]["starting_at"] = serde_json::json!("2026-07-19T03:00:00+03:00");
-        costs["data"][18]["results"] = serde_json::json!([{"amount": "25", "currency": "USD"}]);
+        costs["data"][17]["starting_at"] = serde_json::json!("2026-07-18T03:00:00+03:00");
+        costs["data"][17]["results"] = serde_json::json!([{"amount": "25", "currency": "USD"}]);
+        // The in-progress day lies past the completed-days cutoff, whatever it reports.
+        costs["data"][18]["results"] = serde_json::json!([{"amount": "7", "currency": "USD"}]);
         for day in ["2026-06-30", "2026-07-20"] {
             costs["data"]
                 .as_array_mut()
@@ -1065,12 +1106,33 @@ mod tests {
         let account = anthropic_provider_snapshot_from_report_json(&report.to_string())
             .unwrap()
             .provider_snapshot;
-        assert_eq!(account.buckets.len(), 19);
-        assert_eq!(account.today.spent, Some(Money::minor_units(25, "USD")));
+        assert_eq!(account.buckets.len(), 18);
         assert_eq!(
-            utc_micros("2026-07-19T03:00:00+03:00").unwrap(),
-            1_784_419_200_000_000
+            account.buckets[17].start_at.as_str(),
+            "2026-07-18T00:00:00Z"
         );
+        assert_eq!(account.week.spent, Some(Money::minor_units(25, "USD")));
+        assert_eq!(account.today.spent, None);
+        assert_eq!(
+            utc_micros("2026-07-18T03:00:00+03:00").unwrap(),
+            1_784_332_800_000_000
+        );
+
+        // A capture ending before the advertised cutoff cannot complete July 18.
+        let mut early = report.clone();
+        early["capturedEndMicros"] = serde_json::json!(1_784_332_800_000_000_i64);
+        let early = anthropic_provider_snapshot_from_report_json(&early.to_string())
+            .unwrap()
+            .provider_snapshot;
+        assert_eq!(
+            early
+                .budget_coverage_end_exclusive
+                .as_ref()
+                .map(DateTimeUtc::as_str),
+            Some("2026-07-19T00:00:00Z")
+        );
+        assert_eq!(early.week.spent, None);
+        assert_eq!(early.month.spent, None);
 
         report["generatedAt"] = serde_json::json!("2026-06-01T00:00:00Z");
         report["capturedEndMicros"] =
@@ -1091,8 +1153,8 @@ mod tests {
     fn rejects_a_non_usd_cost_currency() {
         let costs = serde_json::json!({
             "data": [{
-                "starting_at": "2026-07-19T00:00:00Z",
-                "ending_at": "2026-07-20T00:00:00Z",
+                "starting_at": "2026-07-18T00:00:00Z",
+                "ending_at": "2026-07-19T00:00:00Z",
                 "results": [{"amount": "100", "currency": "eur"}]
             }]
         })
@@ -1113,5 +1175,20 @@ mod tests {
             anthropic_provider_snapshot_from_report_json(&report),
             Err(AnthropicReportError::InvalidCurrency(currency)) if currency == "eur"
         ));
+
+        // The same currency on the in-progress day lies past the cutoff.
+        let mut in_progress: serde_json::Value = serde_json::from_str(&report).unwrap();
+        in_progress["costPages"] = serde_json::json!([serde_json::json!({
+            "data": [{
+                "starting_at": "2026-07-19T00:00:00Z",
+                "ending_at": "2026-07-20T00:00:00Z",
+                "results": [{"amount": "100", "currency": "eur"}]
+            }]
+        })
+        .to_string()]);
+        let account = anthropic_provider_snapshot_from_report_json(&in_progress.to_string())
+            .unwrap()
+            .provider_snapshot;
+        assert!(account.buckets.is_empty());
     }
 }

@@ -13,7 +13,11 @@ import 'package:ward_pulse_phone/providers/provider_connection.dart';
 import 'package:ward_pulse_phone/providers/connection_lifecycle.dart';
 import 'package:ward_pulse_phone/providers/connection_rejection_notice.dart';
 
+import 'budget_declarations_test_support.dart';
+
 void main() {
+  setUp(injectBudgetDeclarations);
+
   for (final independent in [false, true]) {
     testWidgets(
       'dismissed key rejection ${independent ? 'retains independent sync failure' : 'suppresses matching generic feedback'}',
@@ -407,6 +411,7 @@ void main() {
         source.primaryAccount!.toJson()
           ..['accountId'] = 'openai-local'
           ..['provider'] = 'openai'
+          ..remove('connection')
           ..['allowances'] = <Object>[];
     final codex =
         source.primaryAccount!.toJson()
@@ -902,6 +907,7 @@ void main() {
     final openAi =
         (source.toJson()['accounts'] as List).first as Map<String, dynamic>;
     openAi['provider'] = 'openai';
+    openAi.remove('connection');
     final dashboard = source.toJson()..['accounts'] = [openAi];
 
     await tester.pumpWidget(
@@ -935,6 +941,7 @@ void main() {
     final openAi =
         source.primaryAccount!.toJson()
           ..['provider'] = 'openai'
+          ..remove('connection')
           ..['allowances'] = <Object>[];
     final dashboard = source.toJson()..['accounts'] = [openAi];
     var openedProviders = false;
@@ -1516,15 +1523,26 @@ void main() {
           ),
         ];
         final asOf = DateTime.utc(2026, 10, 13, 11, 12);
+        const amounts = {
+          'today': 'USD 12.34',
+          'week': 'USD 0.00',
+          'month': 'No spend reported',
+        };
         for (final (connection, provider, planConnection, planProvider)
             in sources) {
           final stale = connection == ProviderConnections.anthropicPlatform;
+          // Anthropic declares Week and Month over completed UTC days only.
+          final todayDeclared =
+              connection != ProviderConnections.anthropicPlatform;
+          final declared = [if (todayDeclared) 'today', 'week', 'month'];
           final reporting =
               account(provider, status: stale ? 'stale' : 'ok')
                 ..['accountId'] = 'reporting-source'
                 ..['connection'] = connection.storageKey
                 ..['allowances'] = <Object>[]
                 ..['lastSuccessfulSyncAt'] = asOf.toIso8601String()
+                // Only a completed-days declaration shows the coverage end.
+                ..['budgetCoverageEndExclusive'] = '2026-10-13T00:00:00Z'
                 ..['buckets'] = [
                   {
                     'startAt': '2026-10-12T00:00:00Z',
@@ -1612,11 +1630,20 @@ void main() {
               findsNothing,
             );
             expect(find.text('Platform spend'), findsNothing);
-            for (final label in ['Today', 'Week', 'Month']) {
+            expect(
+              find.text('Today'),
+              todayDeclared ? findsOneWidget : findsNothing,
+            );
+            for (final label in ['Week', 'Month']) {
               expect(find.text(label), findsOneWidget);
             }
-            expect(inPeriod('today', 'USD 12.34'), findsOneWidget);
-            expect(inPeriod('today', 'Local cap: Not set'), findsOneWidget);
+            if (todayDeclared) {
+              expect(inPeriod('today', 'USD 12.34'), findsOneWidget);
+              expect(inPeriod('today', 'Local cap: Not set'), findsOneWidget);
+            } else {
+              expect(period('today'), findsNothing);
+              expect(find.text('USD 12.34'), findsNothing);
+            }
             expect(inPeriod('week', 'USD 0.00'), findsOneWidget);
             expect(
               inPeriod(
@@ -1664,38 +1691,39 @@ void main() {
               ),
               findsOneWidget,
             );
+            expect(
+              find.descendant(
+                of: block,
+                matching: find.text('Through 2026-10-12 UTC'),
+              ),
+              todayDeclared ? findsNothing : findsOneWidget,
+            );
             expect(find.text('320 credits'), findsOneWidget);
             expect(find.text('60% left'), findsOneWidget);
             if (planProvider == 'claude') {
               expect(find.text('12.5 credits used this month'), findsOneWidget);
               expect(find.text('Monthly cap: 50 credits'), findsOneWidget);
             }
-            final today = tester.getRect(period('today'));
-            final week = tester.getRect(period('week'));
-            final month = tester.getRect(period('month'));
+            final rows = [
+              for (final name in declared) tester.getRect(period(name)),
+            ];
+            final first = rows.first;
             if (width < 760) {
-              expect(today.left, week.left);
-              expect(today.right, month.right);
-              expect(today.bottom, lessThan(week.top));
-              expect(week.bottom, lessThan(month.top));
-              final amounts = ['today', 'week', 'month'].map(
-                (name) => tester.getRect(
-                  inPeriod(
-                    name,
-                    name == 'today'
-                        ? 'USD 12.34'
-                        : name == 'week'
-                        ? 'USD 0.00'
-                        : 'No spend reported',
-                  ),
-                ),
-              );
-              expect(amounts.map((rect) => rect.right).toSet(), hasLength(1));
+              expect(first.left, rows[1].left);
+              expect(first.right, rows.last.right);
+              for (var index = 1; index < rows.length; index++) {
+                expect(rows[index - 1].bottom, lessThan(rows[index].top));
+              }
+              final rights = {
+                for (final name in declared)
+                  tester.getRect(inPeriod(name, amounts[name]!)).right,
+              };
+              expect(rights, hasLength(1));
             } else {
-              expect(today.top, week.top);
-              expect(today.top, month.top);
-              expect(today.width, closeTo(week.width, 0.01));
-              expect(today.width, closeTo(month.width, 0.01));
+              for (final row in rows.skip(1)) {
+                expect(row.top, first.top);
+                expect(row.width, closeTo(first.width, 0.01));
+              }
             }
             expect(tester.takeException(), isNull);
           }
@@ -1716,6 +1744,54 @@ void main() {
             expect(find.text('Spend'), findsNothing);
             expect(find.byType(StatusPill), findsOneWidget);
             expect(tester.takeException(), isNull);
+
+            const work = 'Check the team billing ledger for spend.';
+            const rate = 'Wait before refreshing.';
+            final block = find.byKey(
+              const ValueKey('source-expenses.reporting-source'),
+            );
+            Finder tooltip(String message) =>
+                find.descendant(of: block, matching: find.byTooltip(message));
+            reporting['lastSuccessfulSyncAt'] = asOf.toIso8601String();
+            reporting['status'] = 'warning';
+            reporting['lastError'] = {
+              'code': 'reportingWorkLimit',
+              'message': work,
+            };
+            await show(tester, snapshotOf([reporting]));
+            expect(tooltip('Warning · $work'), findsOneWidget);
+            reporting['status'] = 'rateLimited';
+            reporting['lastError'] = {
+              'code': 'reportingRateLimited',
+              'message': rate,
+            };
+            final current = snapshotOf([reporting]);
+            await show(tester, current);
+            expect(tooltip('Rate limited · $rate'), findsOneWidget);
+
+            await show(
+              tester,
+              current
+                  .withStaleStatus(
+                    syncIssue: DashboardSyncIssue.providerUnavailable,
+                  )
+                  .withReportingOutcomes([
+                    const ConnectionReportingOutcome(
+                      connection: ProviderConnections.cursorPlatform,
+                      category: ReportingOutcomeCategory.transientFailure,
+                      source: ReportingOutcomeSource.live,
+                      freshness: ReportingOutcomeFreshness.current,
+                    ),
+                  ]),
+            );
+            expect(tooltip('Stale · Previous report · $rate'), findsOneWidget);
+            expect(tooltip('Rate limited · $rate'), findsNothing);
+            expect(
+              find.text(
+                'Cursor · Team Admin API: Could not check. Check your connection and try again.',
+              ),
+              findsOneWidget,
+            );
           }
         }
       },

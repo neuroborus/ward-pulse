@@ -207,6 +207,24 @@ Claude Plan monthly Extra Credits and prepaid available balances remain independ
 HOST/native presentation acceptance remains pending; this revision establishes no new device
 measurement or positive live Console expense.
 
+**Declared periods revision 2026-12-01.** Measurement: on 2026-12-01 the Anthropic
+organization cost report returned no bucket for the in-progress UTC day, so its spend can
+count only completed UTC days. Decision (Owner, 2026-12-01): each source's declared budget
+periods (`BudgetDeclarations` in `apps/phone_flutter/lib/providers/budget_declarations.dart`)
+alone decide expense presentation, superseding the connection list and budget-capability
+fallback above. An account renders a `_SourceExpenseBlock` exactly when the source that
+`BudgetDeclarations.sourceKeyOf` resolves for it declares a period, and the block has one
+row per declared period, in Today/Week/Month order, whether or not its spend is known.
+Anthropic organization reporting declares Week and Month and no Today; OpenAI platform,
+Cursor team reporting and Mock declare Today, Week and Month; plan sources and accounts
+without a resolvable source declare none. Narrow rows and wide equal-width columns keep the
+760px breakpoint. A declared period with unknown spend keeps No spend reported and its Local
+cap line. For a source declaring completed-day coverage with a known exclusive coverage end,
+the block adds a separate `Through YYYY-MM-DD UTC` line (`budgetCoverageText`) before As of,
+which is unchanged. The Spend capability gap follows the same declaration; error and
+cold-outcome views are unchanged.
+No device was used; HOST/native presentation acceptance remains **Pending**.
+
 The locked status and balance rules above and below still apply: count each
 account's unhealthy cards, otherwise one for an unhealthy account, and sum these
 counts into the family. Severity covers accounts and cards. The app bar counts

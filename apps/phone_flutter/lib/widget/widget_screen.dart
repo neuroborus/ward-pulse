@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import '../app/catalog_outline.dart';
 import '../app/pull_to_refresh_list.dart';
 import '../dashboard/dashboard_models.dart';
+import '../dashboard/phone_live_bindings.dart';
+import '../providers/budget_declarations.dart';
 import '../settings/watch_ring_preferences.dart';
 import 'phone_widget_preferences.dart';
 
@@ -17,6 +19,7 @@ class WidgetScreen extends StatefulWidget {
     this.reportingOutcomes = const [],
     this.saving = false,
     this.localCapsAvailable = true,
+    this.budgetDeclarations,
   });
 
   final DashboardSnapshot? snapshot;
@@ -24,6 +27,10 @@ class WidgetScreen extends StatefulWidget {
   final PhoneWidgetPreferences? preferences;
   final bool saving;
   final bool localCapsAvailable;
+
+  /// Budget periods each source declares; defaults to
+  /// [PhoneLiveBindings.budgetDeclarations].
+  final BudgetDeclarations? budgetDeclarations;
   final Future<void> Function(
     PhoneWidgetPreferences Function(PhoneWidgetPreferences current) update,
   )
@@ -37,15 +44,21 @@ class WidgetScreen extends StatefulWidget {
 }
 
 class _WidgetScreenState extends State<WidgetScreen> {
+  /// The selection the picker offers: saved ids that use a slot, or defaults.
   List<String> _selectionIds(
     DashboardSnapshot? snapshot,
     PhoneWidgetPreferences preferences,
+    BudgetDeclarations declarations,
   ) {
     if (!preferences.usesDefaults || snapshot == null) {
-      return preferences.migratedIds;
+      return preferences.slotIds(budgetDeclarations: declarations);
     }
     return [
-      for (final metric in resolvePhoneWidgetMetrics(snapshot, preferences))
+      for (final metric in resolvePhoneWidgetMetrics(
+        snapshot,
+        preferences,
+        budgetDeclarations: declarations,
+      ))
         metric.id,
     ];
   }
@@ -56,13 +69,18 @@ class _WidgetScreenState extends State<WidgetScreen> {
     bool selected,
   ) async {
     final messenger = ScaffoldMessenger.of(context);
+    final declarations =
+        picker.budgetDeclarations ?? PhoneLiveBindings.budgetDeclarations;
     try {
       await picker.onPreferencesChanged((current) {
-        final ids = [..._selectionIds(picker.snapshot, current)];
+        final offered = _selectionIds(picker.snapshot, current, declarations);
+        // An edit keeps every saved id, including those that use no slot.
+        final ids =
+            current.usesDefaults ? [...offered] : [...current.storedIds];
         if (selected) {
           if (!phoneWidgetMetricIsAvailable(metric) ||
-              ids.contains(metric.id) ||
-              ids.length >= phoneWidgetSlotCount) {
+              offered.contains(metric.id) ||
+              offered.length >= phoneWidgetSlotCount) {
             return current;
           }
           ids.add(metric.id);
@@ -85,14 +103,17 @@ class _WidgetScreenState extends State<WidgetScreen> {
     final picker = widget;
     final snapshot = picker.snapshot;
     final preferences = picker.preferences;
+    final declarations =
+        picker.budgetDeclarations ?? PhoneLiveBindings.budgetDeclarations;
     final selectedIds =
         preferences == null
             ? const <String>[]
-            : _selectionIds(snapshot, preferences);
+            : _selectionIds(snapshot, preferences, declarations);
     final reported = phoneWidgetCatalog(
       snapshot,
       reportingOutcomes: picker.reportingOutcomes,
       localCapsAvailable: picker.localCapsAvailable,
+      budgetDeclarations: declarations,
     );
     final reportedIds = reported.map((metric) => metric.id).toSet();
     final catalog = [
@@ -171,7 +192,11 @@ class _WidgetScreenState extends State<WidgetScreen> {
               subtitle: Text(
                 preferences == null || !picker.localCapsAvailable
                     ? 'Unavailable'
-                    : phoneWidgetPayloadSubtitle(snapshot, preferences),
+                    : phoneWidgetPayloadSubtitle(
+                      snapshot,
+                      preferences,
+                      budgetDeclarations: declarations,
+                    ),
               ),
             ),
           ),

@@ -4,6 +4,7 @@ import 'package:flutter/rendering.dart';
 import '../app/pull_to_refresh_list.dart';
 import '../app/surface_order.dart';
 import '../dashboard/dashboard_models.dart';
+import '../dashboard/phone_live_bindings.dart';
 import '../settings/alert_threshold_preferences.dart';
 import 'alert_threshold_dialogs.dart';
 import 'claude_account_row.dart';
@@ -479,6 +480,7 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
       _showMessage('Could not update alert thresholds');
       return;
     }
+    final periods = _budgetPeriods(connection.id);
     final windows = ValueNotifier(_planWindows(connection.id));
     _alertConnection = connection.id;
     _alertWindows = windows;
@@ -494,6 +496,7 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
                     connectionTitle: connection.sourceTitle,
                     connection: connection.id,
                     thresholds: thresholds,
+                    budgetPeriods: periods,
                     planWindows: catalogue,
                   ),
             ),
@@ -527,25 +530,23 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
         throw StateError('Connection changed during alert editing');
       }
       final latest = current.forConnection(connection.id);
-      final ConnectionAlertThresholds next;
+      var next = latest;
       if (connection.id.kind == ConnectionKind.plan) {
         if (!latest.samePlanAlerts(thresholds)) {
           throw StateError('Plan alerts changed during editing');
         }
-        next = latest.copyWith(
+        next = next.copyWith(
           plan: result.plan,
           planWindows: result.planWindows,
           purchased: result.purchased,
         );
-      } else {
+      }
+      // Only declared periods take edits; hidden thresholds keep their rules.
+      if (periods.isNotEmpty) {
         if (!latest.sameBudgetAlerts(thresholds)) {
           throw StateError('Budget alerts changed during editing');
         }
-        next = latest.copyWith(
-          today: result.today,
-          week: result.week,
-          month: result.month,
-        );
+        next = withDeclaredBudgetAlerts(next, result, periods);
       }
       return current.withConnection(connection.id, next);
     });
@@ -557,6 +558,10 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
         for (final allowance in account.allowances)
           if (allowance.source == AllowanceSource.plan) allowance,
   ];
+
+  /// The budget periods [connection]'s source declares.
+  List<String> _budgetPeriods(ProviderConnectionId connection) =>
+      PhoneLiveBindings.budgetDeclarations.periodsOf(connection.storageKey);
 
   // Match core alerts::connection_key: fallback only when identity is absent.
   String? _connectionKey(ProviderSnapshot account) =>
@@ -583,6 +588,7 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
           (context) => ConnectionBudgetDialog(
             connectionTitle: connection.sourceTitle,
             budget: budget,
+            budgetPeriods: _budgetPeriods(connection.id),
           ),
     );
     if (saved == null || !mounted) {
@@ -628,9 +634,15 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
     required Widget status,
     List<Widget> leading = const [],
   }) {
-    final settings = widget.alertThresholds?.forConnection(connection.id);
-    // Only a connection that reports spend can be held to a limit.
-    final offersBudget = connection.id.kind == ConnectionKind.platform;
+    final periods = _budgetPeriods(connection.id);
+    final saved = widget.alertThresholds?.forConnection(connection.id);
+    // Undeclared periods keep their saved rules but mark nothing.
+    final settings = saved == null ? null : declaredBudgetRules(saved, periods);
+    // Only a source that declares budget periods can be held to a limit.
+    final offersBudget = periods.isNotEmpty;
+    // Alerts need a Plan or a declared period; otherwise nothing is editable.
+    final offersAlerts =
+        offersBudget || connection.id.kind == ConnectionKind.plan;
 
     return (
       actions: [
@@ -645,15 +657,16 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
                   : Icons.savings_outlined,
             ),
           ),
-        IconButton(
-          tooltip: 'Alert thresholds',
-          onPressed: () => _editConnectionAlerts(connection),
-          icon: Icon(
-            settings?.hasAlertRules == true
-                ? Icons.notifications_active_outlined
-                : Icons.notifications_none_outlined,
+        if (offersAlerts)
+          IconButton(
+            tooltip: 'Alert thresholds',
+            onPressed: () => _editConnectionAlerts(connection),
+            icon: Icon(
+              settings?.hasAlertRules == true
+                  ? Icons.notifications_active_outlined
+                  : Icons.notifications_none_outlined,
+            ),
           ),
-        ),
       ],
       status: status,
     );

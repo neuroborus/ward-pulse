@@ -75,15 +75,15 @@ builds the current bundled face:
 ./gradlew :app:assembleDebug
 ```
 
-`wardpulsePushVersionCode` currently defaults to 5 and accepts a positive Kotlin/Android integer.
+`wardpulsePushVersionCode` currently defaults to 6 and accepts a positive Kotlin/Android integer.
 It controls the Push package's independent version history, not the Wear host version.
 The [local product bridge](../../../tools/release/README.md#local-version-preparation) advances
 its default by 1 for a genuine product transition, independently of legacy face codes, and
 mirrors the stable product versionName. An unchanged target does not increment it. Keep the
 package/certificate stable and check actual uploaded history before distribution.
 The [current source versions](../../../docs/product/RELEASE_CHECKLIST.md#release-versions)
-are phone 3/Wear 4/legacy 2/Push 5, all versionName 0.1.0. This guarded integration allocation
-advances only Push's default 3→5, without a release cut. The earlier main-comparison correction
+are phone 5/Wear 6/legacy 3/Push 6, all versionName 0.1.1. The 2026-10-30 guarded allocation
+advanced only Push's default 3→5, without a release cut. The earlier main-comparison correction
 allocated 2→3. In the adaptive HOST attempt, installing Wear 4 was followed by Push 2 before
 any explicit update; the trigger is unknown. New-Wear4/old-Push1 and explicit 1→2 were not
 observed. Preserve those
@@ -94,7 +94,7 @@ owned slot, eight choices and quiet-writer proof while Legacy stays active; veri
 same-slot identity and separate settled retention. Unexpected advancement stops that witness:
 no code 6, replay, downgrade, reset or invented button success. Bundled installation proves
 no explicit update or activation; retained-Push selection/rendering is a separate HOST operation.
-The [current qualification](../../../docs/product/RELEASE_CHECKLIST.md#guarded-integration-allocation-2026-10-30)
+The [2026-10-30 qualification](../../../docs/product/RELEASE_CHECKLIST.md#guarded-integration-allocation-2026-10-30)
 retains all six compatibility cells, Root-reviewed forward-only reconciliation for unavailable
 history, the sole Native FINALIZE inventory and all nine deferred HOST duties. Item12 stays
 open and both extras queued; this allocation claims no check, device, public or release result.
@@ -218,8 +218,8 @@ evidence. The later resource check uses the same verified installed-file result,
 visibility-sensitive application-info lookup. Unavailable archive/signing capability remains
 Pending, independently of candidate validation and file readability.
 
-Candidate 4 is strictly the historical integration input; the current guarded default is 5.
-Wear 4, phone 3, legacy 2 and common versionName 0.1.0 remain; no product release is prepared.
+Candidate 4 is strictly the historical integration input; the guarded allocation's default was 5,
+with Wear 4, phone 3, legacy 2 and common 0.1.0; see [current versions](../../../docs/product/RELEASE_CHECKLIST.md#release-versions).
 A non-installing `:app:assembleDebugAndroidTest` may build local dependencies but never authorizes target
 installation. Follow the [stock-runner provisioning order](../../../docs/ANDROID_TOOLCHAIN.md#guarded-push-witness):
 only the test APK is installed before the actual baseline-host SDK witness. Keep the original

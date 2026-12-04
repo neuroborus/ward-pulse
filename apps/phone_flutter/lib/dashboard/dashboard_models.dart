@@ -573,6 +573,7 @@ class ProviderSnapshot {
     required this.today,
     required this.week,
     required this.month,
+    this.budgetCoverageEndExclusive,
     required this.credits,
     required this.allowances,
     required this.buckets,
@@ -594,6 +595,10 @@ class ProviderSnapshot {
   final BudgetState today;
   final BudgetState week;
   final BudgetState month;
+
+  /// Exclusive UTC end of reported spend for a source that counts only
+  /// completed days; null when spend includes the current day.
+  final DateTime? budgetCoverageEndExclusive;
   final List<CreditState> credits;
   final List<AllowanceState> allowances;
   final List<UsageBucket> buckets;
@@ -614,6 +619,9 @@ class ProviderSnapshot {
       today: BudgetState.fromJson(_jsonMap(json['today'])),
       week: BudgetState.fromJson(_jsonMap(json['week'])),
       month: BudgetState.fromJson(_jsonMap(json['month'])),
+      budgetCoverageEndExclusive: _optionalDateTime(
+        json['budgetCoverageEndExclusive'],
+      ),
       credits: _jsonList(json['credits'], CreditState.fromJson),
       allowances:
           json['allowances'] == null
@@ -638,6 +646,9 @@ class ProviderSnapshot {
     'today': today.toJson(),
     'week': week.toJson(),
     'month': month.toJson(),
+    if (budgetCoverageEndExclusive != null)
+      'budgetCoverageEndExclusive':
+          budgetCoverageEndExclusive!.toUtc().toIso8601String(),
     'credits': credits.map((credit) => credit.toJson()).toList(),
     'allowances': allowances.map((allowance) => allowance.toJson()).toList(),
     'buckets': buckets.map((bucket) => bucket.toJson()).toList(),
@@ -658,6 +669,7 @@ class ProviderSnapshot {
       today: today,
       week: week,
       month: month,
+      budgetCoverageEndExclusive: budgetCoverageEndExclusive,
       credits: credits,
       allowances: allowances,
       buckets: buckets,

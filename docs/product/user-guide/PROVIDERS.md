@@ -93,6 +93,9 @@ The **bell icon** opens **Alert thresholds**. For a plan connection, set a share
 threshold or separate thresholds for its reported windows. Choose a preset or
 **Custom % left** to enter a whole number from **0 to 100**. Reporting periods need a limit
 under the **piggy-bank icon's** **Budget limits** before their percentage threshold is available.
+Both dialogs list only the periods a connection reports: OpenAI Platform reporting and Cursor
+Team offer **Today**, **Week** and **Month**, while Anthropic Organization reporting offers
+**Week** and **Month**. A limit or threshold saved for another period stays saved but unused.
 Saved limits stay available when you reopen the editor, even before spend is reported.
 Dashboard shows **Local cap: Configured · Awaiting report** for that connection and period
 until its amount and reporting currency can be shown. Missing spend stays unknown, so a

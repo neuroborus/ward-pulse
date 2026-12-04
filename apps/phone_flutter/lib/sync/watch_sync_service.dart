@@ -7,6 +7,8 @@ import 'package:ward_pulse_watch_sync/ward_pulse_watch_sync.dart';
 
 import '../dashboard/connection_snapshot_cache.dart';
 import '../dashboard/dashboard_models.dart';
+import '../dashboard/phone_live_bindings.dart';
+import '../providers/budget_declarations.dart';
 import '../providers/claude_plan_pause.dart';
 import '../providers/provider_connection.dart';
 import '../settings/watch_ring_preferences.dart';
@@ -262,7 +264,10 @@ class WatchDashboardSummaryPayload {
     bool mockDataMode = false,
     bool demoDataMode = false,
     bool claudePlanPaused = claudePlanPausedInBuild,
+    BudgetDeclarations? budgetDeclarations,
   }) {
+    final declarations =
+        budgetDeclarations ?? PhoneLiveBindings.budgetDeclarations;
     final planConnection = ProviderConnections.claudePlan.storageKey;
     final accounts =
         claudePlanPaused
@@ -306,10 +311,12 @@ class WatchDashboardSummaryPayload {
       snapshot,
       ringPreferences,
       claudePlanPaused: claudePlanPaused,
+      budgetDeclarations: declarations,
     );
     final capacityReason = watchRingCapacityReason(
       selectionIds,
       claudePlanPaused: claudePlanPaused,
+      budgetDeclarations: declarations,
     );
     if (capacityReason != null) {
       throw StateError(capacityReason);
@@ -319,6 +326,7 @@ class WatchDashboardSummaryPayload {
         snapshot,
         ringPreferences,
         claudePlanPaused: claudePlanPaused,
+        budgetDeclarations: declarations,
       ),
       snapshot: snapshot,
     );

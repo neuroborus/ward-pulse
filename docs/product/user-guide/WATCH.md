@@ -138,9 +138,18 @@ unavailable in the public app. Saved Claude plan choices use no ring slots while
 If those are your only choices, **Next watch payload** shows **Selected ring data unavailable**.
 Wear can keep showing its last summary until it receives an update from the phone.
 
-Console organization and Cursor Team **Today**, **Week** and **Month** budget choices use
-remaining percentages. Each needs known spend, a positive cap in the same currency and a
-usable percentage. Missing spend or a missing/unusable cap is not a full or empty ring.
+Budget choices follow the periods each reporting connection reports. OpenAI Platform
+reporting and Cursor Team offer **Today**, **Week** and **Month**. Anthropic Organization
+reporting offers **Week** and **Month**, counted through the last completed UTC day, and no
+**Today**. When a coverage date is available, its choices on the phone add
+**Through YYYY-MM-DD UTC**, the last completed UTC day included. A listed period whose spend
+is unavailable stays visible but cannot be added. A saved choice for a period its connection
+does not offer stays saved, but it uses no ring slot and is not sent to the watch. It returns
+if that period is offered again.
+
+Budget choices use remaining percentages. Each needs known spend, a positive cap in the same
+currency and a usable percentage. Missing spend or a missing/unusable cap is not a full or
+empty ring.
 Set a local cap under **Providers → Budget limits**; it does not enforce provider spending.
 These calendar periods begin at midnight UTC, Monday UTC and the first calendar day UTC.
 They do not supply a Plan reset time. Purchased Extra usage/on-demand meters stay off watch

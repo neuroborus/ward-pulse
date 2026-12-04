@@ -8,9 +8,11 @@ import 'package:ward_pulse_phone/app/ward_pulse_app.dart';
 import 'package:ward_pulse_phone/app/ward_pulse_theme.dart';
 import 'package:ward_pulse_phone/dashboard/dashboard_repository.dart';
 
+import 'budget_declarations_test_support.dart';
 import 'connection_cache_test_support.dart';
 
 void main() {
+  setUp(injectBudgetDeclarations);
   // FontLoader registration lasts for the engine, so keep this case isolated.
   testWidgets('full navigation labels fit at 360dp and retain 411dp layout', (
     tester,

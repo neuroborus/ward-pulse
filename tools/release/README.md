@@ -144,8 +144,8 @@ unpublished ledger regeneration, without a native version transition. The later 
 compatibility change initially allocated `3/4/2/2`, retaining `0.1.0`, package/signing identities
 and `native_state`'s enforced Wear = phone + 1 parity. The subsequent structural correction
 allocated Push default code `3`; the
-[current guarded allocation](../../docs/product/RELEASE_CHECKLIST.md#guarded-integration-allocation-2026-10-30)
-advances only Push's default to `5`. These scoped changes do not perform a release cut/preparation.
+[2026-10-30 guarded allocation](../../docs/product/RELEASE_CHECKLIST.md#guarded-integration-allocation-2026-10-30)
+advanced only Push's default to `5`. These scoped changes do not perform a release cut/preparation.
 HOST read-only `just release-status` against final metadata remains Pending. Root/docs remain
 `0.0.0`; Cargo and Dart metadata are independent.
 

@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import '../app/catalog_outline.dart';
 import '../app/pull_to_refresh_list.dart';
 import '../dashboard/dashboard_models.dart';
+import '../dashboard/phone_live_bindings.dart';
+import '../providers/budget_declarations.dart';
 import '../providers/claude_plan_pause.dart';
 import '../settings/watch_ring_preferences.dart';
 
@@ -18,6 +20,7 @@ class WatchfaceScreen extends StatefulWidget {
     this.saving = false,
     this.localCapsAvailable = true,
     this.claudePlanPaused = claudePlanPausedInBuild,
+    this.budgetDeclarations,
   });
 
   final DashboardSnapshot? snapshot;
@@ -29,6 +32,10 @@ class WatchfaceScreen extends StatefulWidget {
   /// The capability policy of the shown data; paused Claude plan choices stay
   /// saved but use no slots.
   final bool claudePlanPaused;
+
+  /// Budget periods each source declares; defaults to
+  /// [PhoneLiveBindings.budgetDeclarations].
+  final BudgetDeclarations? budgetDeclarations;
   final Future<void> Function(
     WatchRingPreferences Function(WatchRingPreferences current) update, {
     required String ringId,
@@ -50,6 +57,8 @@ class _WatchfaceScreenState extends State<WatchfaceScreen> {
     bool selected,
   ) async {
     final messenger = ScaffoldMessenger.of(context);
+    final declarations =
+        picker.budgetDeclarations ?? PhoneLiveBindings.budgetDeclarations;
     try {
       await picker.onRingPreferencesChanged(
         (current) {
@@ -58,14 +67,18 @@ class _WatchfaceScreenState extends State<WatchfaceScreen> {
             picker.snapshot,
             current,
             claudePlanPaused: paused,
+            budgetDeclarations: declarations,
           );
           final ids = [...saved];
           if (selected) {
-            final added = [...ids, metric.id];
+            final reason = watchRingCapacityReason(
+              [...ids, metric.id],
+              claudePlanPaused: paused,
+              budgetDeclarations: declarations,
+            );
             if (!metric.isAvailable ||
                 ids.contains(metric.id) ||
-                watchRingCapacityReason(added, claudePlanPaused: paused) !=
-                    null) {
+                reason != null) {
               return current;
             }
             ids.add(metric.id);
@@ -91,6 +104,8 @@ class _WatchfaceScreenState extends State<WatchfaceScreen> {
     final picker = widget;
     final snapshot = picker.snapshot;
     final preferences = picker.ringPreferences;
+    final declarations =
+        picker.budgetDeclarations ?? PhoneLiveBindings.budgetDeclarations;
     final defaultsUnavailable =
         preferences?.usesDefaults == true &&
         snapshot != null &&
@@ -102,18 +117,22 @@ class _WatchfaceScreenState extends State<WatchfaceScreen> {
               snapshot,
               preferences,
               claudePlanPaused: picker.claudePlanPaused,
+              budgetDeclarations: declarations,
             );
     final reported = watchRingCatalog(
       snapshot,
       reportingOutcomes: picker.reportingOutcomes,
       localCapsAvailable: picker.localCapsAvailable,
       claudePlanPaused: picker.claudePlanPaused,
+      budgetDeclarations: declarations,
     );
     final reportedIds = reported.map((metric) => metric.id).toSet();
     final catalog = [
       ...reported,
+      // An undeclared budget period stays saved without a row or a slot.
       for (final id in selectedIds)
-        if (!reportedIds.contains(id))
+        if (!reportedIds.contains(id) &&
+            !isUndeclaredBudgetRing(id, budgetDeclarations: declarations))
           WatchRingMetric(
             id: id,
             label: 'Saved metric: $id',
@@ -126,10 +145,12 @@ class _WatchfaceScreenState extends State<WatchfaceScreen> {
     final capacityReason = watchRingCapacityReason(
       selectedIds,
       claudePlanPaused: picker.claudePlanPaused,
+      budgetDeclarations: declarations,
     );
     final usedSlots = watchRingSlotCost(
       selectedIds,
       claudePlanPaused: picker.claudePlanPaused,
+      budgetDeclarations: declarations,
     );
 
     return PullToRefreshList(
@@ -185,10 +206,11 @@ class _WatchfaceScreenState extends State<WatchfaceScreen> {
                         metric: metric,
                         title: title,
                         selected: selectedIds.contains(metric.id),
-                        capacityReason: watchRingCapacityReason([
-                          ...selectedIds,
-                          metric.id,
-                        ], claudePlanPaused: picker.claudePlanPaused),
+                        capacityReason: watchRingCapacityReason(
+                          [...selectedIds, metric.id],
+                          claudePlanPaused: picker.claudePlanPaused,
+                          budgetDeclarations: declarations,
+                        ),
                         onChanged:
                             (value) => _toggleRing(picker, metric, value),
                       ),
@@ -210,6 +232,7 @@ class _WatchfaceScreenState extends State<WatchfaceScreen> {
                       snapshot,
                       preferences,
                       claudePlanPaused: picker.claudePlanPaused,
+                      budgetDeclarations: declarations,
                     ),
               ),
             ),

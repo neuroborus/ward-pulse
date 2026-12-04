@@ -1206,7 +1206,7 @@ class _DashboardHostState extends State<DashboardHost>
         if (mounted &&
             revision == _widgetPreferenceRevision &&
             (previous?.usesDefaults != value.usesDefaults ||
-                !listEquals(previous?.migratedIds, value.migratedIds))) {
+                !listEquals(previous?.storedIds, value.storedIds))) {
           setState(() {
             _widgetPreferences = value;
             if (previous != null) _widgetPublicationPending = true;
@@ -1597,12 +1597,12 @@ class _DashboardHostState extends State<DashboardHost>
       if (!await _isSourceCurrent(previous.operation, withAlerts)) {
         // Work elsewhere retired the accepted load, which can no longer
         // publish the saved rules.
-        if (mounted) _replaceRetiredSurfaces(launcher: true);
+        unawaited(_reloadStaleRules(previous, replace: true));
         return;
       }
     } catch (_) {
       // The write is saved even if ownership cannot be confirmed.
-      if (mounted && settled != null) _replaceRetiredSurfaces(launcher: true);
+      unawaited(_reloadStaleRules(previous, replace: settled != null));
       return;
     }
     // A new load request may retain this accepted input as its owned fallback.
@@ -1628,6 +1628,61 @@ class _DashboardHostState extends State<DashboardHost>
     unawaited(_syncSurfaces(acceptance));
     unawaited(_syncAlerts(acceptance));
   });
+
+  /// Replaces [stale], an acceptance kept without the current rules because
+  /// its source could no longer be proved current, through the guarded
+  /// cache-only load a failed mode switch uses. That load starts once the
+  /// settings queue it awaits, where a mode switch settles, and the newest
+  /// load settle, unless they replaced [stale]; it publishes both surfaces as
+  /// any load does. With [replace], a save or load retired both surfaces
+  /// natively, and the retained reply replaces them instead whenever no
+  /// such load or newer acceptance can: the load fails, or a newer load or
+  /// mode switch overtakes it. Demo ignores rule changes.
+  Future<void> _reloadStaleRules(
+    _SnapshotAcceptance? stale, {
+    bool replace = false,
+  }) async {
+    bool owed() =>
+        mounted &&
+        stale != null &&
+        stale.operation.mode != DataMode.demo &&
+        _alertThresholds != null &&
+        identical(stale, _acceptance) &&
+        !_hasCurrentRules(stale);
+    if (!owed()) {
+      if (replace && mounted) _replaceRetiredSurfaces(launcher: true);
+      return;
+    }
+    Future<void> work;
+    do {
+      work = _snapshotSettingsWork;
+      await work;
+      while (mounted && _activeLoad != null) {
+        await _replyOwnership.future;
+      }
+    } while (mounted && !identical(work, _snapshotSettingsWork));
+    if (!owed()) {
+      if (replace &&
+          mounted &&
+          (_acceptance == null || identical(stale, _acceptance))) {
+        _replaceRetiredSurfaces(launcher: true);
+      }
+      return;
+    }
+    final reload = _loadSnapshot(cacheOnly: true, replaceRetired: replace);
+    final revision = _loadRevision;
+    setState(() {
+      _snapshot = reload;
+    });
+    if (!replace) return;
+    // A failure of the newest reload replaces both surfaces itself.
+    var settled = false;
+    reload.whenComplete(() => settled = true).ignore();
+    while (mounted && !settled && revision == _loadRevision) {
+      await _replyOwnership.future;
+    }
+    if (mounted && !settled) _replaceRetiredSurfaces(launcher: true);
+  }
 
   /// Publishes a save's [acceptance] to Wear, then to the launcher. Once
   /// native refuses it, one retained acceptance replaces both, so neither
@@ -1732,12 +1787,14 @@ class _DashboardHostState extends State<DashboardHost>
   Future<DashboardSnapshot> _loadSnapshot({
     bool automatic = false,
     bool cacheOnly = false,
+    bool replaceRetired = false,
     Future<WatchRefreshIntent?>? startupRequest,
     DataModeOperation? operation,
   }) {
     final load = _loadForegroundSnapshot(
       automatic: automatic,
       cacheOnly: cacheOnly,
+      replaceRetired: replaceRetired,
       startupRequest: startupRequest,
       captured: operation,
     );
@@ -1765,9 +1822,12 @@ class _DashboardHostState extends State<DashboardHost>
         () async => (await widget.refreshIntervalStore.read()).interval,
   );
 
+  /// With [replaceRetired], both surfaces were retired natively, so a failure
+  /// this load still owns replaces them from retained input.
   Future<DashboardSnapshot> _loadForegroundSnapshot({
     required bool automatic,
     required bool cacheOnly,
+    bool replaceRetired = false,
     Future<WatchRefreshIntent?>? startupRequest,
     DataModeOperation? captured,
   }) async {
@@ -1910,10 +1970,11 @@ class _DashboardHostState extends State<DashboardHost>
     } catch (error) {
       // Work elsewhere, such as a headless poll, wrote the source after native
       // accepted this load. Unless a newer load replaces it, the retained
-      // input that work left replaces both surfaces.
+      // input that work left replaces both surfaces, as it does for any
+      // failure once they were retired.
       final replaced =
-          error is _RetiredDashboardLoad &&
-          error.accepted &&
+          ((error is _RetiredDashboardLoad && error.accepted) ||
+              replaceRetired) &&
           mounted &&
           revision == _loadRevision;
       if (replaced) _replaceRetiredSurfaces(launcher: true);
@@ -2289,9 +2350,13 @@ class _DashboardHostState extends State<DashboardHost>
     } on _RetiredDashboardLoad catch (retired) {
       // A rejected selection cannot replace the last accepted Dashboard. One
       // native accepted still replaces both surfaces from retained input.
-      if (retired.accepted && mounted && revision == _loadRevision) {
-        _replaceRetiredSurfaces(launcher: true);
-      }
+      // A reload replaces a kept acceptance that predates the current rules.
+      unawaited(
+        _reloadStaleRules(
+          _acceptance,
+          replace: retired.accepted && mounted && revision == _loadRevision,
+        ),
+      );
     } on DashboardLoadException catch (failure) {
       // Keep successful data, but an error-only dashboard must follow the most
       // recent guarded result rather than the exception from its first load.
@@ -2299,6 +2364,9 @@ class _DashboardHostState extends State<DashboardHost>
         final operation = currentOperation;
         if (operation == null || !await operation.isCurrent()) return;
         final previous = _acceptance;
+        // An acceptance this failure keeps may predate the current rules; one
+        // it clears needs no reload.
+        unawaited(_reloadStaleRules(previous));
         if (previous != null &&
             await _isSourceCurrent(previous.operation, previous.snapshot)) {
           return;
@@ -2373,6 +2441,9 @@ class _DashboardHostState extends State<DashboardHost>
               if (owned && identical(previous, _acceptance)) {
                 _snapshot = Future.value(previous!.snapshot);
                 unawaited(_readRejectionNotices());
+                // The kept acceptance may predate the current rules, as when
+                // this switch retired their reload.
+                unawaited(_reloadStaleRules(previous));
               } else {
                 _acceptance = null;
                 _snapshot = _loadSnapshot(cacheOnly: true);

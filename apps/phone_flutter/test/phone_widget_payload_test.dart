@@ -10,9 +10,11 @@ import 'package:ward_pulse_phone/widget/phone_widget_preferences.dart';
 import 'package:ward_pulse_phone/settings/watch_ring_preferences.dart';
 import 'package:ward_pulse_phone/sync/watch_sync_service.dart';
 
+import 'budget_declarations_test_support.dart';
 import 'selected_data_freshness_test_support.dart';
 
 void main() {
+  setUp(injectBudgetDeclarations);
   final snapshot = DashboardSnapshot.fromJsonString(
     File('../../fixtures/snapshots/dashboard_today.json').readAsStringSync(),
   );
@@ -373,7 +375,7 @@ void main() {
     account['allowances'] = [
       _allowance(
         'window.short',
-        'Today',
+        'Week',
         50,
         resetsAt: DateTime.utc(2028, 2, 10, 9, 15),
       ),
@@ -383,18 +385,24 @@ void main() {
       'accounts': [account],
     });
 
+    // Known Today spend stays unpublished: Anthropic declares no Today.
+    expect(source.primaryAccount!.today.spent, isNotNull);
     final payload = buildPhoneWidgetPayload(
       source,
       const PhoneWidgetPreferences(
-        selectedIds: ['budget.anthropic.platform.today'],
+        selectedIds: [
+          'budget.anthropic.platform.week',
+          'budget.anthropic.platform.today',
+        ],
       ),
+      budgetDeclarations: shippedBudgetDeclarations,
     );
 
     expect(payload.rows, hasLength(1));
     final row = payload.rows.single;
-    expect(row.label, 'Anthropic platform · Today');
+    expect(row.label, 'Anthropic platform · Week');
     expect(row.familyLabel, 'Anthropic');
-    expect(row.poolLabel, 'Today');
+    expect(row.poolLabel, 'Week');
     expect(row.resetsAt, isNull);
     expect(row.creditsSuffix, isNull);
   });
@@ -405,8 +413,8 @@ void main() {
       final account = _asConnection(snapshot).primaryAccount!.toJson();
       const spent = Money(minorUnits: -9007199254740993, currency: 'EUR');
       const mismatched = Money(minorUnits: 10000, currency: 'USD');
-      account['today'] = {
-        ...BudgetState.unknownPeriod('today').toJson(),
+      account['week'] = {
+        ...BudgetState.unknownPeriod('week').toJson(),
         'spent': spent.toJson(),
         'limit': mismatched.toJson(),
         'usedPercent': 10.0,
@@ -415,13 +423,21 @@ void main() {
         ...snapshot.toJson(),
         'accounts': [account],
       });
+      // Known Today spend is saved too, but Anthropic declares no Today.
+      expect(source.primaryAccount!.today.spent, isNotNull);
+      const saved = PhoneWidgetPreferences(
+        selectedIds: [
+          'budget.anthropic.platform.today',
+          'budget.anthropic.platform.week',
+        ],
+      );
       final row =
           buildPhoneWidgetPayload(
             source,
-            const PhoneWidgetPreferences(
-              selectedIds: ['budget.anthropic.platform.today'],
-            ),
+            saved,
+            budgetDeclarations: shippedBudgetDeclarations,
           ).rows.single;
+      expect(row.label, 'Anthropic platform · Week');
       expect(row.kind, PhoneWidgetRowKind.budget);
       expect(row.spent!.minorUnits, spent.minorUnits);
       expect(row.spent!.currency, 'EUR');
@@ -432,9 +448,8 @@ void main() {
       expect(
         phoneWidgetPayloadSubtitle(
           source,
-          const PhoneWidgetPreferences(
-            selectedIds: ['budget.anthropic.platform.today'],
-          ),
+          saved,
+          budgetDeclarations: shippedBudgetDeclarations,
         ),
         contains('Cap unavailable'),
       );

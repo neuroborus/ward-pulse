@@ -12,6 +12,7 @@ import 'package:ward_pulse_phone/providers/claude_account_service.dart';
 import 'package:ward_pulse_phone/providers/claude_account_row.dart';
 import 'package:ward_pulse_phone/providers/claude_plan_pause.dart';
 import 'package:ward_pulse_phone/providers/alert_threshold_dialogs.dart';
+import 'package:ward_pulse_phone/providers/budget_declarations.dart';
 import 'package:ward_pulse_phone/providers/codex_account_service.dart';
 import 'package:ward_pulse_phone/providers/credential_dialog.dart';
 import 'package:ward_pulse_phone/providers/provider_connection.dart';
@@ -23,7 +24,11 @@ import 'package:ward_pulse_phone/settings/alert_percent_threshold_editor.dart';
 import 'package:ward_pulse_phone/settings/alert_threshold_preferences.dart';
 import 'package:ward_pulse_phone/sync/claude_account_client.dart';
 
+import 'budget_declarations_test_support.dart';
+
 void main() {
+  setUp(injectBudgetDeclarations);
+
   testWidgets(
     'paused Claude Connect explains the policy without opening sign-in',
     (tester) async {
@@ -2395,6 +2400,122 @@ void main() {
     },
   );
 
+  testWidgets('a reporting source declaring no period has no editors', (
+    tester,
+  ) async {
+    final declarations = budgetDeclarationsWith({
+      ProviderConnections.cursorPlatform.storageKey: BudgetDeclaration(
+        periods: const [],
+        spendCoverage: BudgetSpendCoverage.currentDay,
+      ),
+    });
+    injectBudgetDeclarations(declarations);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ProvidersScreen(
+            onRefresh: _noRefresh,
+            credentialStore: _MemoryCredentialStore(),
+            codexAccountService: const EmptyCodexAccountService(),
+            claudeAccountService: const EmptyClaudeAccountService(),
+            onCredentialsChanged: () => fail('Unexpected credential mutation'),
+            alertThresholds: const AlertThresholdPreferences(),
+            onAlertThresholdsChanged:
+                (_) async => fail('Unexpected settings save'),
+            cursorPlanSignIn: (_) async => null,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('Team Admin API'),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+
+    expect(
+      _inRow('Team Admin API', find.byTooltip('Budget limits')),
+      findsNothing,
+    );
+    expect(
+      _inRow('Team Admin API', find.byTooltip('Alert thresholds')),
+      findsNothing,
+    );
+  });
+
+  testWidgets('a Plan connection declaring Week edits Plan and Week rules', (
+    tester,
+  ) async {
+    final declarations = budgetDeclarationsWith({
+      ProviderConnections.cursorPlan.storageKey: BudgetDeclaration(
+        periods: const ['week'],
+        spendCoverage: BudgetSpendCoverage.currentDay,
+      ),
+    });
+    injectBudgetDeclarations(declarations);
+    var preferences = const AlertThresholdPreferences();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder:
+                (context, setState) => ProvidersScreen(
+                  onRefresh: _noRefresh,
+                  credentialStore: _MemoryCredentialStore(),
+                  codexAccountService: const EmptyCodexAccountService(),
+                  claudeAccountService: const EmptyClaudeAccountService(),
+                  onCredentialsChanged:
+                      () => fail('Unexpected credential mutation'),
+                  alertThresholds: preferences,
+                  onAlertThresholdsChanged: (edit) async {
+                    setState(() => preferences = edit(preferences));
+                  },
+                  cursorPlanSignIn: (_) async => null,
+                ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final budget = _inRow('Cursor plan', find.byTooltip('Budget limits'));
+    await tester.scrollUntilVisible(
+      budget,
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(budget);
+    await tester.pumpAndSettle();
+    expect(find.byType(TextFormField), findsOneWidget);
+    await tester.enterText(find.widgetWithText(TextFormField, 'Week'), '20');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+
+    await _openRowAlerts(tester, 'Cursor plan');
+    for (final title in ['Plan', 'Purchased', 'Week']) {
+      expect(
+        find.widgetWithText(AlertPercentThresholdEditor, title),
+        findsOneWidget,
+      );
+    }
+    expect(find.byType(AlertPercentThresholdEditor), findsNWidgets(3));
+    await _chooseAlert(tester, 'Plan', '50% left');
+    await _chooseAlert(tester, 'Week', '30% left');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(
+      preferences.forConnection(ProviderConnections.cursorPlan).toJson(),
+      const ConnectionAlertThresholds(
+        plan: AlertPercentThreshold(at: 50),
+        week: AlertPercentThreshold(at: 70),
+        budget: ConnectionBudget(week: 2000),
+      ).toJson(),
+    );
+  });
+
   testWidgets('colliding aliases keep canonical editors and save targets', (
     tester,
   ) async {
@@ -2454,22 +2575,23 @@ void main() {
     await tester.pumpAndSettle();
 
     for (final (id, title, limit, at) in sources) {
+      // Anthropic declares no Today, so its saved Today rules stay hidden.
+      final todayDeclared = id != ProviderConnections.anthropicPlatform;
+      final row = find.byWidgetPredicate(
+        (widget) =>
+            widget is ProviderConnectionRow &&
+            widget.title == alias &&
+            widget.subtitle.startsWith('$title\n'),
+      );
+      Finder inSource(Finder matching) =>
+          find.descendant(of: row, matching: matching);
       Future<void> open(String tooltip, String heading) async {
         tester
             .state<ScrollableState>(find.byType(Scrollable).first)
             .position
             .jumpTo(0);
         await tester.pumpAndSettle();
-        final row = find.byWidgetPredicate(
-          (widget) =>
-              widget is ProviderConnectionRow &&
-              widget.title == alias &&
-              widget.subtitle.startsWith('$title\n'),
-        );
-        final action = find.descendant(
-          of: row,
-          matching: find.byTooltip(tooltip),
-        );
+        final action = inSource(find.byTooltip(tooltip));
         await tester.scrollUntilVisible(
           action,
           300,
@@ -2482,8 +2604,21 @@ void main() {
         expect(find.text('$heading · $alias'), findsNothing);
       }
 
+      void expectMarked(bool marked) {
+        final count = marked ? findsOneWidget : findsNothing;
+        expect(inSource(find.byIcon(Icons.savings)), count);
+        expect(
+          inSource(find.byIcon(Icons.notifications_active_outlined)),
+          count,
+        );
+      }
+
+      Finder alertEditor(String period) =>
+          find.widgetWithText(AlertPercentThresholdEditor, period);
+
       final beforeBudget = preferences;
       final beforeSaves = saves;
+      final edited = ConnectionBudget(today: limit, week: 9900);
       for (final action in ['Cancel', 'Save']) {
         await open('Budget limits', 'Budget');
         final dialog = tester.widget<ConnectionBudgetDialog>(
@@ -2493,18 +2628,19 @@ void main() {
           dialog.budget.toJson(),
           beforeBudget.forConnection(id).budget.toJson(),
         );
-        final field =
-            find
-                .descendant(
-                  of: find.byType(ConnectionBudgetDialog),
-                  matching: find.byType(TextFormField),
-                )
-                .first;
-        expect(
-          tester.widget<TextFormField>(field).controller!.text,
-          '${limit ~/ 100}.00',
+        final today = find.widgetWithText(TextFormField, 'Today');
+        if (todayDeclared) {
+          expect(
+            tester.widget<TextFormField>(today).controller!.text,
+            '${limit ~/ 100}.00',
+          );
+        } else {
+          expect(today, findsNothing);
+        }
+        await tester.enterText(
+          find.widgetWithText(TextFormField, 'Week'),
+          '99.00',
         );
-        await tester.enterText(field, '99.00');
         await tester.tap(find.text(action));
         await tester.pumpAndSettle();
         final expected =
@@ -2512,12 +2648,14 @@ void main() {
                 ? beforeBudget
                 : beforeBudget.withConnection(
                   id,
-                  beforeBudget
-                      .forConnection(id)
-                      .copyWith(budget: const ConnectionBudget(today: 9900)),
+                  beforeBudget.forConnection(id).copyWith(budget: edited),
                 );
         expect(preferences.toJson(), expected.toJson());
         expect(saves, beforeSaves + (action == 'Save' ? 1 : 0));
+        if (action == 'Cancel') {
+          // Only declared rules mark the row.
+          expectMarked(todayDeclared);
+        }
       }
 
       final beforeAlerts = preferences;
@@ -2531,16 +2669,18 @@ void main() {
           dialog.thresholds.toJson(),
           beforeAlerts.forConnection(id).toJson(),
         );
-        expect(
-          tester
-              .widget<AlertPercentThresholdEditor>(
-                find.widgetWithText(AlertPercentThresholdEditor, 'Today'),
-              )
-              .value
-              .at,
-          at,
-        );
-        await _chooseAlert(tester, 'Today', 'Off');
+        if (todayDeclared) {
+          expect(
+            tester
+                .widget<AlertPercentThresholdEditor>(alertEditor('Today'))
+                .value
+                .at,
+            at,
+          );
+        } else {
+          expect(alertEditor('Today'), findsNothing);
+        }
+        await _chooseAlert(tester, 'Week', '50% left');
         await tester.tap(find.text(action));
         await tester.pumpAndSettle();
         final expected =
@@ -2550,11 +2690,21 @@ void main() {
                   id,
                   beforeAlerts
                       .forConnection(id)
-                      .copyWith(today: const AlertPercentThreshold()),
+                      .copyWith(week: const AlertPercentThreshold(at: 50)),
                 );
         expect(preferences.toJson(), expected.toJson());
         expect(saves, beforeSaves + (action == 'Save' ? 2 : 1));
       }
+
+      // Reopened, the saved Week shows and now marks the row.
+      await open('Alert thresholds', 'Alerts');
+      final week = tester.widget<AlertPercentThresholdEditor>(
+        alertEditor('Week'),
+      );
+      expect(week.value.at, 50);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expectMarked(true);
       expect(await store.readSecret(id), 'synthetic-key');
       expect(await store.readLabel(id), alias);
     }

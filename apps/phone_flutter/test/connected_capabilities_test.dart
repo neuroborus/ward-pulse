@@ -1,8 +1,13 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ward_pulse_phone/dashboard/connected_capabilities.dart';
 import 'package:ward_pulse_phone/dashboard/dashboard_models.dart';
+import 'package:ward_pulse_phone/providers/provider_connection.dart';
+
+import 'budget_declarations_test_support.dart';
 
 void main() {
+  setUp(injectBudgetDeclarations);
+
   test('derives plan and spend capabilities from connected providers', () {
     final openAi = ConnectedCapabilities.fromAccounts([_account('openai')]);
     expect(openAi.showBudgets, isTrue);
@@ -46,8 +51,13 @@ void main() {
     expect(claudePlan.showUsageHistory, isFalse);
     expect(claudePlan.showModelUsage, isFalse);
 
+    // The declaration offers spend even while every period is unknown.
     final cursorTeam = ConnectedCapabilities.fromAccounts([
-      _account('cursor', spent: true, buckets: true),
+      _account(
+        'cursor',
+        connection: ProviderConnections.cursorPlatform,
+        buckets: true,
+      ),
     ]);
     expect(cursorTeam.showBudgets, isTrue);
     expect(cursorTeam.showAllowances, isFalse);
@@ -58,15 +68,16 @@ void main() {
 
 ProviderSnapshot _account(
   String provider, {
+  ProviderConnectionId? connection,
   bool allowances = false,
-  bool spent = false,
   bool buckets = false,
 }) {
   return ProviderSnapshot.fromJson({
     'accountId': '$provider-local',
     'provider': provider,
+    'connection': connection?.storageKey,
     'status': 'ok',
-    'today': _budget('today', spent: spent),
+    'today': _budget('today'),
     'week': _budget('week'),
     'month': _budget('month'),
     'credits': <Object>[],
@@ -112,12 +123,12 @@ ProviderSnapshot _account(
   });
 }
 
-Map<String, Object?> _budget(String period, {bool spent = false}) => {
+Map<String, Object?> _budget(String period) => {
   'period': period,
-  'spent': spent ? {'minorUnits': 100, 'currency': 'USD'} : null,
+  'spent': null,
   'limit': null,
   'remaining': null,
   'usedPercent': null,
   'projectedTotal': null,
-  'status': spent ? 'ok' : 'unknown',
+  'status': 'unknown',
 };

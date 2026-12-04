@@ -9,7 +9,7 @@ pub use demo::{
     product_demo_dashboard_at, product_demo_dashboard_json_at, DebugDemoDashboardError,
 };
 
-use crate::{BucketCapabilities, ProviderCapabilities};
+use crate::{BucketCapabilities, BudgetSpendCoverage, ProviderCapabilities};
 use serde::Deserialize;
 use ward_pulse_core::budget::calculate_budget_state;
 use ward_pulse_core::model::{
@@ -29,6 +29,8 @@ pub(crate) const CAPABILITIES: ProviderCapabilities = ProviderCapabilities {
     supports_cost_model_breakdown: true,
     supports_workspace_breakdown: false,
     supports_active_agents: false,
+    budget_periods: crate::ALL_BUDGET_PERIODS,
+    budget_spend_coverage: BudgetSpendCoverage::CurrentDay,
 };
 
 fn usd(cents: i64) -> Money {
@@ -76,6 +78,7 @@ pub fn mock_provider_snapshot(account_id: impl Into<String>) -> ProviderSnapshot
         }],
         last_successful_sync_at: Some("2026-06-27T18:42:00Z".into()),
         last_error: None,
+        budget_coverage_end_exclusive: None,
     }
 }
 

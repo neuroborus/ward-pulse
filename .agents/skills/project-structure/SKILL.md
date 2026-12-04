@@ -40,6 +40,8 @@ Use this skill before adding or moving project files.
 
 - Do not make Rust depend on Flutter, Android, Google Play APIs, or platform credential storage.
 - Do not make platform apps own shared product math or provider normalization.
+- Per-source capability knowledge belongs to the provider adapter's declaration, not to
+  platform catalogs or identity branches; see [no point exceptions](../android-surfaces/SKILL.md#no-point-exceptions).
 - Do not put long product requirements in root files.
 - Import owning public user/privacy Markdown in Vocs instead of duplicating it; keep engineering
   documentation with its existing repository owners.
