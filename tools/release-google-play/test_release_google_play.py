@@ -561,6 +561,24 @@ class ApplyTests(unittest.TestCase):
         self.assertFalse(any("/releases/assets/" in url for url, _, _ in self.release.calls))
         self.assertEqual(len(self.server.edits), 1)
 
+    def test_named_closed_tracks_keep_serving_releases(self):
+        phone_track, wear_track = "QA  Preview", "wear:QA  Preview"
+        self.server.tracks[0]["track"] = phone_track
+        self.server.tracks[1]["track"] = wear_track
+
+        self.execute(phone=phone_track, wear=wear_track)
+
+        updates = [(path, json.loads(body)["track"]) for method, path, body in self.server.calls if method == "PUT"]
+        self.assertEqual(updates, [
+            ("/edit1/tracks/QA%20%20Preview", phone_track),
+            ("/edit1/tracks/wear%3AQA%20%20Preview", wear_track),
+        ])
+        committed = {track["track"]: track["releases"] for track in self.server.tracks}
+        for track_id, serving_code, draft_code in ((phone_track, "7", "9"), (wear_track, "8", "10")):
+            releases = committed[track_id]
+            self.assertEqual([(release["status"], release["versionCodes"]) for release in releases],
+                             [("completed", [serving_code]), ("draft", [draft_code])])
+
     def test_friendly_release_applies_only_phone_and_wear_with_original_receipts(self):
         fixture = Release(self.checkout, friendly=True)
         github = play.GitHub("example/project", fixture.transport)
