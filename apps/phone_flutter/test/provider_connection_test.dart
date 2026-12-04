@@ -24,6 +24,7 @@ void main() {
       'cursor.plan',
       'cursor.platform',
       'openrouter.platform',
+      'deepseek.platform',
     ]);
     expect(catalog[1].listTitle, 'Work org key');
     expect(
@@ -66,7 +67,6 @@ void main() {
       'google.antigravity.plan': 'google',
       'google.gemini-api.platform': 'google',
       'deepseek.plan': 'deepseek',
-      'deepseek.platform': 'deepseek',
     };
     final sources = <ProviderConnectionId>{};
     for (final MapEntry(key: key, value: token) in keys.entries) {
@@ -186,15 +186,18 @@ void main() {
     expect(catalogKeys, unorderedEquals(rustKeys));
   });
 
-  test('workspace reporting follows the Debug registration gate', () {
-    const source = ProviderConnections.openRouterPlatform;
+  test('experimental reporting routes follow the Debug gate', () {
+    const sources = {
+      ProviderConnections.openRouterPlatform,
+      ProviderConnections.deepSeekPlatform,
+    };
     for (final debugMode in [false, true]) {
       final rows = providerConnectionCatalog(debugMode: debugMode);
-      expect(rows.any((row) => row.id == source), debugMode);
-      expect(
-        livePhoneConnections(debugMode: debugMode).contains(source),
-        debugMode,
-      );
+      final routes = livePhoneConnections(debugMode: debugMode);
+      for (final source in sources) {
+        expect(rows.any((row) => row.id == source), debugMode);
+        expect(routes.contains(source), debugMode);
+      }
     }
   });
 }

@@ -95,12 +95,10 @@ void main() {
         loaded.forSource(ProviderConnectionId.openRouterPlatform.storageKey)!;
     expect(openRouter.supportsDatedModelHistory, isTrue);
     expect(openRouter.supportsModelBreakdown, isFalse);
-    expect(
-      providerConnectionCatalog(
-        debugMode: true,
-      ).map((connection) => connection.id),
-      isNot(contains(ProviderConnectionId.deepSeekPlatform)),
-    );
+    final wallet =
+        loaded.forSource(ProviderConnections.deepSeekPlatform.storageKey)!;
+    expect(wallet.supportsPrepaidWallet, isTrue);
+    expect(wallet.periods, isEmpty);
   });
 
   test(

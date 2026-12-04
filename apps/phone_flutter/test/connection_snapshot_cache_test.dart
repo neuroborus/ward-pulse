@@ -7543,7 +7543,7 @@ final class _ObservedDashboardRepository extends DashboardRepository {
       delegate.isSnapshotCurrent(snapshot);
 }
 
-final class _MonitoringActivity implements GeminiMonitoringActivity {
+final class _MonitoringActivity implements ForegroundActivity {
   _MonitoringActivity(this.bridge);
 
   final NativeCacheTestBridge bridge;

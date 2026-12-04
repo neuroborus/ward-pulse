@@ -120,10 +120,13 @@ final class SecureProviderCredentialStore
   }
 
   @override
-  Future<void> writeSecret(ProviderConnectionId id, String value) {
-    return _isOAuth(id)
-        ? _storage.write(key: _secretKey(id), value: value.trim())
-        : _credentials(id).write(value.trim());
+  Future<void> writeSecret(ProviderConnectionId id, String value) async {
+    final trimmed = value.trim();
+    if (_isOAuth(id)) {
+      await _storage.write(key: _secretKey(id), value: trimmed);
+    } else {
+      await _credentials(id).write(trimmed);
+    }
   }
 
   @override

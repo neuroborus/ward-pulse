@@ -5,8 +5,49 @@ import '../dashboard/dashboard_models.dart';
 import '../providers/cursor_session_token.dart';
 import '../providers/provider_connection.dart';
 import '../providers/scoped_reporting_credential.dart';
+import 'data_mode.dart';
 import 'provider_reporting.dart';
 import 'report_period.dart';
+
+final class DeepSeekWalletClient {
+  DeepSeekWalletClient({ProviderReportingHttp? http})
+    : _http = http ?? ProviderReportingHttp();
+
+  final ProviderReportingHttp _http;
+
+  Future<String> fetchBalance({
+    required String apiKey,
+    required Future<void> Function() confirmCurrent,
+  }) async {
+    final operation = DataModeOperation.current;
+    if (operation == null ||
+        !operation.allowsLiveWork ||
+        !await operation.isCurrent()) {
+      throw DataModeRetired();
+    }
+    final stopwatch = Stopwatch()..start();
+    final read = await _http.getBounded(
+      Uri.https('api.deepseek.com', '/user/balance'),
+      headers: {'Authorization': 'Bearer $apiKey'},
+      label: 'DeepSeek balance',
+      maxBytes: 64 * 1024,
+      elapsed: () => stopwatch.elapsed,
+      deadline: const Duration(seconds: 30),
+      beforeOpen: confirmCurrent,
+      beforeDispatch: confirmCurrent,
+      retryRateLimits: true,
+      statusOnlyErrors: true,
+    );
+    if (read is BoundedReportingResponse) return read.response.body;
+    throw ProviderReportingException(
+      ProviderReportingFailure.unavailable,
+      details:
+          read == ReportingReadLimit.bytes
+              ? 'DeepSeek balance · Response too large'
+              : 'DeepSeek balance · Request timed out',
+    );
+  }
+}
 
 final class OpenRouterReportingClient {
   OpenRouterReportingClient({ProviderReportingHttp? http})

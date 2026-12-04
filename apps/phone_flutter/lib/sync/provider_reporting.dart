@@ -198,6 +198,7 @@ final class ProviderReportingHttp {
   final DateTime Function() _clock;
 
   /// [deadline] is absolute on the [elapsed] clock, including any retry waits.
+  /// [beforeOpen] can retire an attempt before opening a connection.
   /// [beforeDispatch] runs under dispatch admission immediately before each send.
   /// By default the caller owns retry and pagination decisions.
   Future<BoundedReportingResult> getBounded(
@@ -207,6 +208,7 @@ final class ProviderReportingHttp {
     required int maxBytes,
     required Duration Function() elapsed,
     required Duration deadline,
+    Future<void> Function()? beforeOpen,
     Future<void> Function()? beforeDispatch,
     void Function(Duration)? onDispatch,
     ProviderReportingFailure Function(String)? classifyUnauthorized,
@@ -224,7 +226,7 @@ final class ProviderReportingHttp {
         maxBytes: maxBytes,
         label: label,
         readUnauthorizedBody: !statusOnlyErrors,
-      ).read(transport, uri, headers, beforeDispatch, onDispatch);
+      ).read(transport, uri, headers, beforeOpen, beforeDispatch, onDispatch);
       if (result is! BoundedReportingResponse) return result;
       final response = result.response;
       final wait = retryRateLimits ? _rateLimitWait(response, attempt) : null;
@@ -390,6 +392,7 @@ final class _BoundedGet {
     ProviderStreamingHttpTransport transport,
     Uri uri,
     Map<String, String> headers,
+    Future<void> Function()? beforeOpen,
     Future<void> Function()? beforeDispatch,
     void Function(Duration)? onDispatch,
   ) async {
@@ -397,7 +400,7 @@ final class _BoundedGet {
     try {
       final remaining = deadline - _checkDeadline();
       final response = Future.any([
-        _read(transport, uri, headers, beforeDispatch, onDispatch),
+        _read(transport, uri, headers, beforeOpen, beforeDispatch, onDispatch),
         _phaseExpired.future,
       ]);
       return await response.timeout(
@@ -432,10 +435,15 @@ final class _BoundedGet {
     ProviderStreamingHttpTransport transport,
     Uri uri,
     Map<String, String> headers,
+    Future<void> Function()? beforeOpen,
     Future<void> Function()? beforeDispatch,
     void Function(Duration)? onDispatch,
   ) async {
     final request = await _phase(() async {
+      if (beforeOpen != null) {
+        await beforeOpen();
+        _checkDeadline();
+      }
       final opened = await transport.openGet(uri);
       if (_finished) {
         opened.abort();

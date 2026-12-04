@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:ward_pulse_phone/dashboard/connection_snapshot_cache.dart';
 import 'package:ward_pulse_phone/dashboard/phone_live_bindings.dart';
 import 'package:ward_pulse_phone/providers/provider_connection.dart';
 import 'package:ward_pulse_phone/providers/provider_credential_store.dart';
@@ -2366,7 +2367,13 @@ void main() {
       },
     );
 
-    final catalogue = providerConnectionCatalog();
+    final routes = livePhoneConnections();
+    final catalogue = providerConnectionCatalog().where(
+      (row) =>
+          routes.contains(row.id) &&
+          shippedBudgetDeclarations.automaticPollMinimumOf(row.id.storageKey) !=
+              null,
+    );
     for (final (row, credential) in [
       for (final row in catalogue)
         (row, 'synthetic-saved-credential-000000000000000000'),
@@ -2503,6 +2510,115 @@ void main() {
         },
       );
     }
+
+    test(
+      'headless retains the wallet cache and replaces a retired widget reading',
+      () async {
+        const source = ProviderConnections.deepSeekPlatform;
+        const cursor = ProviderConnections.cursorPlan;
+        final platform = bridge.platform('wallet-cache');
+        final transport = _StubReportingTransport();
+        var cursorRequests = 0;
+        final live = PhoneLiveBindings.create(
+          secureStorage: FakeSecureStorage(),
+          cachePlatform: platform,
+          cursorClient: CursorPlanClient(
+            http: ProviderReportingHttp(
+              transport: _CursorPlanTransport(
+                40,
+                onRequest: () => cursorRequests++,
+              ),
+            ),
+          ),
+          deepSeekWalletClient: DeepSeekWalletClient(
+            http: ProviderReportingHttp(transport: transport),
+          ),
+        );
+        final store = live.credentialStore as SecureProviderCredentialStore;
+        await store.writeSecret(source, 'synthetic-wallet-key');
+        final version = (await store.readVersion(source))!;
+        final snapshot = DashboardSnapshot.fromJsonString(
+          File(
+            '../../fixtures/snapshots/dashboard_deepseek.json',
+          ).readAsStringSync(),
+        );
+        final cache = ConnectionSnapshotCache(
+          connection: source.storageKey,
+          platform: platform,
+          readCredentialVersion: () => store.readVersion(source),
+        );
+        expect(await cache.store(snapshot, version), isTrue);
+
+        await store.writeSecret(cursor, 'synthetic-cursor-session');
+        await SecurePhoneWidgetPreferenceStore().write(
+          const PhoneWidgetPreferences(selectedIds: [cursorOwnPoolId]),
+        );
+        final capture = _SurfaceCapture();
+        final replies = <String, Object?>{
+          'beginLoad': {
+            'load': 1,
+            'settingsRevision': 0,
+            'observed': 0,
+            'established': false,
+          },
+          'accept': true,
+          'established': false,
+          'issue': 1,
+        };
+        _bindSurfaces(capture: capture, replies: replies);
+        final failures = <String>[];
+        late AutomaticPollContext poll;
+        Future<void> run() => providerSyncOnce(
+          load: (owner) {
+            poll = AutomaticPollContext.current!;
+            return loadProviderSyncWork(
+              owner,
+              createLive: () => live,
+              readWindows: (_) => const [],
+            );
+          },
+          markWidgetStale: ({required isCurrent}) async {},
+          logFailure: (step, _, _) => failures.add(step),
+        );
+        await run();
+        expect(failures, isEmpty);
+        expect(cursorRequests, 1);
+        expect(capture.widgetData['row_count'], 1);
+        expect(capture.widgetData['row_0_percent'], '60% left');
+        expect(capture.redraws, hasLength(1));
+
+        await store.deleteSecret(cursor);
+        replies.addAll({
+          'beginLoad': {
+            'load': 2,
+            'settingsRevision': 0,
+            'observed': 1,
+            'established': true,
+          },
+          'established': true,
+          'issue': 2,
+        });
+        await run();
+        expect(failures, isEmpty);
+        expect(cursorRequests, 1);
+        expect(capture.redraws, hasLength(2));
+        expect(capture.widgetData['ticket'], 2);
+        expect(capture.widgetData['row_count'], 0);
+        expect(capture.widgetData['empty'], '1');
+        expect(capture.widgetData['row_0_percent'], isEmpty);
+        expect(
+          poll.skipped[source.storageKey],
+          isA<ForegroundReportNotRequested>(),
+        );
+        expect(poll.retainedAccountIds[source.storageKey], {
+          snapshot.accounts.single.accountId,
+        });
+        expect(transport.calls, 0);
+        expect(await live.rejectionNotices.read(), isEmpty);
+        expect((await store.readVersion(source))!.sameCache(version), isTrue);
+      },
+    );
+
     test(
       'paused bindings omit Claude plan during offline fallback and recovery',
       () async {

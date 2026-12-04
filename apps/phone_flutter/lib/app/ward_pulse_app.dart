@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import '../dashboard/apply_alert_settings.dart';
 import '../dashboard/dashboard_models.dart';
+import '../dashboard/foreground_reporting_check.dart';
 import '../dashboard/gemini_monitoring_connection.dart';
 import '../dashboard/dashboard_repository.dart';
 import '../dashboard/dashboard_screen.dart';
@@ -30,6 +31,7 @@ import '../settings/watch_ring_preferences.dart';
 import '../sync/alert_notifications.dart';
 import '../sync/automatic_poll.dart';
 import '../sync/data_mode.dart';
+import '../sync/foreground_activity.dart';
 import '../sync/headless_provider_sync.dart';
 import '../sync/manual_refresh_window.dart';
 import '../sync/notification_coordinator.dart';
@@ -61,6 +63,7 @@ class WardPulseApp extends StatelessWidget {
     this.claudePlanPaused = claudePlanPausedInBuild,
     this.enabledConnections,
     this.geminiMonitoringAction,
+    this.foregroundReportingChecks = const {},
     this.refreshIntervalStore = const DefaultRefreshIntervalPreferenceStore(),
     this.watchRingPreferenceStore = const DefaultWatchRingPreferenceStore(),
     this.phoneWidgetPreferenceStore = const DefaultPhoneWidgetPreferenceStore(),
@@ -99,6 +102,8 @@ class WardPulseApp extends StatelessWidget {
   final bool claudePlanPaused;
   final Set<ProviderConnectionId>? enabledConnections;
   final GeminiMonitoringAction? geminiMonitoringAction;
+  final Map<ProviderConnectionId, ForegroundReportingCheck>
+  foregroundReportingChecks;
   final RefreshIntervalPreferenceStore refreshIntervalStore;
   final WatchRingPreferenceStore watchRingPreferenceStore;
   final PhoneWidgetPreferenceStore phoneWidgetPreferenceStore;
@@ -146,6 +151,7 @@ class WardPulseApp extends StatelessWidget {
         claudePlanPaused: claudePlanPaused,
         enabledConnections: enabledConnections,
         geminiMonitoringAction: geminiMonitoringAction,
+        foregroundReportingChecks: foregroundReportingChecks,
         refreshIntervalStore: refreshIntervalStore,
         watchRingPreferenceStore: watchRingPreferenceStore,
         phoneWidgetPreferenceStore: phoneWidgetPreferenceStore,
@@ -188,6 +194,7 @@ class DashboardHost extends StatefulWidget {
     this.claudePlanPaused = claudePlanPausedInBuild,
     this.enabledConnections,
     this.geminiMonitoringAction,
+    this.foregroundReportingChecks = const {},
     required this.refreshIntervalStore,
     required this.watchRingPreferenceStore,
     required this.phoneWidgetPreferenceStore,
@@ -224,6 +231,8 @@ class DashboardHost extends StatefulWidget {
   final bool claudePlanPaused;
   final Set<ProviderConnectionId>? enabledConnections;
   final GeminiMonitoringAction? geminiMonitoringAction;
+  final Map<ProviderConnectionId, ForegroundReportingCheck>
+  foregroundReportingChecks;
   final RefreshIntervalPreferenceStore refreshIntervalStore;
   final WatchRingPreferenceStore watchRingPreferenceStore;
   final PhoneWidgetPreferenceStore phoneWidgetPreferenceStore;
@@ -382,6 +391,7 @@ class _DashboardHostState extends State<DashboardHost>
   }
 
   final _reportingSaves = <ProviderConnectionId>{};
+  bool _foregroundReconciliationPending = false;
 
   /// Holds the Dashboard's card order for the run, so a poll that only moves
   /// spend leaves every card where the reader last saw it. Shared with the
@@ -1752,7 +1762,8 @@ class _DashboardHostState extends State<DashboardHost>
       // Rechecked after acceptance, which retires the first delivery of rows
       // a widget is still owed.
       final established =
-          poll?.whollySkipped == true && await publication.isEstablished();
+          poll?.allAutomaticReportsDeferred == true &&
+          await publication.isEstablished();
       if (!await _ownsLoad(
         revision,
         () => _source(operation).isSnapshotCurrent(snapshot),
@@ -1773,10 +1784,8 @@ class _DashboardHostState extends State<DashboardHost>
           );
         }
         // Either surface may have to wait while a newer load takes over.
-        if (poll?.whollySkipped != true) {
-          _watchPublicationPending = true;
-          _widgetPublicationPending = true;
-        } else if (!established) {
+        if (poll?.whollySkipped != true) _watchPublicationPending = true;
+        if (!established) {
           // An upgrade, a mode return or a widget still owed a frame
           // publishes the retained input once.
           _widgetPublicationPending = true;
@@ -1798,6 +1807,7 @@ class _DashboardHostState extends State<DashboardHost>
   Future<DashboardSnapshot> _loadSnapshot({
     bool automatic = false,
     bool cacheOnly = false,
+    bool scheduleSync = true,
     bool replaceRetired = false,
     Future<WatchRefreshIntent?>? startupRequest,
     DataModeOperation? operation,
@@ -1805,6 +1815,7 @@ class _DashboardHostState extends State<DashboardHost>
     final load = _loadForegroundSnapshot(
       automatic: automatic,
       cacheOnly: cacheOnly,
+      scheduleSync: scheduleSync,
       replaceRetired: replaceRetired,
       startupRequest: startupRequest,
       captured: operation,
@@ -1843,6 +1854,7 @@ class _DashboardHostState extends State<DashboardHost>
   Future<DashboardSnapshot> _loadForegroundSnapshot({
     required bool automatic,
     required bool cacheOnly,
+    required bool scheduleSync,
     bool replaceRetired = false,
     Future<WatchRefreshIntent?>? startupRequest,
     DataModeOperation? captured,
@@ -1941,13 +1953,15 @@ class _DashboardHostState extends State<DashboardHost>
         }
       }
       if (fromWatch && !await operation.isCurrent()) throw DataModeRetired();
-      // Registering missing periodic work can run its first callback immediately.
-      unawaited(
-        _scheduleAutoSync(
-          _refreshInterval.interval,
-          registerHeadless: !(fromWatch && operation.cacheOnly),
-        ),
-      );
+      if (scheduleSync) {
+        // Registering missing periodic work can run its first callback immediately.
+        unawaited(
+          _scheduleAutoSync(
+            _refreshInterval.interval,
+            registerHeadless: !(fromWatch && operation.cacheOnly),
+          ),
+        );
+      }
       final context = poll;
       Future<_SnapshotAcceptance> load() =>
           _observedLoad(revision, operation, retained: retained);
@@ -2150,6 +2164,16 @@ class _DashboardHostState extends State<DashboardHost>
         final update = entry.value;
         final key = id.storageKey;
         final stamp = snapshot.connectionVersions[key];
+        if (widget.foregroundReportingChecks.containsKey(id) &&
+            !update.checking &&
+            update.credentialVersion != null &&
+            await _ownsLoad(
+              revision,
+              () =>
+                  _isSourceCurrent(operation, reportingUpdatesProof([update])),
+            )) {
+          continue;
+        }
         if ((!operation.cacheOnly && poll?.observes(key) != false) ||
             stamp == null ||
             update.credentialVersion?.sameCache(CredentialVersion(stamp)) !=
@@ -2972,7 +2996,28 @@ class _DashboardHostState extends State<DashboardHost>
   ) async {
     if (_reportingSaves.contains(id)) return;
     setState(() => _reportingSaves.add(id));
+    final check = widget.foregroundReportingChecks[id];
+    ForegroundActivityProof? activity;
     try {
+      void reconcileChange() {
+        if (!mounted) return;
+        _reportingUpdates.remove(id);
+        if (check == null) {
+          _onCredentialsChanged();
+        } else {
+          _reconcileForegroundReporting(credentialChanged: true);
+        }
+      }
+
+      if (check != null &&
+          !change.remove &&
+          !change.updateLabelOnly &&
+          _canBeginReportingCheck) {
+        // The local save can finish after a pause. Its check keeps this ticket.
+        activity = await check.beginActivity();
+      }
+      final operation = activity == null ? null : await _beginReportingCheck();
+      CredentialVersion? saved;
       try {
         if (change.updateLabelOnly) {
           await widget.credentialStore.writeLabel(id, change.label);
@@ -2980,17 +3025,15 @@ class _DashboardHostState extends State<DashboardHost>
         }
         if (change.remove) {
           await widget.credentialStore.deleteSecret(id);
+        } else if (check != null) {
+          saved = await check.saveKey(change.value!);
         } else {
           await widget.credentialStore.writeSecret(id, change.value!);
         }
       } catch (_) {
         if (change.remove) {
           // Retirement can succeed before label or retired-slot cleanup fails.
-          // Reconcile through the normal load even if storage cannot confirm it.
-          if (mounted) {
-            _reportingUpdates.remove(id);
-            _onCredentialsChanged();
-          }
+          reconcileChange();
           bool? remains;
           try {
             remains = await widget.credentialStore.readSecret(id) != null;
@@ -3015,12 +3058,7 @@ class _DashboardHostState extends State<DashboardHost>
           );
         return;
       }
-      // App ownership survives disposal of the Providers tab and partial metadata
-      // failure. Exactly this one normal reload checks the newly stored key.
-      if (mounted) {
-        _reportingUpdates.remove(id);
-        _onCredentialsChanged();
-      }
+      reconcileChange();
       if (!change.remove) {
         try {
           await widget.credentialStore.writeLabel(id, change.label);
@@ -3033,10 +3071,77 @@ class _DashboardHostState extends State<DashboardHost>
             );
         }
       }
+      if (check != null &&
+          operation != null &&
+          activity != null &&
+          saved != null) {
+        await _checkReportingConnection(
+          check,
+          operation,
+          activity,
+          saved: saved,
+        );
+      }
     } finally {
+      if (activity != null) await check!.endActivity(activity);
       _reportingSaves.remove(id);
       if (mounted) setState(() {});
     }
+  }
+
+  bool get _canBeginReportingCheck =>
+      mounted && _modeReady && !_mode.synthetic && !_modeChangeInFlight;
+
+  Future<DataModeOperation?> _beginReportingCheck() async {
+    if (!_canBeginReportingCheck) return null;
+    try {
+      final operation = await _modeAuthority.begin();
+      return operation.allowsLiveWork ? operation : null;
+    } catch (_) {
+      // Local key changes remain available if Live admission fails.
+      return null;
+    }
+  }
+
+  Future<void> _refreshReportingConnection(ProviderConnectionId id) async {
+    final check = widget.foregroundReportingChecks[id];
+    if (check == null ||
+        _reportingSaves.contains(id) ||
+        !_canBeginReportingCheck) {
+      return;
+    }
+    setState(() => _reportingSaves.add(id));
+    ForegroundActivityProof? activity;
+    try {
+      activity = await check.beginActivity();
+      if (activity == null) return;
+      final operation = await _beginReportingCheck();
+      if (operation != null)
+        await _checkReportingConnection(check, operation, activity);
+    } finally {
+      if (activity != null) await check.endActivity(activity);
+      _reportingSaves.remove(id);
+      if (mounted) setState(() {});
+    }
+  }
+
+  Future<void> _checkReportingConnection(
+    ForegroundReportingCheck check,
+    DataModeOperation operation,
+    ForegroundActivityProof activity, {
+    CredentialVersion? saved,
+  }) async {
+    if (!mounted) return;
+    await check.check(
+      operation,
+      activity,
+      saved: saved,
+      onCompleted: (update) {
+        if (!mounted || _modeChangeInFlight || _mode.synthetic) return;
+        _reportingUpdates[check.source] = update;
+        _reconcileForegroundReporting();
+      },
+    );
   }
 
   void _onCredentialsChanged() {
@@ -3049,12 +3154,31 @@ class _DashboardHostState extends State<DashboardHost>
     _reload(forCredentialChange: true);
   }
 
-  void _reconcileGeminiMonitoring() {
+  void _reconcileForegroundReporting({bool credentialChanged = false}) {
+    if (!mounted || _mode.synthetic) return;
+    if (credentialChanged) {
+      setState(() {
+        _surfaceRevision++;
+        _acceptance = null;
+      });
+    }
+    if (_foregroundReconciliationPending) return;
+    _foregroundReconciliationPending = true;
+    unawaited(_readReconciledReporting());
+  }
+
+  Future<void> _readReconciledReporting() async {
+    // Let already-dispatched sibling reports reach their cache writes. A new
+    // load on the same repository chain otherwise supersedes their revisions.
+    while (mounted && _activeLoad != null) {
+      await _replyOwnership.future;
+    }
+    _foregroundReconciliationPending = false;
     if (!mounted || _mode.synthetic) return;
     setState(() {
       _surfaceRevision++;
       _acceptance = null;
-      _snapshot = _loadSnapshot(cacheOnly: true);
+      _snapshot = _loadSnapshot(cacheOnly: true, scheduleSync: false);
     });
   }
 
@@ -3185,8 +3309,11 @@ class _DashboardHostState extends State<DashboardHost>
                     _mode == DataMode.live
                         ? widget.geminiMonitoringAction
                         : null,
-                onGeminiMonitoringChanged: _reconcileGeminiMonitoring,
+                onGeminiMonitoringChanged: _reconcileForegroundReporting,
                 onSaveReportingCredential: _saveReportingCredential,
+                foregroundReportingConnections:
+                    widget.foregroundReportingChecks.keys.toSet(),
+                onRefreshReportingConnection: _refreshReportingConnection,
                 reportingUpdates: Map.unmodifiable(_reportingUpdates),
                 isSnapshotCurrent: widget.repository.isSnapshotCurrent,
                 savingConnections: Set.unmodifiable(_reportingSaves),

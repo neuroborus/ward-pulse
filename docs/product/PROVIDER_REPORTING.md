@@ -20,8 +20,8 @@ adapter or phone route is available.
 OpenRouter Platform has a registered adapter and a Debug phone route for manual and
 automatic refresh in Live mode. Gemini API Platform has a registered request-history
 adapter and reads its phone cache. Its foreground authorization route remains gated.
-DeepSeek Platform has a registered wallet adapter without a phone credential route
-or automatic polling. Gemini Apps and Antigravity declare Plan allowances with
+DeepSeek Platform has an Android Debug wallet route for explicit checks in Live mode.
+Gemini Apps and Antigravity declare Plan allowances with
 fixture-driven intake and closed phone routes. OpenRouter Plan and DeepSeek Plan
 remain reserved.
 Their keys identify independent [local lifecycle scopes](SECURITY_MODEL.md#connection-storage-and-recovery).
@@ -145,10 +145,12 @@ any applicable OAuth production approval before enabling the route.
 
 ## DeepSeek prepaid wallet
 
-The [wallet adapter](../../core/ward-pulse-providers/src/deepseek/platform.rs) stages
-account-wide `GET /user/balance` reporting from sanitized fixtures. It carries
-`is_available` as `apiFundsAvailable`, independently of the reported balances. A
-successful response with insufficient funds retains every supplied currency row.
+Android Debug can check an account-wide prepaid wallet on an explicit save or refresh in
+Live mode. Startup, automatic, headless and Wear loads read the phone cache. The
+[wallet adapter](../../core/ward-pulse-providers/src/deepseek/platform.rs) reads the
+[balance response](https://api-docs.deepseek.com/api/get-user-balance/) and carries
+`is_available` as `apiFundsAvailable`, independently of the reported amounts. A successful
+response with insufficient funds retains every supplied currency row.
 
 Each `CreditState` carries its reported `walletCurrency` (USD or CNY), including an
 unavailable amount. Exactly representable minor-unit amounts, including zero, use
@@ -166,12 +168,61 @@ available, Wear treats any readings in the projection as stale.
 
 ### Wallet setup gate
 
-Credential entry and live transport stay unregistered until DeepSeek confirms
-user-entered Android secure storage, direct balance reads and the intended naming.
-For separately authorized verification, use a dedicated revocable Platform API key
-against existing balances. **The key can make billable inference calls.** The
-proposed app setup restricts its use to the balance-only GET. See the
-[credential and request boundary](SECURITY_MODEL.md#deepseek-prepaid-wallet).
+Public Android setup requires confirmation from DeepSeek that WardPulse may store
+user-entered keys in Android secure storage, read balances directly and use the intended
+naming. The [Open Platform terms](https://cdn.deepseek.com/policies/en-US/deepseek-open-platform-terms-of-service.html)
+cover credential exposure and brand use. Live account verification requires separate
+authorization and uses a dedicated revocable Platform key to read existing balances.
+See the [credential and request boundary](SECURITY_MODEL.md#deepseek-prepaid-wallet).
+
+### Android synthetic wallet acceptance (HOST)
+
+After the owning run reaches DONE, its processes retire and ownership is confirmed idle,
+qualify the ordinary Debug APK and its Android FFI separately. Build the isolated target
+from `apps/phone_flutter/` with the same qualified JNI inputs:
+
+```sh
+ORG_GRADLE_PROJECT_wardpulseProviderConnectionTest=true \
+  flutter build apk --debug --target=integration_test/provider_connections_test.dart \
+  --dart-define=INTEGRATION_TEST_SHOULD_REPORT_RESULTS_TO_NATIVE=false
+```
+
+Verify the isolated APK's application ID `app.wardpulse.providerconnectiontest`, signer,
+hash and ABI libraries before installing it with `adb install -t -r` on the identified
+emulator. Use fresh storage for the retained failure reproduction and again for the corrected
+`save` phase. If reusing an installation, clear only the verified synthetic package with
+`adb -s "$PHONE_SERIAL" shell pm clear app.wardpulse.providerconnectiontest`. After the
+corrected save report, force-stop only that package and keep its storage for `relaunch`.
+Launch each phase in its own process with `PHASE` set to `save` and then `relaunch`:
+
+```sh
+adb -s "$PHONE_SERIAL" shell am start -W \
+  -n app.wardpulse.providerconnectiontest/app.wardpulse.MainActivity \
+  --es route "/provider-test/$PHASE"
+```
+
+Before each driver attachment, qualify the installed APK and current isolated PID, forward
+its freshly logged VM-service port, and set `WARDPULSE_PROVIDER_VM_URI` to that URL with the
+forwarded port and original authentication path. Set `FLUTTER_TEST_OUTPUTS_DIR` to a separate
+task-owned directory for each phase.
+
+```sh
+flutter drive -d "$PHONE_SERIAL" --target=integration_test/provider_connections_test.dart \
+  --driver=test_driver/provider_connections.dart \
+  --use-existing-app="$WARDPULSE_PROVIDER_VM_URI" --keep-app-running
+```
+
+At `deepseek-save-awaiting-activity-pause` and
+`deepseek-401-awaiting-activity-pause`, send the Activity to the background and resume the
+same Activity within its 25-second barrier. Record continuity and keep the Flutter test's
+two-minute and driver's two-minute-fifteen-second deadlines.
+
+Require framework success and both completed reports with seven ordered cases per phase.
+The driver checks wallet request counts of three and five, and Workspace counts of zero
+and one, respectively. Inspect the original Providers and Dashboard frames in each report.
+Retain redacted evidence, retire the isolated phase processes and forwarding, and restore
+the verified ordinary app to the foreground. The wallet and Workspace transports return
+synthetic responses. Provider networking stays disabled during acceptance.
 
 ## DeepSeek Chat Plan gate
 

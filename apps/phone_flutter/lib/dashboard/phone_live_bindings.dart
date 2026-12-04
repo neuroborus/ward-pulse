@@ -20,6 +20,7 @@ import '../providers/codex_account_store.dart';
 import '../providers/provider_credential_store.dart';
 import 'codex_dashboard_repository.dart';
 import 'dashboard_repository.dart';
+import 'foreground_reporting_check.dart';
 import 'gemini_monitoring_connection.dart';
 import 'live_provider_stack.dart';
 import 'openai_dashboard_repository.dart';
@@ -36,6 +37,7 @@ final class PhoneLiveBindings {
     Set<ProviderConnectionId>? enabledConnections,
     this.cachePlatform = const MethodChannelConnectionCachePlatform(),
     this.geminiMonitoring,
+    this.foregroundReportingChecks = const {},
     Future<void> Function()? retireClaudePlan,
   }) : _retireClaudePlan = retireClaudePlan,
        _enabledConnections = enabledConnections;
@@ -51,6 +53,8 @@ final class PhoneLiveBindings {
   final DashboardRepository repository;
   final ConnectionRejectionNoticeStore rejectionNotices;
   final GeminiMonitoringConnection? geminiMonitoring;
+  final Map<ProviderConnectionId, ForegroundReportingCheck>
+  foregroundReportingChecks;
 
   final Set<ProviderConnectionId>? _enabledConnections;
 
@@ -89,6 +93,7 @@ final class PhoneLiveBindings {
     CursorPlanClient? cursorClient,
     CursorPlatformClient? cursorReportingClient,
     OpenRouterReportingClient? openRouterClient,
+    DeepSeekWalletClient? deepSeekWalletClient,
     GeminiMonitoringAuthorizer? geminiAuthorizer,
     DateTime Function()? clock,
   }) {
@@ -155,6 +160,22 @@ final class PhoneLiveBindings {
       platform: platform,
       readCredentialVersion: () => credentialStore.readVersion(gemini),
     );
+    final foregroundChecks = <ProviderConnectionId, ForegroundReportingCheck>{};
+    final repository = buildLiveProviderStack(
+      clock: clock,
+      caches: caches,
+      anthropicReportingClient: anthropicClient,
+      cursorSessionClient: cursorClient,
+      cursorReportingClient: cursorReportingClient,
+      openRouterReportingClient: openRouterClient,
+      deepSeekWalletClient: deepSeekWalletClient,
+      registerForegroundCheck:
+          (check) => foregroundChecks[check.source] = check,
+      credentialStore: credentialStore,
+      claudeAccountService: claudeAccountService,
+      enabledConnections: routes,
+      openAiAndCodex: openAiAndCodex,
+    );
     return PhoneLiveBindings(
       rejectionNotices: NativeConnectionRejectionNoticeStore(
         platform: platform,
@@ -167,6 +188,7 @@ final class PhoneLiveBindings {
       enabledConnections: routes,
       cachePlatform: platform,
       retireClaudePlan: claudePlanPaused ? claudeStore.retire : null,
+      foregroundReportingChecks: Map.unmodifiable(foregroundChecks),
       geminiMonitoring:
           !kDebugMode || geminiAuthorizer == null
               ? null
@@ -182,18 +204,7 @@ final class PhoneLiveBindings {
       repository: GeminiMonitoringConnection.cachedRepository(
         credentialStore: credentialStore,
         cache: geminiCache,
-        fallback: buildLiveProviderStack(
-          clock: clock,
-          caches: caches,
-          anthropicReportingClient: anthropicClient,
-          cursorSessionClient: cursorClient,
-          cursorReportingClient: cursorReportingClient,
-          openRouterReportingClient: openRouterClient,
-          credentialStore: credentialStore,
-          claudeAccountService: claudeAccountService,
-          enabledConnections: routes,
-          openAiAndCodex: openAiAndCodex,
-        ),
+        fallback: repository,
       ),
     );
   }

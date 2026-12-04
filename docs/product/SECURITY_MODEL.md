@@ -280,15 +280,18 @@ transaction over network waits.
 
 ## DeepSeek Prepaid Wallet
 
-- The staged wallet has neither credential entry nor live transport. Confirm that
-  DeepSeek permits a user-entered key in Android secure storage, direct balance
-  reads, and the intended product naming before registering the route.
-- The proposed setup uses a dedicated revocable API key. A standard DeepSeek key
-  can make billable inference calls. The phone would send it only to
-  `GET https://api.deepseek.com/user/balance`. Keep the key and headers in the phone
-  shell, raw responses out of diagnostics, and normalized balances on the phone.
-  Verify the balance-only read against existing balances with separate authorization.
-  See the [wallet setup gate](PROVIDER_REPORTING.md#wallet-setup-gate).
+- Android Debug stores a user-entered, revocable Platform key in Android secure storage.
+  A standard key retains billable inference authority. WardPulse sends it only as a
+  Bearer credential to `GET https://api.deepseek.com/user/balance`, with bounded reads
+  and redirects disabled. Keep keys, headers and raw responses out of diagnostics,
+  fixtures and Wear output. Normalized wallet amounts stay on the phone.
+- Live checks begin on an explicit save or refresh in Providers. Demo and Mock saves
+  make no live check. Current Activity, Live mode and credential ownership are required
+  for dispatch, retries, cache publication and Providers feedback. Recheck ownership
+  when a queued authentication rejection would persist its notice. Refresh and
+  deletion reconcile sibling sources from cache. See the
+  [wallet setup gate](PROVIDER_REPORTING.md#wallet-setup-gate) for separate live
+  verification and public Android clearance.
 
 ### DeepSeek Chat Plan observation
 

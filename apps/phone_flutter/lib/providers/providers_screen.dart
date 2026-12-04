@@ -36,6 +36,8 @@ class ProvidersScreen extends StatefulWidget {
     required this.onAlertThresholdsChanged,
     this.cursorPlanSignIn,
     this.onSaveReportingCredential,
+    this.foregroundReportingConnections = const {},
+    this.onRefreshReportingConnection,
     this.geminiMonitoringAction,
     this.onGeminiMonitoringChanged,
     this.reportingUpdates = const {},
@@ -58,6 +60,9 @@ class ProvidersScreen extends StatefulWidget {
   final VoidCallback? onGeminiMonitoringChanged;
   final Future<void> Function(ProviderConnectionId, CredentialChange)?
   onSaveReportingCredential;
+  final Set<ProviderConnectionId> foregroundReportingConnections;
+  final Future<void> Function(ProviderConnectionId)?
+  onRefreshReportingConnection;
   final Map<ProviderConnectionId, ConnectionReportingUpdate> reportingUpdates;
 
   /// The repository's complete publication gate, including native atomic proof.
@@ -756,8 +761,16 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
     final update = _currentUpdates[connection.id];
     final outcome = update?.outcome;
     final readFailed = _readFailures.contains(connection.id.storageKey);
-    final checking = update?.checking == true;
     final synthetic = widget.mockDataEnabled || widget.demoDataEnabled;
+    final foreground = widget.foregroundReportingConnections.contains(
+      connection.id,
+    );
+    final saving =
+        _saving.contains(connection.id) ||
+        widget.savingConnections.contains(connection.id);
+    final checking =
+        update?.checking == true || (foreground && saving && !synthetic);
+    final refresh = widget.onRefreshReportingConnection;
     final syntheticMode = widget.demoDataEnabled ? 'Demo mode' : 'Mock data';
     final status =
         readFailed
@@ -788,6 +801,14 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
             : null;
     final controls = _rowControls(
       connection: connection,
+      leading: [
+        if (foreground && refresh != null && hasSecret == true && !synthetic)
+          IconButton(
+            tooltip: 'Refresh',
+            onPressed: checking ? null : () => refresh(connection.id),
+            icon: const Icon(Icons.refresh),
+          ),
+      ],
       status:
           hasSecret == null
               ? const RowProgress()
@@ -813,10 +834,7 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
       status: controls.status,
       actions: controls.actions,
       onTap:
-          hasSecret == null ||
-                  checking ||
-                  _saving.contains(connection.id) ||
-                  widget.savingConnections.contains(connection.id)
+          hasSecret == null || checking || saving
               ? null
               : () => _editSecret(connection),
     );

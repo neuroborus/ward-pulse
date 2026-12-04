@@ -164,6 +164,7 @@ abstract final class ProviderConnections {
   static const cursorPlan = ProviderConnectionId.cursorPlan;
   static const cursorPlatform = ProviderConnectionId.cursorPlatform;
   static const openRouterPlatform = ProviderConnectionId.openRouterPlatform;
+  static const deepSeekPlatform = ProviderConnectionId.deepSeekPlatform;
 }
 
 final class ProviderConnection {
@@ -291,6 +292,19 @@ List<ProviderConnection> providerConnectionCatalog({
             'and enter it with that workspace’s ID. The key is encrypted on '
             'this phone and sent only to OpenRouter.',
       ),
+    if (debugMode)
+      ProviderConnection(
+        id: ProviderConnections.deepSeekPlatform,
+        title: 'Platform wallet',
+        subtitle: 'Experimental · prepaid balance',
+        secretHint: 'Platform API key',
+        displayName:
+            platformLabels[ProviderConnections.deepSeekPlatform.storageKey],
+        credentialGuidance:
+            'Create a dedicated, revocable DeepSeek Platform key. It can '
+            'make billable inference calls. WardPulse encrypts it on this '
+            'phone and uses it only to read your DeepSeek balance.',
+      ),
   ];
 }
 
@@ -306,6 +320,7 @@ Set<ProviderConnectionId> livePhoneConnections({
   ProviderConnections.cursorPlan,
   ProviderConnections.cursorPlatform,
   if (debugMode) ProviderConnections.openRouterPlatform,
+  if (debugMode) ProviderConnections.deepSeekPlatform,
 ]);
 
 /// The family a snapshot's provider belongs to, or `null` for one this build

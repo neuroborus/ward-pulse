@@ -215,6 +215,14 @@ final class MergingConnectionRepository extends DashboardRepository {
         }
         return _failed(failure, null);
       }
+      final activity = foregroundActivity;
+      if (activity != null) {
+        if (read == null ||
+            foregroundCredential?.sameCache(read.version) != true) {
+          throw ConnectionFetchRetired(id.storageKey);
+        }
+        await activity.confirm();
+      }
       if (secret == null) {
         if (readObservation.unprovenAbsence)
           throw ConnectionFetchRetired(id.storageKey);
@@ -252,10 +260,9 @@ final class MergingConnectionRepository extends DashboardRepository {
           );
           try {
             return await loadCredentialReport!(secret!, () async {
-              if (foregroundActivity case final activity?) {
+              if (activity != null) {
                 if (revision != _cacheRevision ||
                     version == null ||
-                    foregroundCredential?.sameCache(version) != true ||
                     access is! ConnectionCredentialStorage) {
                   throw ConnectionFetchRetired(id.storageKey);
                 }
@@ -271,13 +278,21 @@ final class MergingConnectionRepository extends DashboardRepository {
               }
             });
           } on ProviderReportingException catch (error) {
+            if (activity != null) await activity.confirm();
             if (error.failure == ProviderReportingFailure.authentication &&
                 version != null) {
               if (access case final ConnectionRejectionRecorder recorder) {
-                if (!await _current(id, revision, version, access) ||
-                    !await recorder.rejectAuthentication(version)) {
-                  throw StateError('Connection changed during refresh.');
+                if (!await _current(id, revision, version, access)) {
+                  throw ConnectionFetchRetired(id.storageKey);
                 }
+                final recorded =
+                    activity != null && access is ConnectionCredentialStorage
+                        ? await access.recordRejection(
+                          version,
+                          activity: activity,
+                        )
+                        : await recorder.rejectAuthentication(version);
+                if (!recorded) throw ConnectionFetchRetired(id.storageKey);
               }
             }
             rethrow;

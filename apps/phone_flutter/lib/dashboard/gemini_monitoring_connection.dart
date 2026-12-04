@@ -65,33 +65,6 @@ final class GeminiMonitoringAction extends Action<GeminiMonitoringIntent> {
   }) => _connection._run(intent, onSelectionCommitted);
 }
 
-abstract interface class GeminiMonitoringActivity {
-  Future<String?> begin();
-  Future<bool> isCurrent(String ticket);
-  Future<void> end(String ticket);
-}
-
-final class MethodChannelGeminiMonitoringActivity
-    implements GeminiMonitoringActivity {
-  const MethodChannelGeminiMonitoringActivity();
-
-  static const _channel = MethodChannel('app.wardpulse/gemini_monitoring');
-
-  @override
-  Future<String?> begin() => _channel.invokeMethod<String>('begin');
-  @override
-  Future<bool> isCurrent(String ticket) async {
-    try {
-      return await _channel.invokeMethod<bool>('valid', ticket) == true;
-    } on MissingPluginException {
-      return false;
-    }
-  }
-
-  @override
-  Future<void> end(String ticket) => _channel.invokeMethod<void>('end', ticket);
-}
-
 /// Staged setup and refresh entry points for an explicit foreground action.
 /// Normal dashboard repositories use [cachedRepository].
 final class GeminiMonitoringConnection {
@@ -100,8 +73,7 @@ final class GeminiMonitoringConnection {
     required ConnectionSnapshotCache cache,
     required GeminiMonitoringAuthorizer authorize,
     required DataModeAuthority modeAuthority,
-    GeminiMonitoringActivity activity =
-        const MethodChannelGeminiMonitoringActivity(),
+    ForegroundActivity activity = const MethodChannelForegroundActivity(),
     GeminiMonitoringClient? client,
   }) : _credentialStore = credentialStore,
        _access = credentialStore.credentialAccess(source)!,
@@ -133,7 +105,7 @@ final class GeminiMonitoringConnection {
   final ConnectionSnapshotCache _cache;
   final GeminiMonitoringAuthorizer _authorize;
   final DataModeAuthority _modeAuthority;
-  final GeminiMonitoringActivity _activity;
+  final ForegroundActivity _activity;
   final GeminiMonitoringClient _client;
 
   /// Only the staged Providers controls dispatch this action.
@@ -144,7 +116,7 @@ final class GeminiMonitoringConnection {
     VoidCallback? onSelectionCommitted,
   ) async {
     final intent = receipt?.consume(
-      allowTestReceipt: _activity is! MethodChannelGeminiMonitoringActivity,
+      allowTestReceipt: _activity is! MethodChannelForegroundActivity,
     );
     if (intent == null ||
         AutomaticPollContext.current != null ||

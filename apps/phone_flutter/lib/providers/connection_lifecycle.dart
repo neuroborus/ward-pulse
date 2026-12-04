@@ -736,10 +736,17 @@ final class ConnectionCredentialStorage
     String value,
     CredentialVersion ticket, {
     ForegroundActivityProof? activity,
+  }) async =>
+      await _completeReconnect(value, ticket, activity: activity) != null;
+
+  Future<CredentialVersion?> _completeReconnect(
+    String value,
+    CredentialVersion ticket, {
+    ForegroundActivityProof? activity,
   }) async {
     final identity = _identity(value);
     final lease = await _begin('complete', ticket);
-    if (lease['accepted'] != true) return false;
+    if (lease['accepted'] != true) return null;
     var finished = false;
     try {
       await _storage.write(key: lease['writeSlot']! as String, value: value);
@@ -754,7 +761,7 @@ final class ConnectionCredentialStorage
       if (state['activityRetired'] == true) {
         throw const ForegroundActivityRetired();
       }
-      return true;
+      return CredentialVersion.fromMap(state);
     } finally {
       if (!finished) await _release(lease);
     }
@@ -789,11 +796,12 @@ final class ConnectionCredentialStorage
     await _release(await _begin('retireClaudePlan'));
   }
 
-  Future<void> write(String value) async {
+  Future<CredentialVersion> write(String value) async {
     final ticket = await beginReconnect();
     try {
-      if (!await completeReconnect(value, ticket))
-        throw StateError('Credential change superseded.');
+      final committed = await _completeReconnect(value, ticket);
+      if (committed == null) throw StateError('Credential change superseded.');
+      return committed;
     } catch (_) {
       await cancelReconnect(ticket);
       rethrow;
@@ -825,11 +833,18 @@ final class ConnectionCredentialStorage
   Future<bool> recordRejection(
     CredentialVersion expected, {
     bool removeCredential = false,
+    ForegroundActivityProof? activity,
   }) async {
+    if (activity != null) await activity.confirm();
     final lease = await _begin(
       removeCredential ? 'rejectDelete' : 'reject',
       expected,
+      null,
+      activity?.ticket,
     );
+    if (lease['activityRetired'] == true) {
+      throw const ForegroundActivityRetired();
+    }
     if (lease['accepted'] != true) return false;
     if (removeCredential) await _deleteRetired(lease);
     return true;

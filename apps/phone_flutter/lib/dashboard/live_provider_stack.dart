@@ -15,6 +15,7 @@ import 'claude_dashboard_repository.dart';
 import 'dashboard_load.dart';
 import 'dashboard_models.dart';
 import 'dashboard_repository.dart';
+import 'foreground_reporting_check.dart';
 import 'merging_connection_repository.dart';
 import 'connection_snapshot_cache.dart';
 
@@ -35,6 +36,8 @@ DashboardRepository buildLiveProviderStack({
   CursorPlatformClient? cursorReportingClient,
   CursorPlanClient? cursorSessionClient,
   OpenRouterReportingClient? openRouterReportingClient,
+  DeepSeekWalletClient? deepSeekWalletClient,
+  void Function(ForegroundReportingCheck)? registerForegroundCheck,
   ReportNormalizer normalizeAnthropicReport = normalizeAnthropicReportJson,
   ReportNormalizer normalizeCursorPlatformReport =
       normalizeCursorPlatformReportJson,
@@ -209,7 +212,7 @@ DashboardRepository buildLiveProviderStack({
 
   late final openRouterClient =
       openRouterReportingClient ?? OpenRouterReportingClient();
-  return connect(
+  final openRouter = connect(
     connection: ProviderConnections.openRouterPlatform,
     fallback: cursor,
     normalizeReport: normalizeOpenRouterPlatformReportJson,
@@ -229,4 +232,33 @@ DashboardRepository buildLiveProviderStack({
       });
     },
   );
+
+  const deepSeek = ProviderConnections.deepSeekPlatform;
+  final walletCache = caches[deepSeek.storageKey];
+  if (!routes.contains(deepSeek) ||
+      walletCache == null ||
+      credentialStore is! SecureProviderCredentialStore) {
+    return openRouter;
+  }
+  late final walletClient = deepSeekWalletClient ?? DeepSeekWalletClient();
+  final wallet = ForegroundReportingCheck(
+    source: deepSeek,
+    credentialStore: credentialStore,
+    cache: walletCache,
+    normalizeReport: normalizeDeepSeekPlatformReportJson,
+    logger: logger,
+    loadReport: (key, confirmCurrent) async {
+      final balance = await walletClient.fetchBalance(
+        apiKey: key,
+        confirmCurrent: confirmCurrent,
+      );
+      return jsonEncode({
+        'accountId': 'deepseek-local',
+        'retrievedAtMicros': now().microsecondsSinceEpoch,
+        'balanceJson': balance,
+      });
+    },
+  );
+  registerForegroundCheck?.call(wallet);
+  return wallet.cachedRepository(openRouter, mergeSnapshots: mergeSnapshots);
 }

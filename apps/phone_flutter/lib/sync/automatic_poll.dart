@@ -45,6 +45,12 @@ final class AutomaticPollContext {
   final samples = <String, int>{};
   bool get whollySkipped => skipped.isNotEmpty && attempted.isEmpty;
 
+  /// An established widget can keep its frame when an automatic report is
+  /// due later. Foreground-only cache reads have no automatic deadline.
+  bool get allAutomaticReportsDeferred =>
+      attempted.isEmpty &&
+      skipped.values.any((reading) => reading.nextEligible != null);
+
   static Future<Duration> _savedInterval() async =>
       (await SecureRefreshIntervalPreferenceStore().read()).interval;
 

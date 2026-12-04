@@ -12,8 +12,8 @@ class MainActivity : FlutterActivity() {
     private var pendingWatchRefresh: PendingWatchRefresh? = null
     private var watchRefreshReady = false
     private var navigationChannel: MethodChannel? = null
-    private var monitoringChannel: MethodChannel? = null
-    private var monitoringTicket: String? = null
+    private var foregroundChannel: MethodChannel? = null
+    private var foregroundTicket: String? = null
     private var resumed = false
     private val dashboardLaunch = DashboardLaunchRequest()
 
@@ -23,24 +23,24 @@ class MainActivity : FlutterActivity() {
             flutterEngine.plugins.add(CursorSignInPlugin(flutterEngine))
         }
 
-        monitoringChannel = MethodChannel(
+        foregroundChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
-            "app.wardpulse/gemini_monitoring",
+            "app.wardpulse/foreground_activity",
         ).also { channel ->
             channel.setMethodCallHandler { call, result ->
                 when (call.method) {
                     "begin" -> {
-                        val ticket = if (resumed && monitoringTicket == null) {
-                            ForegroundActivityTicket.begin().also { monitoringTicket = it }
+                        val ticket = if (resumed && foregroundTicket == null) {
+                            ForegroundActivityTicket.begin().also { foregroundTicket = it }
                         } else {
                             null
                         }
                         result.success(ticket)
                     }
                     "valid" ->
-                        result.success(resumed && monitoringTicket != null && call.arguments == monitoringTicket)
+                        result.success(resumed && foregroundTicket != null && call.arguments == foregroundTicket)
                     "end" -> {
-                        if (call.arguments == monitoringTicket) retireMonitoring()
+                        if (call.arguments == foregroundTicket) retireForegroundTicket()
                         result.success(null)
                     }
                     else -> result.notImplemented()
@@ -100,19 +100,19 @@ class MainActivity : FlutterActivity() {
 
     override fun onPause() {
         resumed = false
-        retireMonitoring()
+        retireForegroundTicket()
         super.onPause()
     }
 
-    private fun retireMonitoring() {
-        monitoringTicket?.let(ForegroundActivityTicket::end)
-        monitoringTicket = null
+    private fun retireForegroundTicket() {
+        foregroundTicket?.let(ForegroundActivityTicket::end)
+        foregroundTicket = null
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
-        monitoringChannel?.setMethodCallHandler(null)
-        monitoringChannel = null
-        retireMonitoring()
+        foregroundChannel?.setMethodCallHandler(null)
+        foregroundChannel = null
+        retireForegroundTicket()
         watchRefreshChannel?.setMethodCallHandler(null)
         watchRefreshChannel = null
         watchRefreshReady = false

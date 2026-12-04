@@ -336,7 +336,8 @@ Future<ProviderSyncWork?> loadProviderSyncWork(
       // An upgrade, a mode return or a widget still owed a frame publishes
       // the retained input once, even when cadence skipped every provider.
       if (!accepted ||
-          (poll.whollySkipped && await publication.isEstablished())) {
+          (poll.allAutomaticReportsDeferred &&
+              await publication.isEstablished())) {
         return;
       }
       final preferenceStore = widgetStore ?? SecurePhoneWidgetPreferenceStore();

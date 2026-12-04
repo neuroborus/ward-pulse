@@ -913,7 +913,12 @@ public final class ConnectionCacheEngine {
             if (pending.expected != null && !matches) {
                 pending.success.accept(Collections.singletonMap("accepted", false)); next(connection); return;
             }
-            if (rejection) reject(state);
+            if (rejection) {
+                if (pending.activityCurrent != null && !pending.activityCurrent.getAsBoolean()) {
+                    pending.success.accept(Collections.singletonMap("activityRetired", true)); next(connection); return;
+                }
+                reject(state);
+            }
             if ("reject".equals(pending.action)) {
                 persistNotice(connection, state);
                 pending.success.accept(Collections.singletonMap("accepted", true)); next(connection); return;

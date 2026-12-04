@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 /** Runs the production transaction engine with an ordinary durable map backend. */
@@ -1097,6 +1098,26 @@ public final class ConnectionCacheEngineTest {
     static void rejectionOwnership() {
         Disk disk = new Disk(); ConnectionCacheEngine engine = new ConnectionCacheEngine(disk);
         Map<String, String> v = version(login(engine));
+        check(engine.writeSnapshot(C, v, "retained", 10), "Warm report is stored.");
+        Map<String, Object> notice = engine.readNotice(C);
+        Map<String, Object> activityBlock = acquire(engine, "reader", "read", null);
+        AtomicBoolean activityCurrent = new AtomicBoolean(true);
+        AtomicReference<Map<String, Object>> activityFetch = new AtomicReference<>(), declined = new AtomicReference<>();
+        engine.acquireFetch("foreground", C, activityFetch::set);
+        String activityFetchTicket = (String)activityFetch.get().get("fetchTicket");
+        check(engine.admitForegroundDispatch("foreground", C, activityFetchTicket, v, activityCurrent::get),
+            "The original Activity can dispatch this fetch.");
+        engine.acquire("foreground", C, "reject", v, activityFetchTicket, null, null, activityCurrent::get,
+            declined::set, error -> { throw new RuntimeException(error); });
+        check(declined.get() == null, "Rejection waits for the held credential lease.");
+        activityCurrent.set(false);
+        finish(engine, "reader", activityBlock, "release");
+        check(Map.of("activityRetired", true).equals(declined.get()), "Retired Activity cannot record the queued rejection.");
+        check(engine.validFetch("foreground", C, activityFetchTicket), "The fetch still owns its ticket.");
+        check(engine.valid(C, v) && notice.equals(engine.readNotice(C)) && "retained".equals(engine.readSnapshot(C, v)),
+            "Declining the rejection keeps the credential, notice and retained report.");
+        engine.releaseFetch("foreground", C, activityFetchTicket);
+
         Map<String, Object> held = acquire(engine, "reader", "read", null);
         AtomicReference<Map<String, Object>> fetch = new AtomicReference<>(), result = new AtomicReference<>();
         engine.acquireFetch("gone", C, fetch::set);
