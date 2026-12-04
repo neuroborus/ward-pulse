@@ -38,6 +38,9 @@ use ward_pulse_providers::openai::plan::{
     codex_provider_snapshot_from_report_json, CodexReportError,
 };
 use ward_pulse_providers::openai::{openai_provider_snapshot_from_report_json, OpenAiReportError};
+use ward_pulse_providers::openrouter::plan::{
+    openrouter_plan_snapshot_from_report_json, OpenRouterPlanError,
+};
 use ward_pulse_providers::openrouter::platform::{
     openrouter_platform_snapshot_from_report_json, OpenRouterReportError,
 };
@@ -60,6 +63,7 @@ enum DashboardSnapshotJsonError {
     GooglePlan(GooglePlanReportError),
     OpenAi(OpenAiReportError),
     OpenRouter(OpenRouterReportError),
+    OpenRouterPlan(OpenRouterPlanError),
     EmptySnapshots,
     Deserialize(serde_json::Error),
     Serialize(serde_json::Error),
@@ -105,6 +109,12 @@ impl fmt::Display for DashboardSnapshotJsonError {
             Self::OpenAi(error) => {
                 write!(formatter, "failed to normalize OpenAI report: {error}")
             }
+            Self::OpenRouterPlan(error) => {
+                write!(
+                    formatter,
+                    "failed to normalize OpenRouter Plan report: {error}"
+                )
+            }
             Self::OpenRouter(error) => {
                 write!(formatter, "failed to normalize OpenRouter report: {error}")
             }
@@ -143,6 +153,7 @@ impl StdError for DashboardSnapshotJsonError {
             Self::GooglePlan(error) => Some(error),
             Self::OpenAi(error) => Some(error),
             Self::OpenRouter(error) => Some(error),
+            Self::OpenRouterPlan(error) => Some(error),
             Self::EmptySnapshots => None,
             Self::Deserialize(error)
             | Self::Serialize(error)
@@ -216,6 +227,15 @@ fn cursor_platform_dashboard_snapshot_json(
 ) -> Result<String, DashboardSnapshotJsonError> {
     let report = cursor_platform_snapshot_from_report_json(report_json)
         .map_err(DashboardSnapshotJsonError::CursorPlatform)?;
+
+    dashboard_json(report.generated_at, vec![report.provider_snapshot])
+}
+
+fn openrouter_plan_dashboard_snapshot_json(
+    report_json: &str,
+) -> Result<String, DashboardSnapshotJsonError> {
+    let report = openrouter_plan_snapshot_from_report_json(report_json)
+        .map_err(DashboardSnapshotJsonError::OpenRouterPlan)?;
 
     dashboard_json(report.generated_at, vec![report.provider_snapshot])
 }
@@ -568,6 +588,20 @@ pub unsafe extern "C" fn ward_pulse_cursor_platform_dashboard_snapshot_result_js
     })
 }
 
+/// Normalizes an OpenRouter current-key report and returns a JSON result envelope.
+///
+/// # Safety
+///
+/// `report_json` must be a non-null pointer to a valid, null-terminated UTF-8 string.
+#[no_mangle]
+pub unsafe extern "C" fn ward_pulse_openrouter_plan_dashboard_snapshot_result_json(
+    report_json: *const c_char,
+) -> *mut c_char {
+    transform_report_json(report_json, |json| {
+        snapshot_result_json(openrouter_plan_dashboard_snapshot_json(json))
+    })
+}
+
 /// Normalizes scoped OpenRouter workspace activity and returns a JSON result envelope.
 ///
 /// # Safety
@@ -748,7 +782,7 @@ mod tests {
         use ward_pulse_core::model::{ProviderConnectionId, SourceOrigin};
 
         type Normalizer = unsafe extern "C" fn(*const c_char) -> *mut c_char;
-        let cases: [(ProviderConnectionId, &str, &str, Normalizer, Value); 11] = [
+        let cases: [(ProviderConnectionId, &str, &str, Normalizer, Value); 12] = [
             (
                 ProviderConnectionId::OpenAiPlan,
                 "codex",
@@ -814,6 +848,20 @@ mod tests {
                     "todayStartMs": 1_784_419_200_000_i64, "weekStartMs": 1_783_900_800_000_i64, "monthStartMs": 1_782_864_000_000_i64,
                     "dailyUsagePages": [include_str!("../../../fixtures/providers/cursor/daily_usage.json")],
                     "billingItemPages": [include_str!("../../../fixtures/providers/cursor/billing_items.json")]
+                }),
+            ),
+            (
+                ProviderConnectionId::OpenRouterPlan,
+                "openrouter",
+                "openrouter-plan-local",
+                ward_pulse_openrouter_plan_dashboard_snapshot_result_json,
+                json!({
+                    "accountId": "openrouter-plan-local",
+                    "requestedAtMicros": 1_709_251_200_000_000_i64,
+                    "retrievedAtMicros": 1_709_251_200_123_456_i64,
+                    "keyJson": json!({"data": {"free_model_daily_requests": {
+                        "used": 53, "limit": 50, "remaining": 0
+                    }}}).to_string(),
                 }),
             ),
             (
@@ -931,6 +979,7 @@ mod tests {
                     "cursor-plan-other",
                     "cursor-on-demand",
                 ],
+                ProviderConnectionId::OpenRouterPlan => &["free-model-daily-requests"],
                 ProviderConnectionId::GoogleGeminiAppsPlan => &["five-hour", "weekly"],
                 ProviderConnectionId::GoogleAntigravityPlan => &["weekly"],
                 _ => &[],
@@ -1463,8 +1512,7 @@ mod tests {
             envelope,
             json!({"status": "success", "budgetDeclarationsJson": envelope["budgetDeclarationsJson"]})
         );
-        assert_eq!(declarations.as_object().unwrap().len(), 12);
-        for (key, periods, coverage, floor) in [
+        let expected = [
             ("openai.plan", json!([]), "currentDay", Some(300)),
             (
                 "openai.platform",
@@ -1486,6 +1534,7 @@ mod tests {
                 "currentDay",
                 Some(300),
             ),
+            ("openrouter.plan", json!([]), "currentDay", None),
             ("openrouter.platform", json!([]), "currentDay", Some(300)),
             ("google.gemini-apps.plan", json!([]), "currentDay", None),
             ("google.antigravity.plan", json!([]), "currentDay", None),
@@ -1497,7 +1546,9 @@ mod tests {
                 "currentDay",
                 None,
             ),
-        ] {
+        ];
+        assert_eq!(declarations.as_object().unwrap().len(), expected.len());
+        for (key, periods, coverage, floor) in expected {
             let entry = &declarations[key];
             assert_eq!(entry["periods"], periods, "{key}");
             assert_eq!(entry["spendCoverage"], coverage, "{key}");
@@ -1544,6 +1595,13 @@ mod tests {
         for key in ["google.gemini-apps.plan", "google.antigravity.plan"] {
             assert_eq!(declarations[key]["supportsPlanAllowances"], true);
         }
+        let counts = &declarations["openrouter.plan"];
+        assert_eq!(
+            counts["phoneDailyCountAllowanceId"],
+            "free-model-daily-requests"
+        );
+        assert_eq!(counts["planAllowanceIds"], json!([]));
+        assert_eq!(counts["supportsPlanAllowances"], false);
         let wallet = &declarations["deepseek.platform"];
         assert_eq!(wallet["supportsPrepaidWallet"], true);
         assert_eq!(wallet["purchasedAllowance"], json!({"kind": "none"}));

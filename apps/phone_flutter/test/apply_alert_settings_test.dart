@@ -269,33 +269,43 @@ void main() {
     },
   );
 
-  test('reserved Plan sources apply no saved rules or limits', () {
-    const rules = ConnectionAlertThresholds(
-      plan: AlertPercentThreshold(at: 20),
-      today: AlertPercentThreshold(at: 20),
-      budget: ConnectionBudget(today: 3000),
-    );
-    final accounts = [
-      for (final provider in ['openrouter', 'deepseek'])
-        freshnessAccount(
-          provider,
-          '$provider.plan',
-          allowances: [freshnessAllowance('weekly')],
+  test(
+    'count-only and reserved Plan sources apply no saved rules or limits',
+    () {
+      const rules = ConnectionAlertThresholds(
+        plan: AlertPercentThreshold(at: 20),
+        today: AlertPercentThreshold(at: 20),
+        budget: ConnectionBudget(today: 3000),
+      );
+      final accounts = [
+        for (final provider in ['openrouter', 'deepseek'])
+          freshnessAccount(
+            provider,
+            '$provider.plan',
+            allowances: [
+              freshnessAllowance(
+                provider == 'openrouter'
+                    ? 'free-model-daily-requests'
+                    : 'weekly',
+                usedPercent: 90,
+              ),
+            ],
+          ),
+      ];
+      final applied = applyUserAlertSettings(
+        freshnessSnapshot(accounts),
+        const AlertThresholdPreferences(
+          connections: {'openrouter.plan': rules, 'deepseek.plan': rules},
         ),
-    ];
-    final applied = applyUserAlertSettings(
-      freshnessSnapshot(accounts),
-      const AlertThresholdPreferences(
-        connections: {'openrouter.plan': rules, 'deepseek.plan': rules},
-      ),
-    );
-    expect(
-      applied.accounts.map((account) => account.toJson()),
-      accounts.map((account) => account.toJson()),
-    );
-    expect(applied.alertConditions, isEmpty);
-    expect(applied.alerts, isEmpty);
-  });
+      );
+      expect(
+        applied.accounts.map((account) => account.toJson()),
+        accounts.map((account) => account.toJson()),
+      );
+      expect(applied.alertConditions, isEmpty);
+      expect(applied.alerts, isEmpty);
+    },
+  );
 
   test(
     'legacy monthly display metadata does not change alert or history ownership',

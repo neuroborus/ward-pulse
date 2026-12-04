@@ -152,7 +152,12 @@
           "usedPercent": { "type": ["number", "null"], "minimum": 0 },
           "remaining": {
             "anyOf": [
-              { "$ref": "dashboard_snapshot.schema.json#/$defs/quantity" },
+              {
+                "allOf": [
+                  { "$ref": "dashboard_snapshot.schema.json#/$defs/quantity" },
+                  { "properties": { "unit": { "enum": ["tokens", "credits"] } } }
+                ]
+              },
               { "type": "null" }
             ]
           },

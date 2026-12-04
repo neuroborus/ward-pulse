@@ -17,6 +17,7 @@ void main() {
     final sourceKeys = [
       for (final connection in providerConnectionCatalog(debugMode: false))
         connection.id.storageKey,
+      ProviderConnectionId.openRouterPlan.storageKey,
       ProviderConnectionId.openRouterPlatform.storageKey,
       ProviderConnectionId.googleGeminiAppsPlan.storageKey,
       ProviderConnectionId.googleAntigravityPlan.storageKey,
@@ -63,6 +64,7 @@ void main() {
           actual.supportsPlanAllowances,
           actual.supportsPurchasedAllowances,
           actual.supportsPrepaidWallet,
+          actual.phoneDailyCountAllowanceId,
           actual.monthlyPurchasedAllowance,
           actual.supportsUsageBuckets,
           actual.supportsBucketCost,
@@ -76,6 +78,7 @@ void main() {
           expected.supportsPlanAllowances,
           expected.supportsPurchasedAllowances,
           expected.supportsPrepaidWallet,
+          expected.phoneDailyCountAllowanceId,
           expected.monthlyPurchasedAllowance,
           expected.supportsUsageBuckets,
           expected.supportsBucketCost,

@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ward_pulse_bindings/ward_pulse_bindings.dart'
+    show normalizeOpenRouterPlanReportJson;
 import 'package:ward_pulse_phone/app/ward_pulse_app.dart';
 import 'package:ward_pulse_phone/dashboard/apply_alert_settings.dart';
 import 'package:ward_pulse_phone/dashboard/dashboard_models.dart';
@@ -33,6 +35,7 @@ import 'package:ward_pulse_phone/providers/alert_threshold_dialogs.dart';
 import 'package:ward_pulse_phone/providers/provider_connection_row.dart';
 import 'package:ward_pulse_phone/providers/providers_screen.dart';
 import 'package:ward_pulse_phone/providers/provider_credential_store.dart';
+import 'package:ward_pulse_phone/providers/scoped_reporting_credential.dart';
 import 'package:ward_pulse_phone/settings/alert_threshold_preferences.dart';
 import 'package:ward_pulse_phone/settings/alert_notification_preferences.dart';
 import 'package:ward_pulse_phone/settings/notification_permission_preferences.dart';
@@ -77,6 +80,173 @@ void main() {
       await bridge.reset();
       await bridge.invoke('authority', 'initializeMode', {});
     });
+
+    for (final (label, automatic) in [
+      ('a due tick', true),
+      ('a Wear refresh tap', false),
+    ]) {
+      testWidgets(
+        '$label refreshes Workspace during a held OpenRouter Plan check',
+        (tester) async {
+          await tester.runAsync(() async {
+            const plan = ProviderConnections.openRouterPlan;
+            const workspace = ProviderConnections.openRouterPlatform;
+            const scope = 'workspace-example';
+            const activity = MethodChannel('app.wardpulse/foreground_activity');
+            const ticket = 'plan-activity';
+            const deadline = Duration(seconds: 10);
+            var now = DateTime.utc(2026, 12, 4, 12);
+            final planSent = Completer<void>();
+            final planReply = Completer<ProviderStreamResponse>();
+            final requests = <String>[];
+            final transport = _OpenRouterPollTransport((uri) async {
+              requests.add(uri.path);
+              if (uri.path == '/api/v1/key') {
+                if (!planSent.isCompleted) planSent.complete();
+                return planReply.future;
+              }
+              final body = jsonEncode({
+                'data': [
+                  {
+                    'date': '2026-12-03',
+                    'workspace_id': scope,
+                    'model': 'example/model',
+                    'requests': now.hour,
+                  },
+                ],
+              });
+              return (
+                statusCode: 200,
+                headers: const <String, String>{},
+                body: Stream.value(utf8.encode(body)),
+              );
+            });
+            final platform = bridge.platform('foreground');
+            final authority = MethodChannelDataModeAuthority(
+              platform: platform,
+            );
+            final http = ProviderReportingHttp(transport: transport);
+            final live = PhoneLiveBindings.create(
+              secureStorage: FakeSecureStorage(),
+              cachePlatform: platform,
+              clock: () => now,
+              openRouterPlanClient: OpenRouterPlanClient(http: http),
+              openRouterClient: OpenRouterReportingClient(http: http),
+            );
+            final scheduler = _ManualProviderSyncScheduler();
+            final watch = _FakeWatchSyncService();
+            final initial = Completer<void>();
+            final refreshed = Completer<void>();
+            watch.onSync = (snapshot) {
+              final requests =
+                  snapshot.accounts
+                      .where((account) => account.source == workspace)
+                      .singleOrNull
+                      ?.buckets
+                      .singleOrNull
+                      ?.requests;
+              if (requests == 12 && !initial.isCompleted) initial.complete();
+              if (requests == 13 && !refreshed.isCompleted)
+                refreshed.complete();
+            };
+            Future<void> setNativeClock() async {
+              await bridge.invoke('test', 'setClock', {
+                'value': now.millisecondsSinceEpoch,
+              });
+            }
+
+            final messenger = tester.binding.defaultBinaryMessenger;
+            messenger.setMockMethodCallHandler(activity, (call) async {
+              return switch (call.method) {
+                'begin' => ticket,
+                'valid' => call.arguments == ticket,
+                'end' => null,
+                _ => throw StateError('Unexpected Activity method'),
+              };
+            });
+            Future<void>? checking;
+            try {
+              await bridge.invoke('test', 'setActivity', {'ticket': ticket});
+              await setNativeClock();
+              await live.credentialStore.writeSecret(
+                plan,
+                'synthetic-plan-key',
+              );
+              await live.credentialStore.writeSecret(
+                workspace,
+                const ScopedReportingCredential(
+                  scope: scope,
+                  secret: 'synthetic-workspace-key',
+                ).encode(),
+              );
+              await tester.pumpWidget(
+                WardPulseApp(
+                  clock: () => now,
+                  repository: live.repository,
+                  credentialStore: live.credentialStore,
+                  enabledConnections: live.enabledConnections,
+                  foregroundReportingChecks: live.foregroundReportingChecks,
+                  syncScheduler: scheduler,
+                  watchSyncService: watch,
+                  scheduleHeadlessSync: (_) async {},
+                  modeAuthority: authority,
+                ),
+              );
+              await initial.future.timeout(deadline);
+              await tester.tap(find.text('Providers'));
+              await tester.pump();
+              final navigation = tester.widget<NavigationBar>(
+                find.byType(NavigationBar),
+              );
+              expect(
+                navigation.destinations[navigation.selectedIndex],
+                isA<NavigationDestination>().having(
+                  (destination) => destination.label,
+                  'label',
+                  'Providers',
+                ),
+              );
+              final providers = find.byType(ProvidersScreen);
+              expect(providers, findsOneWidget);
+              final screen = tester.widget<ProvidersScreen>(providers);
+              final refresh = screen.onRefreshReportingConnection;
+              expect(refresh, isNotNull);
+              checking = refresh!(plan);
+              await planSent.future.timeout(deadline);
+
+              now = now.add(const Duration(hours: 1));
+              await setNativeClock();
+              if (automatic) {
+                scheduler.tick();
+              } else {
+                watch.receive!(_legacyWatchIntent(await authority.read()));
+              }
+              await refreshed.future.timeout(deadline);
+              expect(requests, [
+                '/api/v1/activity',
+                '/api/v1/key',
+                '/api/v1/activity',
+              ]);
+              if (!automatic) expect(watch.anchors.last, now);
+            } finally {
+              planReply.complete((
+                statusCode: 200,
+                headers: const <String, String>{},
+                body: Stream.value(utf8.encode('{"data":{}}')),
+              ));
+              try {
+                await checking;
+              } finally {
+                await tester.pumpWidget(const SizedBox());
+                messenger.setMockMethodCallHandler(activity, null);
+                await scheduler.dispose();
+              }
+            }
+          });
+        },
+        timeout: const Timeout(Duration(seconds: 60)),
+      );
+    }
 
     testWidgets(
       'paused Claude stays out of manual, scheduled, and Wear-request refreshes',
@@ -2507,6 +2677,52 @@ void main() {
       scrollable: find.byType(Scrollable).first,
     );
     expect(find.widgetWithText(ListTile, 'Help'), findsOneWidget);
+  });
+
+  testWidgets('Settings keeps a phone-only fault out of Watch health', (
+    tester,
+  ) async {
+    const details = 'OpenRouter Plan · HTTP 401';
+    final reading = freshnessSnapshot([
+      freshnessAccount(
+        'openrouter',
+        'openrouter.plan',
+        status: ProviderStatus.stale,
+      ),
+      freshnessAccount('openrouter', 'openrouter.platform'),
+    ], overall: ProviderStatus.stale);
+    final snapshot = DashboardSnapshot.fromJson({
+      ...reading.toJson(),
+      'watchSummary': {...reading.watchSummary.toJson(), 'status': 'stale'},
+    }).withSyncIssue(DashboardSyncIssue.authentication, details: details);
+
+    await tester.pumpWidget(
+      WardPulseApp(repository: ValueDashboardRepository(snapshot)),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Settings'));
+    await tester.pumpAndSettle();
+    final watch = find.widgetWithText(ListTile, 'Watch summary');
+    await tester.scrollUntilVisible(
+      watch,
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    final watchStatus = tester.widget<StatusPill>(
+      find.descendant(of: watch, matching: find.byType(StatusPill)),
+    );
+    expect(watchStatus.status, ProviderStatus.ok);
+    expect(
+      find.descendant(of: watch, matching: find.byTooltip('OK')),
+      findsOneWidget,
+    );
+
+    final sync = find.widgetWithText(ListTile, 'Sync');
+    final syncStatus = tester.widget<StatusPill>(
+      find.descendant(of: sync, matching: find.byType(StatusPill)),
+    );
+    expect(syncStatus.status, ProviderStatus.stale);
+    expect(syncStatus.tooltip, contains(details));
   });
 
   testWidgets('Settings keeps Help, Privacy Policy, Legal without snapshot', (
@@ -6743,6 +6959,71 @@ void main() {
         ProviderStatus.stale,
       ).fill,
     );
+  });
+
+  testWidgets('daily counts roll over on the open Dashboard and app bar', (
+    tester,
+  ) async {
+    final at = DateTime.utc(2026, 12, 3, 23, 59);
+    var now = at;
+    final snapshot = DashboardSnapshot.fromJsonString(
+      normalizeOpenRouterPlanReportJson(
+        jsonEncode({
+          'accountId': 'openrouter-plan-local',
+          'requestedAtMicros': at.microsecondsSinceEpoch,
+          'retrievedAtMicros': at.microsecondsSinceEpoch,
+          'keyJson': jsonEncode({
+            'data': {
+              'free_model_daily_requests': {'used': 53, 'remaining': 0},
+            },
+          }),
+        }),
+      ),
+    );
+    try {
+      await tester.pumpWidget(
+        WardPulseApp(
+          repository: ValueDashboardRepository(snapshot),
+          clock: () => now,
+          watchSyncService: _FakeWatchSyncService(),
+          scheduleHeadlessSync: (_) async {},
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Used: 53 requests'), findsOneWidget);
+      expect(find.text('Limit: Unavailable'), findsOneWidget);
+      expect(find.text('Remaining: 0 requests'), findsOneWidget);
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+      expect(find.textContaining('Reset'), findsNothing);
+      expect(find.byType(StatusPill), findsNothing);
+      expect(find.byType(Badge), findsNothing);
+
+      now = DateTime.utc(2026, 12, 4);
+      await tester.pump(const Duration(minutes: 1));
+      expect(
+        tester.widget<StatusPill>(find.byType(StatusPill)).status,
+        ProviderStatus.stale,
+      );
+      void expectBadge(Finder container) {
+        final badge = tester.widget<Badge>(
+          find.descendant(of: container, matching: find.byType(Badge)),
+        );
+        expect((badge.label! as Text).data, '1');
+        expect(
+          badge.backgroundColor,
+          providerStatusChipColors(
+            Theme.of(tester.element(container)).colorScheme,
+            ProviderStatus.stale,
+          ).fill,
+        );
+      }
+
+      expectBadge(find.byType(DashboardScreen));
+      expectBadge(find.byTooltip('Go to stale'));
+      expect(find.text('Remaining: 0 requests'), findsOneWidget);
+    } finally {
+      await tester.pumpWidget(const SizedBox());
+    }
   });
 
   testWidgets('the app-bar mark opens the Dashboard at the first problem', (
@@ -14439,6 +14720,19 @@ final class _RecordingClaudeTransport implements ClaudeHttpTransport {
     requests.add(uri);
     return const ClaudeHttpResponse(statusCode: 503, body: '{}');
   }
+}
+
+final class _OpenRouterPollTransport extends Fake
+    implements ProviderStreamingHttpTransport {
+  _OpenRouterPollTransport(this.respond);
+
+  final Future<ProviderStreamResponse> Function(Uri) respond;
+
+  @override
+  Future<ProviderStreamRequest> openGet(Uri uri) async => (
+    send: (_) => respond(uri),
+    abort: () {},
+  );
 }
 
 final class _PlanReportingTransport implements ProviderHttpTransport {

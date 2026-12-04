@@ -212,6 +212,7 @@ pub enum AllowanceSource {
 pub enum QuantityUnit {
     Tokens,
     Credits,
+    Requests,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]

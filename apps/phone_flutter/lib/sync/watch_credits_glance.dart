@@ -2,6 +2,12 @@ import '../dashboard/dashboard_models.dart';
 import '../providers/budget_declarations.dart';
 import 'selected_data_freshness.dart';
 
+/// Quantity units accepted by both Wear summary versions.
+Quantity? wearAllowanceQuantity(Quantity? quantity) => switch (quantity?.unit) {
+  'tokens' || 'credits' => quantity,
+  _ => null,
+};
+
 /// Compact remaining purchased credits for the watch-face strip.
 final class WatchCreditsGlance {
   const WatchCreditsGlance({
@@ -49,7 +55,7 @@ WatchCreditsGlance? resolveWatchCreditsGlance(
           contributors: [(account: account, status: allowance.status)],
         );
       }
-      final remaining = allowance.remaining;
+      final remaining = wearAllowanceQuantity(allowance.remaining);
       if (remaining == null) {
         continue;
       }

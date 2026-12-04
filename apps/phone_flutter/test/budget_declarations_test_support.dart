@@ -86,6 +86,12 @@ BudgetDeclarations budgetDeclarationsWith([
       supportsBucketCost: true,
       supportsRequests: true,
     ),
+    'openrouter.plan': BudgetDeclaration(
+      periods: const [],
+      spendCoverage: BudgetSpendCoverage.currentDay,
+      phoneDailyCountAllowanceId: 'free-model-daily-requests',
+      supportsRequests: true,
+    ),
     'openrouter.platform': BudgetDeclaration(
       periods: const [],
       spendCoverage: BudgetSpendCoverage.currentDay,

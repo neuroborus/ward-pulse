@@ -12,6 +12,7 @@ import 'package:ward_pulse_phone/dashboard/dashboard_models.dart';
 import 'package:ward_pulse_phone/dashboard/dashboard_repository.dart';
 import 'package:ward_pulse_phone/dashboard/dashboard_screen.dart';
 import 'package:ward_pulse_phone/dashboard/phone_live_bindings.dart';
+import 'package:ward_pulse_phone/dashboard/status_pill.dart';
 import 'package:ward_pulse_phone/providers/connection_lifecycle.dart';
 import 'package:ward_pulse_phone/providers/credential_dialog.dart';
 import 'package:ward_pulse_phone/providers/provider_connection.dart';
@@ -25,10 +26,17 @@ import 'package:ward_pulse_phone/sync/data_mode.dart';
 import 'package:ward_pulse_phone/sync/foreground_activity.dart';
 import 'package:ward_pulse_phone/sync/provider_reporting.dart';
 import 'package:ward_pulse_phone/sync/provider_reporting_clients.dart';
+import 'package:ward_pulse_phone/sync/selected_data_freshness.dart';
 import 'package:ward_pulse_phone/sync/watch_sync_service.dart';
 
 const _wallet = ProviderConnections.deepSeekPlatform;
+const _plan = ProviderConnections.openRouterPlan;
 const _workspace = ProviderConnections.openRouterPlatform;
+const _workspaceScope = 'workspace-example';
+const _dailyCounts = '''
+{"data":{"label":"sk-or-v1-123...abc",
+"free_model_daily_requests":{"used":53,"limit":50,"remaining":0}}}
+''';
 const _balance = '''
 {"is_available":true,"balance_infos":[
   {"currency":"USD","total_balance":"17.01350"},
@@ -64,10 +72,15 @@ void main() {
     );
     final workspaceTransport = _TestTransport(
       Uri.https('openrouter.ai', '/api/v1/activity', {
-        'workspace_id': 'workspace-example',
+        'workspace_id': _workspaceScope,
         'group_by': 'workspace',
       }),
     );
+    final planTransport = _TestTransport(
+      Uri.https('openrouter.ai', '/api/v1/key'),
+    )..respond = () async => _response(200, _dailyCounts);
+    var planRetry = _ReplyGate<void>();
+    final siblingInFlight = _ReplyGate<ProviderStreamResponse>();
     final saveBarrier = _WalletSaveBarrier();
     final workspaceReply = _ReplyGate<ProviderStreamResponse>();
     final retry = _ReplyGate<void>();
@@ -75,15 +88,25 @@ void main() {
     final inFlight = _ReplyGate<ProviderStreamResponse>();
     final held = _ReplyGate<ProviderStreamResponse>();
     final capturedAt = DateTime.utc(2026, 12, 3, phase == 'save' ? 11 : 12);
+    // Keep reports ordered independently of the day the Dashboard displays.
+    var displayAt = capturedAt.add(const Duration(minutes: 3));
     final elapsed = Stopwatch()..start();
     final workspaceDay = capturedAt.subtract(const Duration(days: 1));
+    DateTime reportTime() => capturedAt.add(elapsed.elapsed);
+
     final authority = MethodChannelDataModeAuthority();
     final originalOverrides = HttpOverrides.current;
     HttpOverrides.global = _NoProviderNetwork();
     addTearDown(() => HttpOverrides.global = originalOverrides);
     final live = PhoneLiveBindings.create(
       cachePlatform: saveBarrier,
-      clock: () => capturedAt.add(elapsed.elapsed),
+      clock: reportTime,
+      openRouterPlanClient: OpenRouterPlanClient(
+        http: ProviderReportingHttp(
+          transport: planTransport,
+          delay: (_) => planRetry.hold(),
+        ),
+      ),
       deepSeekWalletClient: DeepSeekWalletClient(
         http: ProviderReportingHttp(
           transport: transport,
@@ -103,36 +126,61 @@ void main() {
       readCredentialVersion: () => store.readVersion(_wallet),
     );
     final ui = _ProviderUi(tester, store);
+    final planUi = _ProviderUi(
+      tester,
+      store,
+      source: _plan,
+      title: 'OpenRouter plan',
+    );
+    final workspaceUi = _ProviderUi(
+      tester,
+      store,
+      source: _workspace,
+      title: 'Workspace reporting',
+    );
+    ConnectionSnapshotCache cacheFor(ProviderConnectionId source) =>
+        ConnectionSnapshotCache(
+          connection: source.storageKey,
+          platform: live.cachePlatform,
+          readCredentialVersion: () => store.readVersion(source),
+        );
+    final planCache = cacheFor(_plan);
+    final workspaceCache = cacheFor(_workspace);
+
     var converted = false;
-    Future<void> capture(String name) async {
+    Future<void> capture(String name, {String provider = 'deepseek'}) async {
       if (!converted) {
         await binding.convertFlutterSurfaceToImage();
         converted = true;
         await tester.pump();
       }
-      expect(await binding.takeScreenshot('deepseek-$phase-$name'), isNotEmpty);
+      expect(
+        await binding.takeScreenshot('$provider-$phase-$name'),
+        isNotEmpty,
+      );
     }
+
+    Widget app() => WardPulseApp(
+      repository: live.repository,
+      clock: () => displayAt,
+      credentialStore: store,
+      rejectionNotices: live.rejectionNotices,
+      codexAccountService: live.codexAccountService,
+      claudeAccountService: live.claudeAccountService,
+      claudePlanPaused: live.claudePlanPaused,
+      enabledConnections: live.enabledConnections,
+      foregroundReportingChecks: live.foregroundReportingChecks,
+      scheduleHeadlessSync: (_) async {},
+      watchSyncService: const _IsolatedWatch(),
+      modeAuthority: authority,
+      debugDataAvailable: true,
+      demoRepository: const NoProvidersDashboardRepository(),
+      mockRepository: const NoProvidersDashboardRepository(),
+    );
 
     expect((await authority.read()).mode, DataMode.live);
     try {
-      await tester.pumpWidget(
-        WardPulseApp(
-          repository: live.repository,
-          credentialStore: store,
-          rejectionNotices: live.rejectionNotices,
-          codexAccountService: live.codexAccountService,
-          claudeAccountService: live.claudeAccountService,
-          claudePlanPaused: live.claudePlanPaused,
-          enabledConnections: live.enabledConnections,
-          foregroundReportingChecks: live.foregroundReportingChecks,
-          scheduleHeadlessSync: (_) async {},
-          watchSyncService: const _IsolatedWatch(),
-          modeAuthority: authority,
-          debugDataAvailable: true,
-          demoRepository: const NoProvidersDashboardRepository(),
-          mockRepository: const NoProvidersDashboardRepository(),
-        ),
-      );
+      await tester.pumpWidget(app());
       if (phase == 'save') {
         expect(await store.readVersion(_wallet), isNull);
         for (final (label, mode) in [
@@ -223,10 +271,14 @@ void main() {
         await ui.expectBalances(['USD 17.01350', 'CNY 82.40']);
         expect(transport.sends, 0);
         cases.add('startup-cache');
+        final startup = await planUi.expectDashboardAccount(_plan);
+        expect(startup.allowances.single.remaining?.value, '0');
+        expect(planTransport.opens, 0);
+        cases.add('plan-startup-cache');
 
         final sibling =
             ScopedReportingCredential(
-              scope: 'workspace-example',
+              scope: _workspaceScope,
               secret: _newInertValue(),
             ).encode();
         await store.writeSecret(_workspace, sibling);
@@ -250,7 +302,7 @@ void main() {
           held.cancel();
         }
         expect(transport.sends, 2);
-        expect(ui.inWallet(find.text('Key rejected')), findsNothing);
+        expect(ui.inRow(find.text('Key rejected')), findsNothing);
         expect(
           (await live.rejectionNotices.read()).where(
             (n) => n.connection == _wallet,
@@ -329,7 +381,7 @@ void main() {
               'data': [
                 {
                   'date': workspaceDay.toIso8601String().substring(0, 10),
-                  'workspace_id': 'workspace-example',
+                  'workspace_id': _workspaceScope,
                   'model': 'example/model',
                   'requests': 7,
                 },
@@ -338,11 +390,6 @@ void main() {
           ),
         );
         await ui.expectWorkspaceWithoutWallet();
-        final workspaceCache = ConnectionSnapshotCache(
-          connection: _workspace.storageKey,
-          platform: live.cachePlatform,
-          readCredentialVersion: () => store.readVersion(_workspace),
-        );
         final workspace =
             (await workspaceCache.capture()).record!.snapshot.accounts.single;
         expect(workspace.source, _workspace);
@@ -351,15 +398,256 @@ void main() {
         expect(workspaceTransport.sends, 1);
         expect(workspaceTransport.matchesRequests, isTrue);
         cases.add('in-flight-workspace-survives-deletion');
-        await store.deleteSecret(_workspace);
       }
       expect(transport.matchesRequests, isTrue);
       expect(workspaceTransport.opens, phase == 'save' ? 0 : 1);
       binding.reportData!['walletRequests'] = transport.sends;
       binding.reportData!['siblingRequests'] = workspaceTransport.opens;
+      if (phase == 'save') {
+        final key = _newInertValue();
+        expect(await store.readVersion(_plan), isNull);
+        planTransport.expectKey(key);
+        await planUi.save(key);
+        await planUi.expectRowText('Connected');
+        await capture('providers', provider: 'openrouter');
+        await planUi.expectBalances([
+          'Used: 53 requests',
+          'Limit: 50 requests',
+          'Remaining: 0 requests',
+        ]);
+        await capture('dashboard', provider: 'openrouter');
+        expect(planTransport.sends, 1);
+        expect(workspaceTransport.opens, 0);
+        cases.add('plan-live-save');
+      } else {
+        final workspaceVersion = (await store.readVersion(_workspace))!;
+        final workspaceReading =
+            (await workspaceCache.capture()).record!.snapshot;
+        final anchor = wearReportAt(workspaceReading);
+        final declarations = PhoneLiveBindings.budgetDeclarations;
+        final originalKey = (await store.readSecret(_plan))!;
+        planTransport.expectKey(originalKey);
+
+        Future<ProviderSnapshot> expectIndependentReport(
+          ProviderStatus? cardStatus,
+        ) async {
+          final plan = await planUi.expectDashboardAccount(
+            _plan,
+            usedCount: '54',
+          );
+          await planUi.expectBalances(['Remaining: 0 requests']);
+          final card = find.ancestor(
+            of: find.text('Remaining: 0 requests'),
+            matching: find.byType(AllowanceSummaryCard),
+          );
+          final mark = find.descendant(
+            of: card,
+            matching: find.byType(StatusPill),
+          );
+          if (cardStatus == null) {
+            expect(mark, findsNothing);
+          } else {
+            expect(tester.widget<StatusPill>(mark).status, cardStatus);
+          }
+          final mixed =
+              tester
+                  .widget<DashboardScreen>(find.byType(DashboardScreen))
+                  .snapshot;
+          final workspace = mixed.accounts.singleWhere(
+            (account) => account.source == _workspace,
+          );
+          expect(workspace.toJson(), workspaceReading.accounts.single.toJson());
+          expect(wearReportAt(mixed), anchor);
+          expect(
+            sharedSurfaceStatus(mixed, declarations),
+            sharedSurfaceStatus(workspaceReading, declarations),
+          );
+          expect(
+            (await store.readVersion(_workspace))!.sameCache(workspaceVersion),
+            isTrue,
+          );
+          expect(workspaceTransport.sends, 1);
+          return plan;
+        }
+
+        final previousPlan = (await planCache.capture()).record!;
+        planTransport.respond =
+            () async => _response(
+              200,
+              _dailyCounts.replaceFirst('"used":53', '"used":54'),
+            );
+        await planUi.refresh();
+        await planUi.waitForRefreshToFinish();
+        await planUi.expectRowText('Connected');
+        final fresh = await expectIndependentReport(null);
+        final refreshedPlan = (await planCache.capture()).record!;
+        expect(refreshedPlan.rowId, isNot(previousPlan.rowId));
+        expect(
+          fresh.lastSuccessfulSyncAt!.isAfter(
+            previousPlan.snapshot.generatedAt,
+          ),
+          isTrue,
+        );
+        expect(fresh.lastSuccessfulSyncAt!.isAfter(anchor!), isTrue);
+
+        displayAt = DateTime.utc(
+          capturedAt.year,
+          capturedAt.month,
+          capturedAt.day + 1,
+        );
+        await tester.pumpWidget(app());
+        final stale = await expectIndependentReport(ProviderStatus.stale);
+        expect(stale.toJson(), fresh.toJson());
+        expect((await planCache.capture()).record!.rowId, refreshedPlan.rowId);
+        expect(planTransport.sends, 1);
+        await capture('stale-dashboard', provider: 'openrouter');
+        cases.add('plan-newer-and-stale-reports-stay-local');
+
+        planTransport.respond =
+            () async => _response(401, 'synthetic rejection');
+        await planUi.refresh();
+        await planUi.expectRowText('Key rejected');
+        final notice = (await live.rejectionNotices.read()).singleWhere(
+          (notice) => notice.connection == _plan,
+        );
+        expect(notice.dismissed, isFalse);
+        cases.add('plan-live-401');
+
+        final reconnected = _newInertValue();
+        planTransport.expectKey(reconnected);
+        planTransport.respond = () async => _response(200, _dailyCounts);
+        await planUi.save(reconnected);
+        await planUi.expectRowText('Connected');
+        expect(workspaceTransport.sends, 1);
+        final recovered = (await live.rejectionNotices.read()).singleWhere(
+          (notice) => notice.connection == _plan,
+        );
+        expect(recovered.eventId, notice.eventId);
+        expect(recovered.dismissed, isTrue);
+        cases.add('plan-independent-reconnect');
+
+        for (final replace in [true, false]) {
+          planRetry = _ReplyGate<void>();
+          planTransport.respond = () async => _response(429);
+          final sent = planTransport.sends;
+          await planUi.refresh();
+          await planRetry.entered.future.timeout(const Duration(seconds: 10));
+          if (replace) {
+            final replacement = _newInertValue();
+            await store.writeSecret(_plan, replacement);
+            planTransport.expectKey(replacement);
+          } else {
+            await store.deleteSecret(_plan);
+          }
+          planRetry.reply.complete();
+          await planUi.waitForEdit();
+          expect(planTransport.sends, sent + 1);
+          expect((await planCache.capture()).record, isNull);
+        }
+        expect(workspaceTransport.sends, 1);
+        cases.add('plan-retry-retired-by-replacement-and-deletion');
+
+        final finalKey = _newInertValue();
+        planTransport.expectKey(finalKey);
+        planTransport.respond = () async => _response(200, _dailyCounts);
+        await planUi.save(finalKey);
+        await planUi.expectRowText('Connected');
+
+        // Workspace reconnect and Dashboard refresh retain the Plan generation.
+        final planVersion = (await store.readVersion(_plan))!;
+        final planRow = (await planCache.capture()).record!.rowId;
+        final sent = planTransport.sends;
+        ProviderStreamResponse workspaceReport(int requests) {
+          return _response(
+            200,
+            jsonEncode({
+              'data': [
+                {
+                  'date': reportTime()
+                      .subtract(const Duration(days: 1))
+                      .toIso8601String()
+                      .substring(0, 10),
+                  'workspace_id': _workspaceScope,
+                  'model': 'example/model',
+                  'requests': requests,
+                },
+              ],
+            }),
+          );
+        }
+
+        final managementKey = _newInertValue();
+        workspaceTransport.expectKey(managementKey);
+        workspaceTransport.respond = () async => workspaceReport(8);
+        await workspaceUi.save(managementKey, scope: _workspaceScope);
+        await workspaceUi.expectDashboardAccount(_workspace, requests: 8);
+        expect(
+          (await store.readVersion(_workspace))!.sameCache(workspaceVersion),
+          isFalse,
+        );
+        expect(planTransport.sends, sent);
+        expect(
+          (await store.readVersion(_plan))!.sameCache(planVersion),
+          isTrue,
+        );
+        expect((await planCache.capture()).record!.rowId, planRow);
+        cases.add('workspace-independent-reconnect');
+
+        workspaceTransport.respond = siblingInFlight.hold;
+        await workspaceUi.refreshDashboard();
+        await siblingInFlight.entered.future.timeout(
+          const Duration(seconds: 10),
+        );
+        await planUi.remove();
+        siblingInFlight.reply.complete(workspaceReport(9));
+        await workspaceUi.expectDashboardAccount(
+          _workspace,
+          requests: 9,
+          absentSource: _plan,
+        );
+        expect(planTransport.sends, sent);
+        expect((await planCache.capture()).record, isNull);
+        cases.add('workspace-refresh-survives-plan-delete');
+
+        await planUi.save(finalKey);
+        await planUi.expectRowText('Connected');
+        final planInFlight = _ReplyGate<ProviderStreamResponse>();
+        planTransport.respond = planInFlight.hold;
+        try {
+          await planUi.refresh();
+          await planInFlight.entered.future.timeout(
+            const Duration(seconds: 10),
+          );
+          await workspaceUi.remove();
+          planInFlight.reply.complete(
+            _response(200, _dailyCounts.replaceFirst('"used":53', '"used":54')),
+          );
+          await planUi.waitForRefreshToFinish();
+          await planUi.expectRowText('Connected');
+          final afterDelete = await planUi.expectDashboardAccount(
+            _plan,
+            usedCount: '54',
+            absentSource: _workspace,
+          );
+          expect(afterDelete.allowances.single.remaining?.value, '0');
+          expect((await workspaceCache.capture()).record, isNull);
+          expect(await store.readSecret(_plan) == finalKey, isTrue);
+          expect(workspaceTransport.sends, 3);
+          cases.add('plan-refresh-survives-workspace-delete');
+        } finally {
+          planInFlight.cancel();
+        }
+        await planUi.remove();
+      }
+      expect(planTransport.matchesRequests, isTrue);
+      expect(workspaceTransport.matchesRequests, isTrue);
+      binding.reportData!['planRequests'] = planTransport.sends;
+      binding.reportData!['workspaceRequests'] = workspaceTransport.sends;
     } finally {
       saveBarrier.release();
       workspaceReply.cancel();
+      siblingInFlight.cancel();
+      planRetry.cancel();
       retry.cancel();
       beforeSend.cancel();
       inFlight.cancel();
@@ -508,14 +796,25 @@ final class _IsolatedWatch extends MethodChannelWatchSyncService {
 }
 
 final class _ProviderUi {
-  _ProviderUi(this.tester, this.store);
+  _ProviderUi(
+    this.tester,
+    this.store, {
+    this.source = _wallet,
+    this.title = 'Platform wallet',
+  });
 
   final WidgetTester tester;
   final SecureProviderCredentialStore store;
-  final wallet = find.text('Platform wallet');
+  final ProviderConnectionId source;
+  final String title;
 
-  Finder inWallet(Finder target) => find.descendant(
-    of: find.ancestor(of: wallet, matching: find.byType(ProviderConnectionRow)),
+  Finder get rowTitle => find.text(title);
+
+  Finder inRow(Finder target) => find.descendant(
+    of: find.ancestor(
+      of: rowTitle,
+      matching: find.byType(ProviderConnectionRow),
+    ),
     matching: target,
   );
 
@@ -527,10 +826,7 @@ final class _ProviderUi {
     final deadline = Stopwatch()..start();
     while (!await ready()) {
       if (deadline.elapsed >= const Duration(seconds: 10)) {
-        fail([
-          description,
-          if (timeoutFacts != null) timeoutFacts(),
-        ].join(' '));
+        fail([description, if (timeoutFacts != null) timeoutFacts()].join(' '));
       }
       await tester.pump(const Duration(milliseconds: 16));
     }
@@ -577,10 +873,9 @@ final class _ProviderUi {
             position.jumpTo(
               position.pixels >= position.maxScrollExtent
                   ? position.minScrollExtent
-                  : next.clamp(
-                    position.minScrollExtent,
-                    position.maxScrollExtent,
-                  ).toDouble(),
+                  : next
+                      .clamp(position.minScrollExtent, position.maxScrollExtent)
+                      .toDouble(),
             );
           }
         }
@@ -592,7 +887,7 @@ final class _ProviderUi {
               'List mounted: ${scrollables.evaluate().isNotEmpty}. '
               'Target built: ${target.evaluate().length}. '
               'Target visible: ${visible.evaluate().length}. '
-              'Wallet visible: ${wallet.hitTestable().evaluate().length}.',
+              'Row visible: ${rowTitle.hitTestable().evaluate().length}.',
     );
   }
 
@@ -626,25 +921,26 @@ final class _ProviderUi {
     );
   }
 
-  Future<void> _waitForEdit() async {
+  Future<void> waitForEdit() async {
     final row = find.ancestor(
-      of: wallet,
+      of: rowTitle,
       matching: find.byType(ProviderConnectionRow),
     );
     await _showInList(
       _providers,
-      wallet,
-      ready: () =>
-          row.evaluate().length == 1 &&
-          tester.widget<ProviderConnectionRow>(row).onTap != null,
-      description: 'Wallet can be edited.',
+      rowTitle,
+      ready:
+          () =>
+              row.evaluate().length == 1 &&
+              tester.widget<ProviderConnectionRow>(row).onTap != null,
+      description: 'The credential row can be edited.',
     );
   }
 
   Future<void> _openEditor() async {
     await _openProviders();
-    await _waitForEdit();
-    await _tap(wallet);
+    await waitForEdit();
+    await _tap(rowTitle);
     await _until(
       () => find.byType(CredentialDialog).evaluate().isNotEmpty,
       'Key dialog opened.',
@@ -653,25 +949,27 @@ final class _ProviderUi {
 
   Future<void> submitWalletSave(String value) async {
     await _openProviders();
-    await _waitForEdit();
+    await waitForEdit();
     final providers = tester.widget<ProvidersScreen>(
       find.byType(ProvidersScreen),
     );
     await providers.onSaveReportingCredential!(
-      _wallet,
+      source,
       CredentialChange.save(value),
     );
   }
 
-  Future<void> save(String value) async {
+  Future<void> save(String value, {String? scope}) async {
     await _openEditor();
-    final field =
-        find
-            .descendant(
-              of: find.byType(CredentialDialog),
-              matching: find.byType(TextFormField),
-            )
-            .first;
+    final fields = find.descendant(
+      of: find.byType(CredentialDialog),
+      matching: find.byType(TextFormField),
+    );
+    if (scope != null) {
+      await tester.ensureVisible(fields.first);
+      await tester.enterText(fields.first, scope);
+    }
+    final field = fields.at(scope == null ? 0 : 1);
     await tester.ensureVisible(field);
     await tester.enterText(field, value);
     await _tap(find.widgetWithText(FilledButton, 'Save'));
@@ -679,11 +977,17 @@ final class _ProviderUi {
       () => find.byType(CredentialDialog).evaluate().isEmpty,
       'Key dialog closed.',
     );
-    await _until(
-      () async => await store.readSecret(_wallet) == value,
-      'Persisted wallet key matches the synthetic input.',
-    );
-    await _waitForEdit();
+    await _until(() async {
+      final saved = await store.readSecret(source);
+      return saved ==
+          (scope == null
+              ? value
+              : ScopedReportingCredential(
+                scope: scope,
+                secret: value,
+              ).encode());
+    }, 'Persisted key matches the synthetic input.');
+    await waitForEdit();
   }
 
   Future<void> remove() async {
@@ -694,12 +998,12 @@ final class _ProviderUi {
       'Key dialog closed.',
     );
     await _until(
-      () async => await store.readSecret(_wallet) == null,
-      'Persisted wallet key is absent.',
+      () async => await store.readSecret(source) == null,
+      'Persisted key is absent.',
     );
   }
 
-  Finder get _refresh => inWallet(
+  Finder get _refresh => inRow(
     find.byWidgetPredicate(
       (widget) => widget is IconButton && widget.tooltip == 'Refresh',
     ),
@@ -714,20 +1018,21 @@ final class _ProviderUi {
   Future<void> waitForRefreshToFinish() => _showInList(
     _providers,
     _refresh,
-    anchor: wallet,
-    ready: () =>
-        _refresh.evaluate().length == 1 &&
-        tester.widget<IconButton>(_refresh).onPressed != null,
-    description: 'Wallet refresh is enabled.',
+    anchor: rowTitle,
+    ready:
+        () =>
+            _refresh.evaluate().length == 1 &&
+            tester.widget<IconButton>(_refresh).onPressed != null,
+    description: 'The source refresh is enabled.',
   );
 
   Future<void> expectRowText(String text) async {
     await _openProviders();
     await _showInList(
       _providers,
-      inWallet(find.text(text)),
-      anchor: wallet,
-      description: 'Wallet shows $text.',
+      inRow(find.text(text)),
+      anchor: rowTitle,
+      description: 'The source shows $text.',
     );
   }
 
@@ -752,6 +1057,37 @@ final class _ProviderUi {
     await _tap(refresh);
   }
 
+  Future<ProviderSnapshot> expectDashboardAccount(
+    ProviderConnectionId connection, {
+    int? requests,
+    String? usedCount,
+    ProviderConnectionId? absentSource,
+  }) async {
+    await _tab('Dashboard');
+    final dashboard = find.byType(DashboardScreen);
+    ProviderSnapshot? account;
+    await _until(() {
+      if (dashboard.evaluate().length != 1) return false;
+      final accounts =
+          tester.widget<DashboardScreen>(dashboard).snapshot.accounts;
+      if (absentSource != null &&
+          accounts.any((account) => account.source == absentSource)) {
+        return false;
+      }
+      account =
+          accounts
+              .where((account) => account.source == connection)
+              .singleOrNull;
+      final current = account;
+      if (current == null) return false;
+      return (requests == null ||
+              current.buckets.singleOrNull?.requests == requests) &&
+          (usedCount == null ||
+              current.allowances.singleOrNull?.used?.value == usedCount);
+    }, 'Dashboard shows the expected ${connection.storageKey} report.');
+    return account!;
+  }
+
   Future<void> expectWorkspaceWithoutWallet() async {
     await _tab('Dashboard');
     final dashboard = find.byType(DashboardScreen);
@@ -759,9 +1095,15 @@ final class _ProviderUi {
       () {
         if (dashboard.evaluate().length != 1) return false;
         final snapshot = tester.widget<DashboardScreen>(dashboard).snapshot;
-        return snapshot.accounts.length == 1 &&
-            snapshot.accounts.single.source == _workspace &&
-            snapshot.accounts.single.buckets.single.requests == 7;
+        return snapshot.accounts.length == 2 &&
+            snapshot.accounts.any((account) => account.source == _plan) &&
+            snapshot.accounts
+                    .where((account) => account.source == _workspace)
+                    .singleOrNull
+                    ?.buckets
+                    .singleOrNull
+                    ?.requests ==
+                7;
       },
       'Dashboard shows the retained Workspace report and has cleared the wallet.',
     );

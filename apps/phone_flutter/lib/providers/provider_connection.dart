@@ -163,6 +163,7 @@ abstract final class ProviderConnections {
   static const anthropicPlatform = ProviderConnectionId.anthropicPlatform;
   static const cursorPlan = ProviderConnectionId.cursorPlan;
   static const cursorPlatform = ProviderConnectionId.cursorPlatform;
+  static const openRouterPlan = ProviderConnectionId.openRouterPlan;
   static const openRouterPlatform = ProviderConnectionId.openRouterPlatform;
   static const deepSeekPlatform = ProviderConnectionId.deepSeekPlatform;
 }
@@ -279,6 +280,19 @@ List<ProviderConnection> providerConnectionCatalog({
     ),
     if (debugMode)
       ProviderConnection(
+        id: ProviderConnections.openRouterPlan,
+        title: 'OpenRouter plan',
+        subtitle: 'Experimental · daily free-model requests',
+        secretHint: 'Standard API key',
+        displayName:
+            platformLabels[ProviderConnections.openRouterPlan.storageKey],
+        credentialGuidance:
+            'Create a dedicated, revocable OpenRouter standard API key. It can '
+            'make billable inference calls. WardPulse encrypts it on this '
+            'phone and uses it only to read your daily free-model request counts.',
+      ),
+    if (debugMode)
+      ProviderConnection(
         id: ProviderConnections.openRouterPlatform,
         title: 'Workspace reporting',
         subtitle: 'Experimental · workspace activity',
@@ -319,6 +333,7 @@ Set<ProviderConnectionId> livePhoneConnections({
   ProviderConnections.anthropicPlatform,
   ProviderConnections.cursorPlan,
   ProviderConnections.cursorPlatform,
+  if (debugMode) ProviderConnections.openRouterPlan,
   if (debugMode) ProviderConnections.openRouterPlatform,
   if (debugMode) ProviderConnections.deepSeekPlatform,
 ]);

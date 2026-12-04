@@ -69,6 +69,10 @@ final class _WardPulseBindings {
           .lookupFunction<_NativeJsonTransform, _DartJsonTransform>(
             'ward_pulse_cursor_platform_dashboard_snapshot_result_json',
           ),
+      _openRouterPlanDashboardSnapshotResultJson = library
+          .lookupFunction<_NativeJsonTransform, _DartJsonTransform>(
+            'ward_pulse_openrouter_plan_dashboard_snapshot_result_json',
+          ),
       _openRouterPlatformDashboardSnapshotResultJson = library
           .lookupFunction<_NativeJsonTransform, _DartJsonTransform>(
             'ward_pulse_openrouter_platform_dashboard_snapshot_result_json',
@@ -127,6 +131,7 @@ final class _WardPulseBindings {
   final _DartJsonTransform _claudeDashboardSnapshotResultJson;
   final _DartJsonTransform _cursorPlanDashboardSnapshotResultJson;
   final _DartJsonTransform _cursorPlatformDashboardSnapshotResultJson;
+  final _DartJsonTransform _openRouterPlanDashboardSnapshotResultJson;
   final _DartJsonTransform _openRouterPlatformDashboardSnapshotResultJson;
   final _DartJsonTransform _geminiApiPlatformDashboardSnapshotResultJson;
   final _DartJsonTransform _deepSeekPlatformDashboardSnapshotResultJson;
@@ -210,6 +215,13 @@ final class _WardPulseBindings {
     return _normalizeReportJson(
       reportJson,
       _cursorPlatformDashboardSnapshotResultJson,
+    );
+  }
+
+  String normalizeOpenRouterPlanReportJson(String reportJson) {
+    return _normalizeReportJson(
+      reportJson,
+      _openRouterPlanDashboardSnapshotResultJson,
     );
   }
 
@@ -383,6 +395,10 @@ String normalizeCursorPlanReportJson(String reportJson) {
 
 String normalizeCursorPlatformReportJson(String reportJson) {
   return _bindings.normalizeCursorPlatformReportJson(reportJson);
+}
+
+String normalizeOpenRouterPlanReportJson(String reportJson) {
+  return _bindings.normalizeOpenRouterPlanReportJson(reportJson);
 }
 
 String normalizeOpenRouterPlatformReportJson(String reportJson) {

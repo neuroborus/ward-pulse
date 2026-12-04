@@ -78,7 +78,10 @@ pub struct ProviderCapabilities {
     /// The phone can display monetary wallet balances separately from allowances.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub supports_prepaid_wallet: bool,
-    /// The adapter can declare account-scoped Plan windows as allowance rows.
+    /// One daily count readout confined to the phone, without metering or resets.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phone_daily_count_allowance_id: Option<&'static str>,
+    /// The adapter can declare metered Plan windows as allowance rows.
     pub supports_plan_allowances: bool,
     pub plan_allowance_ids: &'static [AllowanceId],
     pub purchased_allowance_ids: &'static [AllowanceId],
@@ -139,6 +142,7 @@ const fn adapter(connection: ProviderConnectionId) -> Option<AdapterRegistration
                 freshness_note: Some(CURSOR_USAGE_FRESHNESS_NOTE),
             }),
         ),
+        OpenRouterPlan => (openrouter::plan::CAPABILITIES, None),
         OpenRouterPlatform => (
             openrouter::platform::CAPABILITIES,
             Some(Guidance::with_floor(OPENROUTER_PLATFORM_MIN_POLL)),
@@ -178,12 +182,10 @@ mod tests {
     use ward_pulse_core::{build_dashboard_snapshot, reconcile_plan_recoveries, PendingRecovery};
 
     #[test]
-    fn reserved_sources_have_neither_adapter_nor_poll_floor() {
-        for key in ["openrouter.plan", "deepseek.plan"] {
-            let id = ProviderConnectionId::from_storage_key(key).unwrap();
-            assert!(connection_capabilities(id).is_none());
-            assert!(poll::guidance(id).is_none());
-        }
+    fn reserved_source_has_neither_adapter_nor_poll_floor() {
+        let id = ProviderConnectionId::DeepSeekPlan;
+        assert!(connection_capabilities(id).is_none());
+        assert!(poll::guidance(id).is_none());
     }
 
     fn codex_recovery_snapshot(report: &Value) -> DashboardSnapshot {

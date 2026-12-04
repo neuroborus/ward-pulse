@@ -225,14 +225,23 @@ transaction over network waits.
 
 ### OpenRouter Plan probe
 
-- Limit the separately authorized probe to `GET https://openrouter.ai/api/v1/key`
-  on existing test scopes. Check the workspace-scoped **Read only** management key
-  separately from ordinary keys, which can run billable inference. Successful reads
-  establish access only. Use provider permission evidence to establish key policy.
-- Keep probe credentials out of WardPulse. Use existing activity to assess enforcement
-  without sending inference or write requests. Retain only sanitized observations.
-  The Plan route stays unpublished pending the
-  [counter and access checks](PROVIDER_REPORTING.md#openrouter-plan-gate).
+- Android Debug stores a separately entered standard API key for Plan. The key can
+  make billable inference calls. WardPulse sends it only as a Bearer credential to
+  `GET https://openrouter.ai/api/v1/key`. The client bounds reads and short rate-limit
+  retries, disables redirects and uses HTTP status for errors. The redacted key label
+  serves as display metadata. Keep credentials, headers and raw responses out of
+  diagnostics, fixtures and Wear output.
+- An explicit save or refresh in Live mode starts a Plan check. The current Activity
+  ticket, Live generation and exact credential ownership gate dispatch, retries,
+  cache publication and Providers feedback. Recheck all three before persisting a
+  queued rejection notice. Plan and Workspace use separate credentials and cache
+  scopes. Refresh and deletion reconcile sibling sources from cache only.
+- Separately authorized verification uses existing keys and activity. Check access
+  for a workspace-scoped **Read only** management key independently. Successful
+  reads establish access. Provider permission evidence establishes key policy.
+  Retain sanitized observations and follow the
+  [counter and access checks](PROVIDER_REPORTING.md#openrouter-plan-gate) before public
+  Android release.
 
 ## Gemini API Monitoring
 

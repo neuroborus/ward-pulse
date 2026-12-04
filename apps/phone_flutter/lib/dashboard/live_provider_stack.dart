@@ -36,6 +36,7 @@ DashboardRepository buildLiveProviderStack({
   CursorPlatformClient? cursorReportingClient,
   CursorPlanClient? cursorSessionClient,
   OpenRouterReportingClient? openRouterReportingClient,
+  OpenRouterPlanClient? openRouterPlanClient,
   DeepSeekWalletClient? deepSeekWalletClient,
   void Function(ForegroundReportingCheck)? registerForegroundCheck,
   ReportNormalizer normalizeAnthropicReport = normalizeAnthropicReportJson,
@@ -233,20 +234,55 @@ DashboardRepository buildLiveProviderStack({
     },
   );
 
-  const deepSeek = ProviderConnections.deepSeekPlatform;
-  final walletCache = caches[deepSeek.storageKey];
-  if (!routes.contains(deepSeek) ||
-      walletCache == null ||
-      credentialStore is! SecureProviderCredentialStore) {
-    return openRouter;
+  DashboardRepository connectForeground({
+    required ProviderConnectionId source,
+    required DashboardRepository fallback,
+    required ReportNormalizer normalizeReport,
+    required CredentialReportLoader loadReport,
+  }) {
+    final cache = caches[source.storageKey];
+    if (!routes.contains(source) ||
+        cache == null ||
+        credentialStore is! SecureProviderCredentialStore) {
+      return fallback;
+    }
+    final check = ForegroundReportingCheck(
+      source: source,
+      credentialStore: credentialStore,
+      cache: cache,
+      normalizeReport: normalizeReport,
+      logger: logger,
+      loadReport: loadReport,
+    );
+    registerForegroundCheck?.call(check);
+    return check.cachedRepository(fallback, mergeSnapshots: mergeSnapshots);
   }
+
+  late final planClient = openRouterPlanClient ?? OpenRouterPlanClient();
+  final plan = connectForeground(
+    source: ProviderConnections.openRouterPlan,
+    fallback: openRouter,
+    normalizeReport: normalizeOpenRouterPlanReportJson,
+    loadReport: (key, confirmCurrent) async {
+      final requestedAt = now();
+      final response = await planClient.fetchCurrentKey(
+        apiKey: key,
+        confirmCurrent: confirmCurrent,
+      );
+      return jsonEncode({
+        'accountId': 'openrouter-plan-local',
+        'requestedAtMicros': requestedAt.microsecondsSinceEpoch,
+        'retrievedAtMicros': now().microsecondsSinceEpoch,
+        'keyJson': response,
+      });
+    },
+  );
+
   late final walletClient = deepSeekWalletClient ?? DeepSeekWalletClient();
-  final wallet = ForegroundReportingCheck(
-    source: deepSeek,
-    credentialStore: credentialStore,
-    cache: walletCache,
+  return connectForeground(
+    source: ProviderConnections.deepSeekPlatform,
+    fallback: plan,
     normalizeReport: normalizeDeepSeekPlatformReportJson,
-    logger: logger,
     loadReport: (key, confirmCurrent) async {
       final balance = await walletClient.fetchBalance(
         apiKey: key,
@@ -259,6 +295,4 @@ DashboardRepository buildLiveProviderStack({
       });
     },
   );
-  registerForegroundCheck?.call(wallet);
-  return wallet.cachedRepository(openRouter, mergeSnapshots: mergeSnapshots);
 }

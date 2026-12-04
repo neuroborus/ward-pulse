@@ -14,6 +14,7 @@ import 'package:ward_pulse_phone/settings/metric_catalog_groups.dart';
 import 'package:ward_pulse_phone/sync/watch_sync_service.dart';
 import 'package:ward_pulse_phone/settings/watch_ring_preferences.dart';
 import 'package:ward_pulse_phone/sync/manual_refresh_window.dart';
+import 'package:ward_pulse_phone/sync/selected_data_freshness.dart';
 import 'package:ward_pulse_phone/sync/provider_sync_once.dart';
 import 'package:ward_pulse_phone/sync/data_mode.dart';
 import 'package:ward_pulse_phone/widget/phone_widget_payload.dart';
@@ -204,16 +205,16 @@ void main() {
         }),
       );
 
-      const reservedId = 'allowance.openrouter.plan.weekly';
+      const countId = 'allowance.openrouter.plan.free-model-daily-requests';
       expect(
         watchRingSelectionIds(
           null,
-          const WatchRingPreferences(selectedIds: [reservedId]),
+          const WatchRingPreferences(selectedIds: [countId]),
         ),
         isEmpty,
       );
       expect(
-        const PhoneWidgetPreferences(selectedIds: [reservedId]).slotIds(),
+        const PhoneWidgetPreferences(selectedIds: [countId]).slotIds(),
         isEmpty,
       );
 
@@ -379,6 +380,29 @@ void main() {
     await service.sync(dashboard, const WatchRingPreferences());
     expect(published.last.arguments, isA<String>());
   });
+
+  test(
+    'Live sync retains unchanged reading time only without a report',
+    () async {
+      final published = _captureWatchPublications();
+      final operation = await MemoryDataModeAuthority().begin();
+      const service = MethodChannelWatchSyncService();
+      final plan = freshnessAccount('openrouter', 'openrouter.plan');
+      final workspace = freshnessAccount('openrouter', 'openrouter.platform');
+
+      for (final (snapshot, retainTime) in [
+        (DashboardSnapshot.empty(), true),
+        (freshnessSnapshot([plan]), true),
+        (freshnessSnapshot([plan, workspace]), false),
+      ]) {
+        await operation.run(
+          () => service.sync(snapshot, const WatchRingPreferences()),
+        );
+        final arguments = published.last.arguments as Map;
+        expect(arguments['retainReadingTime'] == true, retainTime);
+      }
+    },
+  );
 
   test('a claimed sync carries its load and settings revision', () async {
     final authority = MemoryDataModeAuthority();
@@ -1855,6 +1879,198 @@ void main() {
             as Map<String, dynamic>;
 
     expect((payload['allowances'] as List).first['unlimited'], isTrue);
+  });
+
+  test('both Wear versions preserve allowances and filter quantity units', () {
+    final snapshot = freshnessSnapshot([
+      freshnessAccount(
+        'cursor',
+        'cursor.plan',
+        allowances: [
+          freshnessAllowance(
+            'cursor-on-demand',
+            remaining: '4',
+            unit: 'requests',
+            purchased: true,
+          ),
+        ],
+      ),
+      freshnessAccount(
+        'codex',
+        'openai.plan',
+        allowances: [
+          freshnessAllowance('codex-primary', remaining: '3', unit: 'requests'),
+          freshnessAllowance('codex-secondary', remaining: '0', unit: 'tokens'),
+          freshnessAllowance(
+            'codex-purchased-credits',
+            remaining: '12.5',
+            purchased: true,
+          ),
+        ],
+      ),
+    ]);
+    final payload = WatchDashboardSummaryPayload.fromSnapshot(
+      snapshot,
+      const WatchRingPreferences(),
+    );
+    for (final (encoded, version) in [
+      (payload.encode(), 9),
+      (payload.encodeSummary(), 10),
+    ]) {
+      final summary = jsonDecode(encoded) as Map<String, dynamic>;
+      expect(summary['schemaVersion'], version);
+      final allowances = summary['allowances'] as List;
+      expect(allowances, hasLength(4));
+      expect(allowances.first['remaining'], isNull);
+      expect(allowances[1], {
+        'source': 'plan',
+        'label': 'Codex · codex-primary',
+        'usedPercent': 40,
+        'remaining': null,
+        'resetsAt': null,
+        'status': 'ok',
+      });
+      expect(allowances[2]['remaining'], {'value': '0', 'unit': 'tokens'});
+      expect(allowances[3]['remaining'], {'value': '12.5', 'unit': 'credits'});
+      expect(summary['creditsGlance'], {
+        'text': '12.5',
+        'label': 'Credits left',
+        'provider': 'codex',
+      });
+    }
+  });
+
+  test('adding only Plan preserves idle Wear health and refresh timing', () {
+    final now = freshnessSuccessAt;
+    final idle = DashboardSnapshot.empty(generatedAt: now);
+    final recentAttempt = now.subtract(const Duration(seconds: 30));
+    DashboardSnapshot planOnly(ProviderStatus status) => freshnessSnapshot([
+      freshnessAccount('openrouter', 'openrouter.plan', status: status),
+    ], overall: status);
+
+    for (final snapshot in [
+      idle,
+      planOnly(ProviderStatus.ok),
+      planOnly(ProviderStatus.stale),
+    ]) {
+      expect(wearReportAt(snapshot), isNull);
+      for (final anchor in [null, recentAttempt]) {
+        final payload = WatchDashboardSummaryPayload.fromSnapshot(
+          snapshot,
+          const WatchRingPreferences(),
+          clock: now,
+          manualRefreshAnchorAt: anchor,
+        );
+        for (final encoded in [payload.encode(), payload.encodeSummary()]) {
+          final summary = jsonDecode(encoded) as Map<String, dynamic>;
+          expect(summary['overallStatus'], 'ok');
+          expect(summary['isStale'], isFalse);
+          expect(summary['manualRefreshAllowed'], anchor == null);
+          expect(
+            summary['manualRefreshAvailableAt'],
+            anchor?.add(ManualRefreshWindow.floor).toIso8601String(),
+          );
+        }
+      }
+    }
+
+    final sharedFailure = planOnly(
+      ProviderStatus.stale,
+    ).withReportingOutcomes(const [
+      ConnectionReportingOutcome(
+        connection: ProviderConnections.openRouterPlatform,
+        category: ReportingOutcomeCategory.transientFailure,
+        source: ReportingOutcomeSource.live,
+      ),
+    ]);
+    expect(
+      sharedSurfaceStatus(sharedFailure, shippedBudgetDeclarations),
+      ProviderStatus.unknown,
+    );
+  });
+
+  test('newer and stale counts leave shared readings and timing intact', () {
+    final at = DateTime.utc(2026, 12, 3, 10);
+    final now = at.add(const Duration(minutes: 2));
+    final workspace = ProviderSnapshot.fromJson({
+      ...freshnessAccount('openrouter', 'openrouter.platform', at: at).toJson(),
+      for (final period in ['today', 'week', 'month'])
+        period: BudgetState.unknownPeriod(period).toJson(),
+    });
+    final cursor = freshnessAccount(
+      'cursor',
+      'cursor.plan',
+      at: at,
+      allowances: [freshnessAllowance('cursor-plan-models')],
+    );
+    final baseline = freshnessSnapshot(
+      [workspace, cursor],
+      at: at,
+      overall: ProviderStatus.ok,
+    );
+    const rings = WatchRingPreferences();
+    const widget = PhoneWidgetPreferences();
+    final expectedWear = WatchDashboardSummaryPayload.fromSnapshot(
+      baseline,
+      rings,
+      clock: now,
+    );
+    final expectedWidget = buildPhoneWidgetPayload(baseline, widget);
+    expect(expectedWidget.rows, isNotEmpty);
+
+    for (final (observedAt, status) in [
+      (at.add(const Duration(minutes: 1)), ProviderStatus.ok),
+      (at.subtract(const Duration(days: 1)), ProviderStatus.stale),
+    ]) {
+      final count = ProviderSnapshot.fromJson({
+        ...freshnessAccount(
+          'openrouter',
+          'openrouter.plan',
+          at: observedAt,
+          status: status,
+          allowances: [
+            freshnessAllowance(
+              'free-model-daily-requests',
+              remaining: '3',
+              unit: 'requests',
+            ),
+          ],
+        ).toJson(),
+        for (final period in ['today', 'week', 'month'])
+          period: BudgetState.unknownPeriod(period).toJson(),
+      });
+      final mixed = freshnessSnapshot(
+        [workspace, count, cursor],
+        at: observedAt.isAfter(at) ? observedAt : at,
+        overall: status,
+      );
+      expect(wearReportAt(mixed), at);
+      expect(
+        sharedSurfaceStatus(mixed, shippedBudgetDeclarations),
+        ProviderStatus.ok,
+      );
+      for (final includePurchased in [false, true]) {
+        List<String> ids(DashboardSnapshot snapshot) =>
+            watchRingCatalog(
+              snapshot,
+              includePurchased: includePurchased,
+            ).map((metric) => metric.id).toList();
+        expect(ids(mixed), ids(baseline));
+      }
+      final wear = WatchDashboardSummaryPayload.fromSnapshot(
+        mixed,
+        rings,
+        clock: now,
+      );
+      expect(wear.encode(), expectedWear.encode());
+      expect(wear.encodeSummary(), expectedWear.encodeSummary());
+      final launcher = buildPhoneWidgetPayload(mixed, widget);
+      expect(launcher.stale, expectedWidget.stale);
+      expect(
+        launcher.rows.map((row) => row.line),
+        expectedWidget.rows.map((row) => row.line),
+      );
+    }
   });
 
   test('both Wear projections use the earlier eligible report time', () {

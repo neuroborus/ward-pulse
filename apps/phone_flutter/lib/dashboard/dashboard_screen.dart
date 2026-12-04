@@ -23,6 +23,7 @@ typedef DashboardProblems =
 DashboardProblems dashboardProblems(
   DashboardSnapshot snapshot, [
   FrozenOrder? order,
+  DateTime? now,
 ]) {
   // The same [order] the screen renders with: `first` is what the app bar
   // scrolls to, and reading it off a different order would skip past a card
@@ -30,12 +31,47 @@ DashboardProblems dashboardProblems(
   final flagged = _providerDashboardSections(
     snapshot.accounts,
     order,
+    now ?? DateTime.now(),
   ).where((section) => section.flagged > 0).toList(growable: false);
   return (
     sections: flagged.length,
     status: worstProviderStatus(flagged.map((section) => section.status)),
     first: flagged.isEmpty ? null : flagged.first.provider,
   );
+}
+
+DateTime? _countStaleAt(ProviderSnapshot account) {
+  final observed = account.lastSuccessfulSyncAt?.toUtc();
+  return observed == null
+      ? null
+      : DateTime.utc(observed.year, observed.month, observed.day + 1);
+}
+
+/// The next time a visible daily count changes freshness on the Dashboard.
+DateTime? dashboardCountRollover(DashboardSnapshot snapshot, DateTime now) {
+  final declarations = PhoneLiveBindings.budgetDeclarations;
+  DateTime? next;
+  for (final account in snapshot.accounts) {
+    if (declarations.phoneDailyCountAllowanceOf(account) == null) continue;
+    final at = _countStaleAt(account);
+    if (at != null && at.isAfter(now) && (next == null || at.isBefore(next))) {
+      next = at;
+    }
+  }
+  return next;
+}
+
+ProviderStatus _dailyCountStatus(
+  ProviderSnapshot account,
+  AllowanceState allowance,
+  DateTime now,
+) {
+  final staleAt = _countStaleAt(account);
+  return worstProviderStatus([
+    account.status,
+    allowance.status,
+    if (staleAt != null && !now.isBefore(staleAt)) ProviderStatus.stale,
+  ]);
 }
 
 class DashboardScreen extends StatefulWidget {
@@ -51,6 +87,7 @@ class DashboardScreen extends StatefulWidget {
     this.reveal,
     this.order,
     required this.onRefresh,
+    this.statusAt,
   });
 
   final DashboardSnapshot snapshot;
@@ -74,6 +111,7 @@ class DashboardScreen extends StatefulWidget {
 
   /// Pull-to-refresh reload, shared with the app-bar action.
   final Future<void> Function() onRefresh;
+  final DateTime? statusAt;
 
   @override
   State<DashboardScreen> createState() => _DashboardScreenState();
@@ -187,6 +225,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final providerSections = _providerDashboardSections(
       snapshot.accounts,
       widget.order,
+      widget.statusAt ?? DateTime.now(),
     );
     final hasVisibleAllowances = allAllowances.isNotEmpty;
     final hasPurchasedAllowance = allAllowances.any(
@@ -418,25 +457,35 @@ class AllowanceSummaryCard extends StatelessWidget {
     this.title,
     this.accent,
     this.monthlyExtraUsage = false,
+    this.dailyCountStatus,
   });
 
   final AllowanceState allowance;
   final String? title;
   final bool monthlyExtraUsage;
 
+  /// Daily count cards use the effective phone Dashboard status and count layout.
+  final ProviderStatus? dailyCountStatus;
+
   /// Metric identity tint for the progress fill; defaults to theme primary.
   final Color? accent;
 
   @override
   Widget build(BuildContext context) {
+    final status = dailyCountStatus ?? allowance.status;
+    final isDailyCount = dailyCountStatus != null;
     final textTheme = Theme.of(context).textTheme;
     final colors = Theme.of(context).colorScheme;
     // Plan bars follow Wear/WFF: fill = remaining capacity (full bar = unused).
-    final progress = switch (allowance.source) {
-      AllowanceSource.plan => allowance.remainingFraction,
-      AllowanceSource.purchased => allowance.usedFraction,
-    };
+    final progress =
+        isDailyCount
+            ? null
+            : switch (allowance.source) {
+              AllowanceSource.plan => allowance.remainingFraction,
+              AllowanceSource.purchased => allowance.usedFraction,
+            };
     final headline = switch (allowance.source) {
+      _ when isDailyCount => 'Used: ${allowance.used?.label ?? 'Unavailable'}',
       _ when monthlyExtraUsage =>
         allowance.used == null
             ? 'Monthly usage unavailable'
@@ -450,6 +499,8 @@ class AllowanceSummaryCard extends StatelessWidget {
                 : 'Balance unavailable'),
     };
     final detail = switch (allowance.source) {
+      _ when isDailyCount =>
+        'Limit: ${allowance.limit?.label ?? 'Unavailable'}',
       _ when monthlyExtraUsage =>
         'Monthly cap: ${allowance.limit?.label ?? 'Unavailable'}',
       AllowanceSource.plan when allowance.resetsAt != null =>
@@ -476,13 +527,14 @@ class AllowanceSummaryCard extends StatelessWidget {
                 // A mark is an exception, never the norm: a column of healthy
                 // checkmarks outweighs the one warning the screen was opened
                 // for (PHONE_DASHBOARD_DESIGN.md).
-                if (allowance.status != ProviderStatus.ok)
-                  StatusPill(status: allowance.status),
+                if (status != ProviderStatus.ok) StatusPill(status: status),
               ],
             ),
             const SizedBox(height: 14),
             Text(headline, style: textTheme.headlineSmall),
-            if (monthlyExtraUsage && allowance.usedPercent != null)
+            if (!isDailyCount &&
+                monthlyExtraUsage &&
+                allowance.usedPercent != null)
               Text('${allowance.usedPercentLabel} used'),
             if (progress != null) ...[
               const SizedBox(height: 14),
@@ -497,13 +549,17 @@ class AllowanceSummaryCard extends StatelessWidget {
               ),
             ],
             const SizedBox(height: 10),
-            if (!monthlyExtraUsage && allowance.resetsAt != null)
+            if (!isDailyCount &&
+                !monthlyExtraUsage &&
+                allowance.resetsAt != null)
               Tooltip(
                 message: formatUtc(allowance.resetsAt!),
                 child: Text(detail),
               )
             else
               Text(detail),
+            if (isDailyCount)
+              Text('Remaining: ${allowance.remaining?.label ?? 'Unavailable'}'),
           ],
         ),
       ),
@@ -714,6 +770,8 @@ class ReportingFailures extends StatelessWidget {
   }
 }
 
+typedef _DailyCount = ({AllowanceState allowance, ProviderStatus status});
+
 class _ProviderDashboardSection {
   const _ProviderDashboardSection({
     required this.provider,
@@ -722,6 +780,7 @@ class _ProviderDashboardSection {
     required this.spent,
     required this.flagged,
     required this.accounts,
+    required this.dailyCounts,
   });
 
   final String provider;
@@ -739,14 +798,16 @@ class _ProviderDashboardSection {
   /// otherwise have nowhere to show.
   final int flagged;
   final List<ProviderSnapshot> accounts;
+  final Map<ProviderSnapshot, _DailyCount> dailyCounts;
 }
 
 /// One plaque per known family, with unclassified providers kept as fallbacks.
 /// Sources share identity chrome, never their histories or model breakdowns.
 List<_ProviderDashboardSection> _providerDashboardSections(
-  List<ProviderSnapshot> accounts, [
+  List<ProviderSnapshot> accounts,
   FrozenOrder? order,
-]) {
+  DateTime now,
+) {
   final grouped = <String, List<ProviderSnapshot>>{};
   for (final account in accounts) {
     grouped
@@ -772,6 +833,15 @@ List<_ProviderDashboardSection> _providerDashboardSections(
     });
     final declarations = PhoneLiveBindings.budgetDeclarations;
     final allowances = group.expand(declarations.allowancesOf);
+    final dailyCounts = {
+      for (final account in group)
+        if (declarations.phoneDailyCountAllowanceOf(account)
+            case final allowance?)
+          account: (
+            allowance: allowance,
+            status: _dailyCountStatus(account, allowance, now),
+          ),
+    };
     final family = providerFamilyOf(group.first.provider);
     sections.add(
       _ProviderDashboardSection(
@@ -789,19 +859,22 @@ List<_ProviderDashboardSection> _providerDashboardSections(
         status: worstProviderStatus([
           ...group.map((account) => account.status),
           ...allowances.map((allowance) => allowance.status),
+          ...dailyCounts.values.map((count) => count.status),
         ]),
         flagged: group.fold(0, (total, account) {
           final cards =
-              declarations
-                  .allowancesOf(account)
-                  .where((allowance) => allowance.status != ProviderStatus.ok)
-                  .length;
+              [
+                for (final allowance in declarations.allowancesOf(account))
+                  allowance.status,
+                if (dailyCounts[account] case final count?) count.status,
+              ].where((status) => status != ProviderStatus.ok).length;
           if (cards > 0) {
             return total + cards;
           }
           return total + (account.status == ProviderStatus.ok ? 0 : 1);
         }),
         accounts: group,
+        dailyCounts: dailyCounts,
       ),
     );
   }
@@ -981,6 +1054,7 @@ class _ProviderDashboardSectionView extends StatelessWidget {
           const SizedBox(height: 12),
           _ProviderDashboardSourceView(
             account: account,
+            dailyCount: section.dailyCounts[account],
             configuredBudgetPeriods:
                 configured == null
                     ? null
@@ -1190,6 +1264,7 @@ class _SourceExpenseBlock extends StatelessWidget {
 class _ProviderDashboardSourceView extends StatelessWidget {
   const _ProviderDashboardSourceView({
     required this.account,
+    required this.dailyCount,
     required this.configuredBudgetPeriods,
     required this.accent,
     required this.sourceTitle,
@@ -1197,6 +1272,7 @@ class _ProviderDashboardSourceView extends StatelessWidget {
   });
 
   final ProviderSnapshot account;
+  final _DailyCount? dailyCount;
   final Set<String>? configuredBudgetPeriods;
   final Color accent;
   final String sourceTitle;
@@ -1227,6 +1303,19 @@ class _ProviderDashboardSourceView extends StatelessWidget {
     final cards = [
       if (source?.supportsPrepaidWallet == true)
         _PrepaidWalletCard(account: account),
+      if (dailyCount case final count?)
+        AllowanceSummaryCard(
+          allowance: count.allowance,
+          title: '$sourceTitle · ${count.allowance.label}',
+          dailyCountStatus: count.status,
+        )
+      else if (source?.phoneDailyCountAllowanceId != null)
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Text('$sourceTitle · Daily counts unavailable.'),
+          ),
+        ),
       for (final allowance in allowances)
         AllowanceSummaryCard(
           allowance: allowance,

@@ -6,18 +6,27 @@ import '../providers/budget_declarations.dart';
 typedef SurfaceDataContributor =
     ({ProviderSnapshot account, ProviderStatus status});
 
-/// Preserve the Dashboard rollup unless it includes a phone-only wallet.
+/// Preserve the Dashboard rollup unless it includes a phone-only account.
 ProviderStatus sharedSurfaceStatus(
   DashboardSnapshot snapshot,
   BudgetDeclarations declarations,
 ) {
   final statuses = [
     for (final account in snapshot.accounts)
-      if (!declarations.isPhoneOnlyWallet(account)) account.status,
+      if (!declarations.isPhoneOnly(account)) account.status,
   ];
-  return statuses.length == snapshot.accounts.length
-      ? snapshot.overallStatus
-      : worstProviderStatus(statuses);
+  if (statuses.length == snapshot.accounts.length) {
+    return snapshot.overallStatus;
+  }
+  if (statuses.isNotEmpty) return worstProviderStatus(statuses);
+
+  // A phone-only account leaves the shared surfaces idle unless a shared
+  // connection failed before it could contribute an account.
+  final hasSharedFailure = snapshot.reportingOutcomes.any((outcome) {
+    final source = declarations.forSource(outcome.connection.storageKey);
+    return outcome.failed && source?.isPhoneOnly != true;
+  });
+  return hasSharedFailure ? ProviderStatus.unknown : ProviderStatus.ok;
 }
 
 /// Retained accounts can be stale while their last successful metrics stay OK.

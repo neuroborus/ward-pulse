@@ -25,7 +25,9 @@ final class ConnectedCapabilities {
       if (source != null) {
         showBudgets |= source.periods.isNotEmpty;
         showAllowances |=
-            source.supportsPlanAllowances || source.supportsPurchasedAllowances;
+            source.supportsPlanAllowances ||
+            source.supportsPurchasedAllowances ||
+            source.phoneDailyCountAllowanceId != null;
         showUsageHistory |= source.supportsUsageHistory;
         showModelUsage |= source.supportsModelBreakdown;
       } else if (declarations.displaysLegacyReadings(account)) {

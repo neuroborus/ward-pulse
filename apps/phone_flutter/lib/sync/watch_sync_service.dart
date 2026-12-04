@@ -199,6 +199,8 @@ class MethodChannelWatchSyncService implements WatchSyncService {
         summary: operation == null ? null : payload.encodeSummary(),
         generation: operation?.generation,
         isCurrent: isCurrent,
+        retainReadingTime:
+            operation?.mode == DataMode.live && !payload._hasReportTime,
         selection:
             operation?.mode == DataMode.live
                 ? snapshotSelectionProof(snapshot)
@@ -262,29 +264,36 @@ class MethodChannelWatchSyncService implements WatchSyncService {
 }
 
 /// The report time Wear can use for display age and as evidence of a refresh.
-/// A merged Dashboard time may describe a newer phone-only wallet report.
+/// A merged Dashboard time may describe a newer phone-only report.
 DateTime? wearReportAt(
   DashboardSnapshot snapshot, {
   BudgetDeclarations? budgetDeclarations,
 }) {
+  // Only a snapshot with accounts can carry a provider report.
+  if (snapshot.accounts.isEmpty) return null;
+
   final declarations =
       budgetDeclarations ?? PhoneLiveBindings.budgetDeclarations;
-  var hasWallet = false;
+  var hasPhoneOnly = false;
   DateTime? latest;
   for (final account in snapshot.accounts) {
-    if (declarations.isPhoneOnlyWallet(account)) {
-      hasWallet = true;
+    if (declarations.isPhoneOnly(account)) {
+      hasPhoneOnly = true;
     } else if (account.lastSuccessfulSyncAt case final at?) {
       if (latest == null || at.isAfter(latest)) latest = at;
     }
   }
-  return hasWallet ? latest : snapshot.generatedAt;
+  return hasPhoneOnly ? latest : snapshot.generatedAt;
 }
 
 class WatchDashboardSummaryPayload {
-  const WatchDashboardSummaryPayload._(this._value);
+  const WatchDashboardSummaryPayload._(
+    this._value, {
+    required bool hasReportTime,
+  }) : _hasReportTime = hasReportTime;
 
   final Map<String, Object?> _value;
+  final bool _hasReportTime;
 
   factory WatchDashboardSummaryPayload.fromSnapshot(
     DashboardSnapshot source,
@@ -363,7 +372,9 @@ class WatchDashboardSummaryPayload {
       budgetDeclarations: declarations,
     );
     final watchProviderAccounts = snapshot.accounts.where(
-      (account) => _watchSummaryProviderTokens.contains(account.provider),
+      (account) =>
+          !declarations.isPhoneOnly(account) &&
+          _watchSummaryProviderTokens.contains(account.provider),
     );
     final watchAllowances = [
       for (final account in snapshot.accounts)
@@ -381,6 +392,10 @@ class WatchDashboardSummaryPayload {
             );
     final now = (clock ?? DateTime.now()).toUtc();
     final reportAt = wearReportAt(snapshot, budgetDeclarations: declarations);
+    // The wire timestamp uses the creation time for empty snapshots and the
+    // publication time for undated readings.
+    final generatedAt =
+        snapshot.accounts.isEmpty ? snapshot.generatedAt : reportAt ?? now;
     final undatedReadings =
         reportAt == null &&
         (rings.isNotEmpty ||
@@ -393,7 +408,7 @@ class WatchDashboardSummaryPayload {
             watchAllowances.any((row) {
               final (_, allowance) = row;
               return allowance.usedPercent != null ||
-                  allowance.remaining != null ||
+                  wearAllowanceQuantity(allowance.remaining) != null ||
                   allowance.resetsAt != null ||
                   allowance.unlimited;
             }));
@@ -405,15 +420,14 @@ class WatchDashboardSummaryPayload {
         snapshot.accounts.isNotEmpty &&
         snapshot.accounts.every((account) => account.provider == 'mock');
     final surfaceStatus = sharedSurfaceStatus(snapshot, declarations);
-    return WatchDashboardSummaryPayload._({
+    final value = <String, Object?>{
       'dataMode':
           demoDataMode
               ? 'demo'
               : mockDataMode || isLegacyMockProvider
               ? 'mock'
               : 'live',
-      // The wire requires a timestamp even when the report time is unknown.
-      'generatedAt': (reportAt ?? now).toUtc().toIso8601String(),
+      'generatedAt': generatedAt.toUtc().toIso8601String(),
       'overallStatus': surfaceStatus.wireName,
       'manualRefreshAllowed': window.allowed,
       'manualRefreshAvailableAt': window.availableAt?.toUtc().toIso8601String(),
@@ -446,7 +460,7 @@ class WatchDashboardSummaryPayload {
             'label':
                 '${account.source?.planProductLabel ?? account.providerLabel} · ${allowance.label}',
             'usedPercent': allowance.usedPercent,
-            'remaining': _quantityToJson(allowance.remaining),
+            'remaining': wearAllowanceQuantity(allowance.remaining)?.toJson(),
             if (allowance.unlimited) 'unlimited': true,
             'resetsAt': allowance.resetsAt?.toUtc().toIso8601String(),
             'status': allowance.status.wireName,
@@ -480,7 +494,11 @@ class WatchDashboardSummaryPayload {
             ],
             if (rings.isEmpty) ...?creditsGlance?.contributors,
           ]),
-    });
+    };
+    return WatchDashboardSummaryPayload._(
+      value,
+      hasReportTime: reportAt != null,
+    );
   }
 
   /// The v9 `payload` projection. v9 has no product Demo, so Demo projects
@@ -572,12 +590,4 @@ Map<String, Object?>? _moneyToJson(Money? money) {
   }
 
   return {'minorUnits': money.minorUnits, 'currency': money.currency};
-}
-
-Map<String, Object?>? _quantityToJson(Quantity? quantity) {
-  if (quantity == null) {
-    return null;
-  }
-
-  return {'value': quantity.value, 'unit': quantity.unit};
 }

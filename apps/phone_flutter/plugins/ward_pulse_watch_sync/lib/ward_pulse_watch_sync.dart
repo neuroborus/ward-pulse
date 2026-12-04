@@ -16,11 +16,13 @@ abstract final class WardPulseWatchSync {
   /// load or a settings save after [settingsRevision] fails it with
   /// `watch_summary_superseded` before it is persisted, and keeps any later
   /// put of it from being sent.
+  /// [retainReadingTime] preserves the previous timestamp for unchanged Live readings.
   static Future<void> syncSummary(
     String payload, {
     String? summary,
     int? generation,
     Future<bool> Function()? isCurrent,
+    bool retainReadingTime = false,
     Map<String, Object>? selection,
     int? load,
     int? settingsRevision,
@@ -28,6 +30,7 @@ abstract final class WardPulseWatchSync {
     if (summary == null &&
         generation == null &&
         isCurrent == null &&
+        !retainReadingTime &&
         selection == null &&
         load == null) {
       return _channel.invokeMethod<void>('syncWatchSummary', payload);
@@ -46,6 +49,7 @@ abstract final class WardPulseWatchSync {
         if (summary != null) 'summary': summary,
         if (generation != null) 'generation': generation,
         if (confirmation != null) 'confirmation': confirmation,
+        if (retainReadingTime) 'retainReadingTime': true,
         // Android proves this selection with the send claim, after
         // [isCurrent].
         if (selection != null) 'selection': selection,

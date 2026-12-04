@@ -40,6 +40,7 @@ final class BudgetDeclaration {
     Iterable<AllowanceId> planAllowanceIds = const [],
     Iterable<AllowanceId> purchasedAllowanceIds = const [],
     this.supportsPrepaidWallet = false,
+    this.phoneDailyCountAllowanceId,
     this.monthlyPurchasedAllowance,
     this.supportsUsageBuckets = false,
     this.supportsBucketCost = false,
@@ -65,6 +66,11 @@ final class BudgetDeclaration {
   bool get supportsPurchasedAllowances => purchasedAllowanceIds.isNotEmpty;
 
   final bool supportsPrepaidWallet;
+  final String? phoneDailyCountAllowanceId;
+
+  bool get isPhoneOnly =>
+      supportsPrepaidWallet || phoneDailyCountAllowanceId != null;
+
   final ({String id, String label})? monthlyPurchasedAllowance;
   final bool supportsUsageBuckets;
   final bool supportsBucketCost;
@@ -121,8 +127,19 @@ final class BudgetDeclarations {
   BudgetDeclaration? forAccount(ProviderSnapshot account) =>
       forSource(sourceKeyOf(account));
 
-  bool isPhoneOnlyWallet(ProviderSnapshot account) =>
-      forAccount(account)?.supportsPrepaidWallet == true;
+  bool isPhoneOnly(ProviderSnapshot account) =>
+      forAccount(account)?.isPhoneOnly == true;
+
+  AllowanceState? phoneDailyCountAllowanceOf(ProviderSnapshot account) {
+    final id = forAccount(account)?.phoneDailyCountAllowanceId;
+    if (id == null) return null;
+    return account.allowances
+        .where(
+          (allowance) =>
+              allowance.source == AllowanceSource.plan && allowance.id == id,
+        )
+        .firstOrNull;
+  }
 
   /// Older unresolved accounts and historical unknown tokens can still show
   /// the data they carried, without receiving a source declaration or route.
@@ -236,6 +253,7 @@ BudgetDeclaration _declarationFromJson(Map<String, dynamic> json) {
     planAllowanceIds: allowanceIds('planAllowanceIds'),
     purchasedAllowanceIds: allowanceIds('purchasedAllowanceIds'),
     supportsPrepaidWallet: json['supportsPrepaidWallet'] == true,
+    phoneDailyCountAllowanceId: json['phoneDailyCountAllowanceId'] as String?,
     monthlyPurchasedAllowance: monthlyPurchasedAllowance,
     supportsUsageBuckets: hasBuckets('usageBuckets'),
     supportsBucketCost: hasBuckets('costBuckets'),

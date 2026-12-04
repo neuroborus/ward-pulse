@@ -19,6 +19,7 @@ pub(crate) const CAPABILITIES: ProviderCapabilities = ProviderCapabilities {
     supports_requests: false,
     supports_credits: false,
     supports_prepaid_wallet: false,
+    phone_daily_count_allowance_id: None,
     supports_plan_allowances: true,
     plan_allowance_ids: &[
         AllowanceId::Exact("five-hour"),

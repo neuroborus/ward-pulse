@@ -18,6 +18,7 @@ pub(crate) const CAPABILITIES: ProviderCapabilities = ProviderCapabilities {
     supports_requests: false,
     supports_credits: true,
     supports_prepaid_wallet: true,
+    phone_daily_count_allowance_id: None,
     supports_plan_allowances: false,
     plan_allowance_ids: &[],
     purchased_allowance_ids: &[],

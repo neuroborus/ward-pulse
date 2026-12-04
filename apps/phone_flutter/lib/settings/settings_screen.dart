@@ -6,8 +6,10 @@ import 'package:url_launcher/url_launcher.dart';
 import '../app/pull_to_refresh_list.dart';
 import '../dashboard/dashboard_models.dart';
 import '../dashboard/status_pill.dart';
+import '../providers/budget_declarations.dart';
 import '../providers/claude_plan_pause.dart';
 import '../sync/poll_cadence.dart';
+import '../sync/selected_data_freshness.dart';
 import '../widget/phone_widget_preferences.dart';
 import 'refresh_interval_preferences.dart';
 import 'watch_ring_preferences.dart';
@@ -528,8 +530,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ringPreferences == null
                           ? null
                           : StatusPill(
-                            status: snapshot.watchSummary.status,
-                            tooltip: snapshot.syncTooltip,
+                            status: sharedSurfaceStatus(
+                              snapshot,
+                              BudgetDeclarations.current,
+                            ),
                           ),
                 ),
                 const Divider(height: 1),

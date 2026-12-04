@@ -382,7 +382,7 @@ void main() {
 
     for (final (snapshot, status, ringIds) in [
       (mixed, 'ok', [cursorOwnPoolId]),
-      (walletOnly, 'unknown', const <String>[]),
+      (walletOnly, 'ok', const <String>[]),
     ]) {
       final watch = WatchDashboardSummaryPayload.fromSnapshot(
         snapshot,

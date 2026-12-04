@@ -208,7 +208,7 @@
       "enum": ["plan", "purchased"]
     },
     "quantityUnit": {
-      "enum": ["tokens", "credits"]
+      "enum": ["tokens", "credits", "requests"]
     },
     "quantity": {
       "type": "object",

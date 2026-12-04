@@ -93,6 +93,7 @@ final class PhoneLiveBindings {
     CursorPlanClient? cursorClient,
     CursorPlatformClient? cursorReportingClient,
     OpenRouterReportingClient? openRouterClient,
+    OpenRouterPlanClient? openRouterPlanClient,
     DeepSeekWalletClient? deepSeekWalletClient,
     GeminiMonitoringAuthorizer? geminiAuthorizer,
     DateTime Function()? clock,
@@ -168,6 +169,7 @@ final class PhoneLiveBindings {
       cursorSessionClient: cursorClient,
       cursorReportingClient: cursorReportingClient,
       openRouterReportingClient: openRouterClient,
+      openRouterPlanClient: openRouterPlanClient,
       deepSeekWalletClient: deepSeekWalletClient,
       registerForegroundCheck:
           (check) => foregroundChecks[check.source] = check,

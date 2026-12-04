@@ -18,12 +18,13 @@ adapter or phone route is available.
 | `deepseek` | `deepseek.plan` | `deepseek.platform` |
 
 OpenRouter Platform has a registered adapter and a Debug phone route for manual and
-automatic refresh in Live mode. Gemini API Platform has a registered request-history
-adapter and reads its phone cache. Its foreground authorization route remains gated.
+automatic refresh in Live mode.
+OpenRouter Plan has a separate Android Debug route for explicit checks in Live mode.
+Gemini API Platform has a registered request-history adapter and reads its phone cache.
+Its foreground authorization route remains gated.
 DeepSeek Platform has an Android Debug wallet route for explicit checks in Live mode.
 Gemini Apps and Antigravity declare Plan allowances with
-fixture-driven intake and closed phone routes. OpenRouter Plan and DeepSeek Plan
-remain reserved.
+fixture-driven intake and closed phone routes. DeepSeek Plan remains reserved.
 Their keys identify independent [local lifecycle scopes](SECURITY_MODEL.md#connection-storage-and-recovery).
 The sanitized [Google snapshot](../../fixtures/snapshots/dashboard_google.json) exercises
 the wire contract. The request reading is synthetic.
@@ -60,6 +61,24 @@ report, its coverage and its original retrieval time.
 
 ## OpenRouter Plan gate
 
+Android Debug lists Plan above Workspace reporting, with its own standard key and
+local cache. An explicit save or refresh in Live mode starts a check. Startup,
+automatic, headless and Wear loads read the Plan cache.
+
+The Dashboard shows the `used`, `limit` and `remaining` fields of
+`data.free_model_daily_requests` as separate request counts. Display each count as
+reported, including zero and `used` above `limit`. Missing counts remain unavailable.
+Reject a read that spans UTC midnight. Mark observations from an earlier UTC day stale,
+including on an open Dashboard. The UTC date tracks observation freshness. Account or
+workspace scope, applicable enforcement and the reset time require separate verification.
+[Current-key response](https://openrouter.ai/docs/api/api-reference/api-keys/get-current-api-key)
+
+The Plan capability exposes only the phone count readout. It excludes percentages,
+alerts, thresholds, spend, reset times and countdowns. The Dashboard snapshot accepts
+`requests` as an allowance unit. Wear v9 and v10 accept `tokens` and `credits` as quantity
+units. Plan observations stay outside widget and Wear readings, shared status and Wear
+report timing.
+
 With separate authorization, compare the daily `free_model_daily_requests.limit`,
 `.used` and `.remaining` values from `GET /api/v1/key` for two existing keys in the
 same account. Compare observations within one workspace and across sibling workspaces
@@ -72,12 +91,12 @@ and record its access and permission evidence separately. See the
 Use the documented policy and existing activity to identify which requests count and
 whether exhaustion actually blocks covered requests. Account for exemptions and BYOK
 when comparing counter changes and observed outcomes. An advertised limit alone cannot
-establish that a request is subject to it. Keep the Plan route unpublished while these
-checks are pending. Add the `requests` allowance unit only once the reported quantity
-is verified as an applicable request count. Derive a daily percentage only from a
-verified positive limit and a matching quantity in the same scope and window. Show a
-reset only when the rollover boundary is verified. See the
-[frozen Plan research](PROVIDER_CANDIDATES.md#plan-reporting-and-test-costs).
+establish that a request is subject to it.
+Public Android release remains pending while these checks are open. A daily
+percentage requires a verified positive limit and a matching quantity in the same scope
+and window. Show a reset only after verifying the rollover boundary. See the
+[free-model limit policy](https://openrouter.ai/docs/api_reference/limits#rate-limits)
+and [frozen Plan research](PROVIDER_CANDIDATES.md#plan-reporting-and-test-costs).
 
 ## Gemini API request history
 
@@ -175,7 +194,7 @@ cover credential exposure and brand use. Live account verification requires sepa
 authorization and uses a dedicated revocable Platform key to read existing balances.
 See the [credential and request boundary](SECURITY_MODEL.md#deepseek-prepaid-wallet).
 
-### Android synthetic wallet acceptance (HOST)
+### Android synthetic provider acceptance (HOST)
 
 After the owning run reaches DONE, its processes retire and ownership is confirmed idle,
 qualify the ordinary Debug APK and its Android FFI separately. Build the isolated target
@@ -217,12 +236,14 @@ At `deepseek-save-awaiting-activity-pause` and
 same Activity within its 25-second barrier. Record continuity and keep the Flutter test's
 two-minute and driver's two-minute-fifteen-second deadlines.
 
-Require framework success and both completed reports with seven ordered cases per phase.
-The driver checks wallet request counts of three and five, and Workspace counts of zero
-and one, respectively. Inspect the original Providers and Dashboard frames in each report.
-Retain redacted evidence, retire the isolated phase processes and forwarding, and restore
-the verified ordinary app to the foreground. The wallet and Workspace transports return
-synthetic responses. Provider networking stays disabled during acceptance.
+Require framework success and both completed reports from the same synthetic APK. The
+driver expects eight ordered cases in `save` and fifteen in `relaunch`. In that order,
+it checks three and five wallet requests, zero and one Workspace requests during wallet
+coverage, one and eight Plan requests, and zero and three Workspace requests overall.
+Inspect the original DeepSeek and OpenRouter Providers and Dashboard frames, including
+the stale Plan view. Retain redacted evidence, retire the isolated phase processes and
+forwarding, and restore the verified ordinary app to the foreground. All three transports
+return synthetic responses. Provider networking stays disabled during acceptance.
 
 ## DeepSeek Chat Plan gate
 

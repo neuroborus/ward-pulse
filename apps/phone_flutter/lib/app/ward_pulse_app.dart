@@ -119,7 +119,7 @@ class WardPulseApp extends StatelessWidget {
   final DashboardRepository? demoRepository;
   final Future<void> Function()? prepareLive;
 
-  /// The clock Wear refresh cooldown reads; the device clock by default.
+  /// The device clock by default, used for Wear refresh and report freshness.
   final DateTime Function()? clock;
   final RecoveryWatchlistStore recoveryWatchlistStore;
   final RecoveryNotifier recoveryNotifier;
@@ -248,7 +248,7 @@ class DashboardHost extends StatefulWidget {
   final DashboardRepository? demoRepository;
   final Future<void> Function()? prepareLive;
 
-  /// The clock Wear refresh cooldown reads; the device clock by default.
+  /// The device clock by default, used for Wear refresh and report freshness.
   final DateTime Function()? clock;
   final RecoveryNotificationPreferenceStore recoveryNotificationStore;
   final RecoveryWakeScheduler recoveryWake;
@@ -335,12 +335,28 @@ class _DashboardHostState extends State<DashboardHost>
   var _replyOwnership = Completer<void>();
   late final DataModeAuthority _modeAuthority =
       widget.modeAuthority ?? MemoryDataModeAuthority();
+  Timer? _countRollover;
   _SnapshotAcceptance? _acceptanceValue;
   _SnapshotAcceptance? get _acceptance => _acceptanceValue;
   set _acceptance(_SnapshotAcceptance? value) {
     if (identical(value, _acceptanceValue)) return;
     _acceptanceValue = value;
+    _scheduleCountRollover();
     _replyOwnershipChanged();
+  }
+
+  void _scheduleCountRollover() {
+    _countRollover?.cancel();
+    _countRollover = null;
+    final snapshot = _acceptance?.snapshot;
+    if (!mounted || snapshot == null) return;
+    final now = _now();
+    if (dashboardCountRollover(snapshot, now) case final at?) {
+      _countRollover = Timer(at.difference(now), () {
+        _scheduleCountRollover();
+        setState(() {});
+      });
+    }
   }
 
   void _replyOwnershipChanged() {
@@ -487,9 +503,14 @@ class _DashboardHostState extends State<DashboardHost>
   ({String provider, int token})? _reveal;
   StreamSubscription<void>? _syncTicks;
   var _autoSyncInFlight = false;
-  bool get _reportingCheckActive =>
-      _reportingSaves.isNotEmpty ||
+  bool get _repositoryReportingCheckActive =>
+      _reportingSaves.any(
+        (id) => !widget.foregroundReportingChecks.containsKey(id),
+      ) ||
       _reportingUpdates.values.any((update) => update.checking);
+
+  bool get _reportingCheckActive =>
+      _reportingSaves.isNotEmpty || _repositoryReportingCheckActive;
 
   /// Latest Wear-accepted refresh tap; keeps the PollCadence floor honest while a
   /// reload is still in flight (before [DashboardSnapshot.generatedAt] advances).
@@ -570,6 +591,9 @@ class _DashboardHostState extends State<DashboardHost>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _queueNotificationFrame();
     if (state == AppLifecycleState.resumed) {
+      final wasWaiting = _countRollover != null;
+      _scheduleCountRollover();
+      if (wasWaiting || _countRollover != null) setState(() {});
       unawaited(_readRejectionNotices());
       unawaited(_resumeWatchPublication());
     }
@@ -582,6 +606,7 @@ class _DashboardHostState extends State<DashboardHost>
   @override
   void didUpdateWidget(covariant DashboardHost oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.clock != oldWidget.clock) _scheduleCountRollover();
     if (!identical(
       oldWidget.notificationCoordinator,
       widget.notificationCoordinator,
@@ -852,6 +877,14 @@ class _DashboardHostState extends State<DashboardHost>
       }
       if (!mounted) return;
       if (!owned && identical(previous, _acceptance)) _acceptance = null;
+    }
+    final current = await operation.isCurrent().catchError((Object _) => false);
+    if (!mounted) return;
+    // Foreground-only checks use separate repositories. A check through the
+    // shared repository would be superseded by this load.
+    if (!current || _repositoryReportingCheckActive) {
+      await _resendWatchSummary();
+      return;
     }
     final acceptance = _acceptance;
     if (acceptance != null) {
@@ -1169,6 +1202,7 @@ class _DashboardHostState extends State<DashboardHost>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _countRollover?.cancel();
     _replyOwnershipChanged();
     _notificationStatusRevision++;
     _notificationFrameRevision++;
@@ -1941,18 +1975,21 @@ class _DashboardHostState extends State<DashboardHost>
         }
         // The newest attempt, retained report or native dispatch is the floor.
         _noteAutomaticDispatch(cadence);
-        if (!_refreshAllowed(probed.accounts.isEmpty ? null : probed)) {
+        if (!_refreshAllowed(probed)) {
           // The retained report and dispatch evidence keep advertising this
           // floor; a later native correction can still replace the dispatch.
           retained = probed;
           operation = watchOperation = cacheRead;
-        } else {
-          // The admitted attempt is the cooldown anchor, even if it fails and
-          // only an older retained report remains.
-          _wearRefreshAnchorAt = _now();
         }
       }
       if (fromWatch && !await operation.isCurrent()) throw DataModeRetired();
+      if (needsWearAnchor && operation.allowsLiveWork) {
+        if (!mounted || revision != _loadRevision) {
+          throw const _RetiredDashboardLoad();
+        }
+        // An admitted attempt sets the cooldown even if it keeps an old report.
+        _wearRefreshAnchorAt = _now();
+      }
       if (scheduleSync) {
         // Registering missing periodic work can run its first callback immediately.
         unawaited(
@@ -2345,11 +2382,13 @@ class _DashboardHostState extends State<DashboardHost>
   }
 
   Future<void> _onScheduledSync() async {
+    // Foreground-only checks have their own repository. The scheduled load
+    // reads those sources from cache while polling their eligible siblings.
     if (_autoSyncInFlight ||
         !mounted ||
         !_modeReady ||
         _mode.synthetic ||
-        _reportingCheckActive) {
+        _repositoryReportingCheckActive) {
       return;
     }
     _autoSyncInFlight = true;
@@ -2950,7 +2989,10 @@ class _DashboardHostState extends State<DashboardHost>
     bool forCredentialChange = false,
     DataModeOperation? operation,
   }) {
-    if (!forCredentialChange && _reportingCheckActive) return;
+    // Wear operations have already passed refresh admission.
+    if (operation == null && !forCredentialChange && _reportingCheckActive) {
+      return;
+    }
     // Samples are cached across auto-sync; refresh should draw a new seed.
     // Live repos must not clear connection recovery caches on every refresh.
     if (_mode.synthetic) _sampleSource(_mode)?.invalidate();
@@ -3239,6 +3281,7 @@ class _DashboardHostState extends State<DashboardHost>
         final claudePlanPaused = _claudePlanPausedIn(_mode);
         // Providers manage live connections, so Demo readings stay off it.
         final liveSnapshot = _mode == DataMode.demo ? null : snapshot;
+        final dashboardStatusAt = _now();
 
         return Scaffold(
           appBar: AppBar(
@@ -3256,7 +3299,11 @@ class _DashboardHostState extends State<DashboardHost>
                 Center(child: Text(modeLabel)),
               if (snapshot != null)
                 _AppBarProblems(
-                  problems: dashboardProblems(snapshot, _dashboardOrder),
+                  problems: dashboardProblems(
+                    snapshot,
+                    _dashboardOrder,
+                    dashboardStatusAt,
+                  ),
                   onReveal: _revealProblem,
                 ),
               IconButton(
@@ -3390,6 +3437,7 @@ class _DashboardHostState extends State<DashboardHost>
               ),
               _ when snapshot != null => DashboardScreen(
                 onRefresh: _pullToRefresh,
+                statusAt: dashboardStatusAt,
                 snapshot: snapshot,
                 configuredBudgetPeriods:
                     acceptance?.operation.mode == DataMode.demo

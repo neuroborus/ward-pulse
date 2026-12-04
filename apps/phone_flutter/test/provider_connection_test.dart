@@ -23,6 +23,7 @@ void main() {
       'anthropic.platform',
       'cursor.plan',
       'cursor.platform',
+      'openrouter.plan',
       'openrouter.platform',
       'deepseek.platform',
     ]);
@@ -37,6 +38,16 @@ void main() {
       'Console org key',
     );
     expect(providerFamilyLabel(ProviderFamily.openai), 'OpenAI');
+  });
+
+  test('OpenRouter Plan describes the separately entered standard key', () {
+    const plan = ProviderConnections.openRouterPlan;
+    final row = providerConnectionCatalog().singleWhere(
+      (row) => row.id == plan,
+    );
+    expect(row.secretHint, 'Standard API key');
+    expect(row.credentialScopeLabel, isNull);
+    expect(row.credentialGuidance, contains('billable inference'));
   });
 
   test('storage keys round-trip back to their connection id', () {
@@ -62,7 +73,6 @@ void main() {
 
   test('reserved keys decode independently without appearing in Providers', () {
     const keys = {
-      'openrouter.plan': 'openrouter',
       'google.gemini-apps.plan': 'google',
       'google.antigravity.plan': 'google',
       'google.gemini-api.platform': 'google',
@@ -188,6 +198,7 @@ void main() {
 
   test('experimental reporting routes follow the Debug gate', () {
     const sources = {
+      ProviderConnections.openRouterPlan,
       ProviderConnections.openRouterPlatform,
       ProviderConnections.deepSeekPlatform,
     };
