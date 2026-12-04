@@ -564,8 +564,9 @@ def verify_track_response(result, desired):
 
 
 def apply(preparation, checkout, github, play, phone_track, wear_track, status):
-    require(matches(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}", phone_track)
-            and matches(r"wear:[A-Za-z0-9][A-Za-z0-9_.-]{0,99}", wear_track)
+    track_name = r"[A-Za-z0-9](?:[A-Za-z0-9_. -]{0,98}[A-Za-z0-9_.-])?"
+    require(matches(track_name, phone_track)
+            and matches("wear:" + track_name, wear_track)
             and status in ("draft", "completed"), "Explicit mobile/Wear track IDs and status required.")
     with preparation_directory(preparation, checkout.root) as directory:
         bundles = verified_preparation(directory, checkout, github)
