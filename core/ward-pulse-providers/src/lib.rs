@@ -2,9 +2,13 @@ mod allowance;
 pub mod anthropic;
 
 pub mod cursor;
+pub mod deepseek;
+pub mod google;
 pub mod mock;
 pub mod openai;
+pub mod openrouter;
 pub mod poll;
+mod report_time;
 
 /// Legacy Claude entrypoints, backed by the Anthropic family adapters.
 pub use anthropic as claude;
@@ -12,14 +16,16 @@ pub use anthropic as claude;
 pub use openai::plan as codex;
 
 use serde::Serialize;
-use ward_pulse_core::model::{BudgetPeriod, ConnectionKind, ProviderConnectionId, ProviderFamily};
+use ward_pulse_core::alerts::AllowanceId;
+use ward_pulse_core::model::{BudgetPeriod, ProviderConnectionId};
 
 pub use mock::{
     debug_multi_provider_dashboard, debug_multi_provider_dashboard_json, mock_provider_snapshot,
     DebugDemoDashboardError,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BucketCapabilities {
     pub daily: bool,
     pub hourly: bool,
@@ -50,20 +56,48 @@ pub enum BudgetSpendCoverage {
     CompletedDays,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// How a source presents purchased allowances, if it reports them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PurchasedAllowance {
+    None,
+    Balance,
+    MonthlyUsage {
+        id: &'static str,
+        label: &'static str,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ProviderCapabilities {
     pub supports_cost: bool,
     pub supports_tokens: bool,
     pub supports_requests: bool,
     pub supports_credits: bool,
+    /// The phone can display monetary wallet balances separately from allowances.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub supports_prepaid_wallet: bool,
+    /// One daily count readout confined to the phone, without metering or resets.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phone_daily_count_allowance_id: Option<&'static str>,
+    /// The adapter can declare metered Plan windows as allowance rows.
+    pub supports_plan_allowances: bool,
+    pub plan_allowance_ids: &'static [AllowanceId],
+    pub purchased_allowance_ids: &'static [AllowanceId],
+    pub purchased_allowance: PurchasedAllowance,
     pub usage_buckets: BucketCapabilities,
     pub cost_buckets: BucketCapabilities,
     pub supports_usage_model_breakdown: bool,
+    /// Usage buckets carry model-level readings for each reported day.
+    pub supports_dated_model_history: bool,
     pub supports_cost_model_breakdown: bool,
     pub supports_workspace_breakdown: bool,
     pub supports_active_agents: bool,
     /// Budget periods this source can report spend for, in display order.
+    #[serde(rename = "periods")]
     pub budget_periods: &'static [BudgetPeriod],
+    #[serde(rename = "spendCoverage")]
     pub budget_spend_coverage: BudgetSpendCoverage,
 }
 
@@ -71,15 +105,66 @@ pub struct ProviderCapabilities {
 pub(crate) const ALL_BUDGET_PERIODS: &[BudgetPeriod] =
     &[BudgetPeriod::Today, BudgetPeriod::Week, BudgetPeriod::Month];
 
+struct AdapterRegistration {
+    capabilities: ProviderCapabilities,
+    automatic_poll: Option<poll::Guidance>,
+}
+
+const fn adapter(connection: ProviderConnectionId) -> Option<AdapterRegistration> {
+    use poll::*;
+    use ProviderConnectionId::*;
+
+    let (capabilities, automatic_poll) = match connection {
+        OpenAiPlan => (
+            openai::plan::CAPABILITIES,
+            Some(Guidance::with_floor(CODEX_PLAN_MIN_POLL)),
+        ),
+        OpenAiPlatform => (
+            openai::platform::CAPABILITIES,
+            Some(Guidance::with_floor(OPENAI_PLATFORM_MIN_POLL)),
+        ),
+        AnthropicPlan => (
+            anthropic::plan::CAPABILITIES,
+            Some(Guidance::with_floor(CLAUDE_PLAN_MIN_POLL)),
+        ),
+        AnthropicPlatform => (
+            anthropic::platform::CAPABILITIES,
+            Some(Guidance::with_floor(ANTHROPIC_PLATFORM_MIN_POLL)),
+        ),
+        CursorPlan => (
+            cursor::plan::CAPABILITIES,
+            Some(Guidance::with_floor(CURSOR_PLAN_MIN_POLL)),
+        ),
+        CursorPlatform => (
+            cursor::platform::CAPABILITIES,
+            Some(Guidance {
+                min_interval: CURSOR_PLATFORM_MIN_POLL,
+                freshness_note: Some(CURSOR_USAGE_FRESHNESS_NOTE),
+            }),
+        ),
+        OpenRouterPlan => (openrouter::plan::CAPABILITIES, None),
+        OpenRouterPlatform => (
+            openrouter::platform::CAPABILITIES,
+            Some(Guidance::with_floor(OPENROUTER_PLATFORM_MIN_POLL)),
+        ),
+        GoogleGeminiAppsPlan | GoogleAntigravityPlan => (google::plan::CAPABILITIES, None),
+        GoogleGeminiApiPlatform => (google::platform::CAPABILITIES, None),
+        DeepSeekPlatform => (deepseek::platform::CAPABILITIES, None),
+        _ => return None,
+    };
+    Some(AdapterRegistration {
+        capabilities,
+        automatic_poll,
+    })
+}
+
 /// Capabilities belong to a source, never to a union of sibling connections.
-pub const fn connection_capabilities(connection: ProviderConnectionId) -> ProviderCapabilities {
-    match (connection.family, connection.kind) {
-        (ProviderFamily::OpenAi, ConnectionKind::Plan) => openai::plan::CAPABILITIES,
-        (ProviderFamily::OpenAi, ConnectionKind::Platform) => openai::platform::CAPABILITIES,
-        (ProviderFamily::Anthropic, ConnectionKind::Plan) => anthropic::plan::CAPABILITIES,
-        (ProviderFamily::Anthropic, ConnectionKind::Platform) => anthropic::platform::CAPABILITIES,
-        (ProviderFamily::Cursor, ConnectionKind::Plan) => cursor::plan::CAPABILITIES,
-        (ProviderFamily::Cursor, ConnectionKind::Platform) => cursor::platform::CAPABILITIES,
+pub const fn connection_capabilities(
+    connection: ProviderConnectionId,
+) -> Option<ProviderCapabilities> {
+    match adapter(connection) {
+        Some(adapter) => Some(adapter.capabilities),
+        None => None,
     }
 }
 
@@ -95,6 +180,13 @@ mod tests {
     use ward_pulse_core::model::DashboardSnapshot;
     use ward_pulse_core::time::DateTimeUtc;
     use ward_pulse_core::{build_dashboard_snapshot, reconcile_plan_recoveries, PendingRecovery};
+
+    #[test]
+    fn reserved_source_has_neither_adapter_nor_poll_floor() {
+        let id = ProviderConnectionId::DeepSeekPlan;
+        assert!(connection_capabilities(id).is_none());
+        assert!(poll::guidance(id).is_none());
+    }
 
     fn codex_recovery_snapshot(report: &Value) -> DashboardSnapshot {
         let parsed = codex::codex_provider_snapshot_from_report_json(&report.to_string()).unwrap();
@@ -278,7 +370,7 @@ mod tests {
 
     #[test]
     fn distinguishes_usage_and_cost_reporting() {
-        let openai = connection_capabilities(ProviderConnectionId::OPENAI_PLATFORM);
+        let openai = connection_capabilities(ProviderConnectionId::OpenAiPlatform).unwrap();
         assert_eq!(
             (openai.usage_buckets, openai.cost_buckets),
             (
@@ -298,13 +390,18 @@ mod tests {
         let mock = mock_capabilities();
         assert_eq!(
             (mock.usage_buckets, mock.cost_buckets),
-            (BucketCapabilities::NONE, BucketCapabilities::NONE)
+            (
+                BucketCapabilities::DAILY_AND_HOURLY,
+                BucketCapabilities::DAILY_AND_HOURLY,
+            )
         );
 
-        let codex = connection_capabilities(ProviderConnectionId::OPENAI_PLAN);
+        let codex = connection_capabilities(ProviderConnectionId::OpenAiPlan).unwrap();
         assert_eq!(codex.usage_buckets, BucketCapabilities::DAILY);
         assert!(codex.supports_tokens);
         assert!(codex.supports_credits);
+        assert!(codex.supports_plan_allowances);
+        assert_eq!(codex.purchased_allowance, PurchasedAllowance::Balance);
         assert!(!codex.supports_cost);
         assert!(!codex.supports_requests);
         assert_eq!(codex.cost_buckets, BucketCapabilities::NONE);
@@ -317,11 +414,12 @@ mod tests {
     #[test]
     fn distinguishes_plan_and_reporting_capabilities() {
         for id in [
-            ProviderConnectionId::ANTHROPIC_PLAN,
-            ProviderConnectionId::CURSOR_PLAN,
+            ProviderConnectionId::AnthropicPlan,
+            ProviderConnectionId::CursorPlan,
         ] {
-            let plan = connection_capabilities(id);
+            let plan = connection_capabilities(id).unwrap();
             assert!(plan.supports_credits);
+            assert!(plan.supports_plan_allowances);
             assert!(!plan.supports_cost);
             assert!(!plan.supports_tokens);
             assert!(!plan.supports_requests);
@@ -332,11 +430,12 @@ mod tests {
             assert!(!plan.supports_workspace_breakdown);
             assert!(!plan.supports_active_agents);
         }
-        let anthropic = connection_capabilities(ProviderConnectionId::ANTHROPIC_PLATFORM);
+        let anthropic = connection_capabilities(ProviderConnectionId::AnthropicPlatform).unwrap();
         assert!(anthropic.supports_cost);
         assert!(anthropic.supports_tokens);
         assert!(!anthropic.supports_requests);
         assert!(!anthropic.supports_credits);
+        assert!(!anthropic.supports_plan_allowances);
         assert_eq!(
             anthropic.usage_buckets,
             BucketCapabilities::DAILY_AND_HOURLY
@@ -346,7 +445,7 @@ mod tests {
         assert!(anthropic.supports_workspace_breakdown);
         assert!(!anthropic.supports_cost_model_breakdown);
         assert!(!anthropic.supports_active_agents);
-        let cursor = connection_capabilities(ProviderConnectionId::CURSOR_PLATFORM);
+        let cursor = connection_capabilities(ProviderConnectionId::CursorPlatform).unwrap();
         assert!(cursor.supports_cost);
         assert!(cursor.supports_requests);
         assert!(!cursor.supports_credits);

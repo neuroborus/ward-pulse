@@ -14,7 +14,7 @@ use ward_pulse_core::model::{
 };
 use ward_pulse_core::time::DateTimeUtc;
 
-use crate::{BucketCapabilities, BudgetSpendCoverage, ProviderCapabilities};
+use crate::{BucketCapabilities, BudgetSpendCoverage, ProviderCapabilities, PurchasedAllowance};
 
 pub const PROVIDER_NAME: &str = "OpenAI";
 
@@ -23,9 +23,16 @@ pub(crate) const CAPABILITIES: ProviderCapabilities = ProviderCapabilities {
     supports_tokens: true,
     supports_requests: true,
     supports_credits: false,
+    supports_prepaid_wallet: false,
+    phone_daily_count_allowance_id: None,
+    supports_plan_allowances: false,
+    plan_allowance_ids: &[],
+    purchased_allowance_ids: &[],
+    purchased_allowance: PurchasedAllowance::None,
     usage_buckets: BucketCapabilities::DAILY_AND_HOURLY,
     cost_buckets: BucketCapabilities::DAILY,
     supports_usage_model_breakdown: true,
+    supports_dated_model_history: false,
     supports_cost_model_breakdown: false,
     supports_workspace_breakdown: false,
     supports_active_agents: false,
@@ -165,12 +172,13 @@ pub fn openai_provider_snapshot_from_report_json(
     let month = report.budget_state(BudgetPeriod::Month, report.month_start, &cost_by_bucket)?;
     let provider_snapshot = ProviderSnapshot {
         account_id: report.account_id,
-        source: ProviderSource::connection(ProviderConnectionId::OPENAI_PLATFORM),
+        source: ProviderSource::connection(ProviderConnectionId::OpenAiPlatform),
         history_owner: None,
         status: ProviderStatus::Ok,
         today,
         week,
         month,
+        api_funds_available: None,
         credits: Vec::new(),
         allowances: Vec::new(),
         buckets,
@@ -178,6 +186,7 @@ pub fn openai_provider_snapshot_from_report_json(
         last_successful_sync_at: Some(report.generated_at.clone()),
         last_error: None,
         budget_coverage_end_exclusive: None,
+        usage_coverage: None,
     };
 
     Ok(OpenAiReportSnapshot {
@@ -442,6 +451,7 @@ fn merge_buckets(
                 output_tokens: usage.map(|value| value.output_tokens),
                 cached_tokens: usage.map(|value| value.cached_tokens),
                 total_tokens: None,
+                token_total_unavailable: false,
                 requests: usage.map(|value| value.requests),
                 model: None,
                 project: None,
@@ -466,33 +476,8 @@ fn power_of_ten(exponent: u32) -> Result<i128, OpenAiReportError> {
 }
 
 fn unix_seconds_to_utc(timestamp: i64) -> Result<DateTimeUtc, OpenAiReportError> {
-    let days = timestamp.div_euclid(86_400);
-    let seconds = timestamp.rem_euclid(86_400);
-    let (year, month, day) =
-        civil_from_days(days).ok_or(OpenAiReportError::InvalidTimestamp(timestamp))?;
-    let hour = seconds / 3_600;
-    let minute = seconds % 3_600 / 60;
-    let second = seconds % 60;
-
-    Ok(DateTimeUtc::new(format!(
-        "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z"
-    )))
-}
-
-fn civil_from_days(days_since_epoch: i64) -> Option<(i64, i64, i64)> {
-    let days = days_since_epoch.checked_add(719_468)?;
-    let era = if days >= 0 { days } else { days - 146_096 } / 146_097;
-    let day_of_era = days - era * 146_097;
-    let year_of_era =
-        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let mut year = year_of_era + era * 400;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_prime = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
-    let month = month_prime + if month_prime < 10 { 3 } else { -9 };
-    year += i64::from(month <= 2);
-
-    Some((year, month, day))
+    crate::report_time::utc_from_unix_parts(timestamp, 0)
+        .ok_or(OpenAiReportError::InvalidTimestamp(timestamp))
 }
 
 #[cfg(test)]

@@ -3,6 +3,7 @@ import 'package:flutter/widgets.dart';
 
 import 'app/ward_pulse_app.dart';
 import 'dashboard/dashboard_repository.dart';
+import 'dashboard/gemini_monitoring_connection.dart';
 import 'dashboard/phone_live_bindings.dart';
 import 'settings/alert_notification_preferences.dart';
 import 'settings/alert_threshold_preferences.dart';
@@ -13,6 +14,7 @@ import 'widget/phone_widget_preferences.dart';
 import 'widget/phone_widget_sync.dart';
 import 'sync/alert_notifications.dart';
 import 'sync/data_mode.dart';
+import 'sync/gemini_apps_browser.dart';
 import 'sync/headless_provider_sync.dart';
 import 'sync/notification_coordinator.dart';
 import 'sync/provider_sync_scheduler.dart';
@@ -23,7 +25,15 @@ import 'sync/recovery_watchlist.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await HeadlessProviderSync.ensureInitialized();
-  final live = PhoneLiveBindings.create();
+  final geminiAuthorizer =
+      kDebugMode && !kIsWeb && defaultTargetPlatform == TargetPlatform.android
+          ? const MethodChannelGeminiMonitoringAuthorizer()
+          : null;
+  final live = PhoneLiveBindings.create(
+    geminiAppsBrowser: const MethodChannelGeminiAppsBrowser(),
+    geminiAuthorizer: geminiAuthorizer?.authorize,
+    cancelGeminiAuthorization: geminiAuthorizer?.cancel,
+  );
 
   final notifications = PhoneNotificationCoordinator();
 
@@ -34,6 +44,10 @@ Future<void> main() async {
       codexAccountService: live.codexAccountService,
       claudeAccountService: live.claudeAccountService,
       claudePlanPaused: live.claudePlanPaused,
+      enabledConnections: live.enabledConnections,
+      geminiMonitoringAction: live.geminiMonitoring?.action,
+      geminiAppsImport: live.geminiAppsImport,
+      foregroundReportingChecks: live.foregroundReportingChecks,
       refreshIntervalStore: SecureRefreshIntervalPreferenceStore(),
       watchRingPreferenceStore: SecureWatchRingPreferenceStore(),
       phoneWidgetPreferenceStore: SecurePhoneWidgetPreferenceStore(),

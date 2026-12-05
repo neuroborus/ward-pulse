@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import 'scoped_reporting_credential.dart';
+
 /// Edits one pasted provider secret, with an optional display label.
 ///
 /// Pops a [CredentialChange], or null when dismissed.
@@ -13,6 +15,7 @@ class CredentialDialog extends StatefulWidget {
     this.initialLabel,
     this.guidance,
     this.valueValidator,
+    this.scopeLabel,
     this.autofocus = true,
   });
 
@@ -23,6 +26,7 @@ class CredentialDialog extends StatefulWidget {
   final String? initialLabel;
   final String? guidance;
   final String? Function(String value)? valueValidator;
+  final String? scopeLabel;
   final bool autofocus;
 
   @override
@@ -32,6 +36,7 @@ class CredentialDialog extends StatefulWidget {
 class _CredentialDialogState extends State<CredentialDialog> {
   final _formKey = GlobalKey<FormState>();
   final _controller = TextEditingController();
+  final _scopeController = TextEditingController();
   late final TextEditingController _labelController;
   bool _obscureKey = true;
 
@@ -44,15 +49,17 @@ class _CredentialDialogState extends State<CredentialDialog> {
   @override
   void dispose() {
     _controller.dispose();
+    _scopeController.dispose();
     _labelController.dispose();
     super.dispose();
   }
 
   void _save() {
     final key = _controller.text.trim();
+    final scope = _scopeController.text.trim();
     final label = _labelController.text.trim();
     final resolvedLabel = label.isEmpty ? null : label;
-    if (key.isEmpty) {
+    if (key.isEmpty && scope.isEmpty) {
       if (!widget.hasCredential) {
         _formKey.currentState?.validate();
         return;
@@ -68,7 +75,9 @@ class _CredentialDialogState extends State<CredentialDialog> {
     if (_formKey.currentState?.validate() ?? false) {
       Navigator.of(context).pop(
         CredentialChange.save(
-          key,
+          widget.scopeLabel == null
+              ? key
+              : ScopedReportingCredential(scope: scope, secret: key).encode(),
           label: widget.allowLabel ? resolvedLabel : null,
         ),
       );
@@ -93,9 +102,34 @@ class _CredentialDialogState extends State<CredentialDialog> {
                       : 'This token is encrypted on this phone. Experimental compatibility connection.'),
             ),
             const SizedBox(height: 16),
+            if (widget.scopeLabel case final label?) ...[
+              TextFormField(
+                controller: _scopeController,
+                autofocus: widget.autofocus,
+                autocorrect: false,
+                enableSuggestions: false,
+                decoration: InputDecoration(
+                  border: const OutlineInputBorder(),
+                  labelText: label,
+                ),
+                textInputAction: TextInputAction.next,
+                validator: (value) {
+                  final scope = value?.trim() ?? '';
+                  if (widget.hasCredential &&
+                      scope.isEmpty &&
+                      _controller.text.trim().isEmpty) {
+                    return null;
+                  }
+                  return ScopedReportingCredential.isValidValue(scope)
+                      ? null
+                      : 'Enter a valid ${label.toLowerCase()}';
+                },
+              ),
+              const SizedBox(height: 12),
+            ],
             TextFormField(
               controller: _controller,
-              autofocus: widget.autofocus,
+              autofocus: widget.autofocus && widget.scopeLabel == null,
               obscureText: _obscureKey,
               autocorrect: false,
               enableSuggestions: false,
@@ -136,7 +170,14 @@ class _CredentialDialogState extends State<CredentialDialog> {
               validator: (value) {
                 final candidate = value?.trim() ?? '';
                 if (candidate.isEmpty) {
-                  return widget.hasCredential ? null : 'Enter a value';
+                  return widget.hasCredential &&
+                          _scopeController.text.trim().isEmpty
+                      ? null
+                      : 'Enter a value';
+                }
+                if (widget.scopeLabel != null &&
+                    !ScopedReportingCredential.isValidValue(candidate)) {
+                  return 'Enter a valid key';
                 }
                 return widget.valueValidator?.call(candidate);
               },

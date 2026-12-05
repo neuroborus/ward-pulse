@@ -326,11 +326,11 @@ private fun GlanceEmptyCopy(
 
 internal fun glanceEmptyLines(summary: WatchDashboardSummary): List<String> =
     when {
-        summary.providers.isEmpty() && summary.rings.isEmpty() ->
-            listOf("Connect a provider", "on your phone")
-        summary.rings.isEmpty() && !summary.selectedRingDataUnavailable ->
+        summary.selectedRingDataUnavailable || summary.rings.isNotEmpty() ->
+            listOf("Ring data unavailable")
+        summary.providers.isNotEmpty() || summary.hasAllowanceEvidence ->
             listOf("Choose percent rings", "in the phone app")
-        else -> listOf("Ring data unavailable")
+        else -> listOf("No watch data")
     }
 
 internal data class GlanceMeasuredText(

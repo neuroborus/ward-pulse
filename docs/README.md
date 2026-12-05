@@ -40,6 +40,8 @@ becoming public Vocs pages.
 - [product/WATCH_RING_DESIGN.md](product/WATCH_RING_DESIGN.md) — **baseline locked 2026-07-25**
   (melt/strip-accent revision **2026-07-27**): Wear / WFF concentric remaining rings, clockwise
   melt from 12, sunk ColorRamp strips, provider colors.
+  [Palette addendum](product/WATCH_RING_PALETTE.md) records the approved 2026-12-03 provider
+  and metric accents and pending native verification.
 - [product/PHONE_WIDGET_DESIGN.md](product/PHONE_WIDGET_DESIGN.md) — **locked 2026-07-27**:
   phone home-widget rows that fit the resized widget, up to six selected metrics, App Widget surface.
 - [product/WEAR_GLANCE_DESIGN.md](product/WEAR_GLANCE_DESIGN.md) — **baseline locked 2026-07-26**: Wear app Glance text legend (OK/!OK refresh, cadence vs rate-limit, Alerts pill); not a face clone.
@@ -49,6 +51,8 @@ becoming public Vocs pages.
 - [DOCUMENTATION.md](DOCUMENTATION.md) defines documentation ownership, Vocs tooling, and contributor workflow.
 - [product/ANDROID_GOALS.md](product/ANDROID_GOALS.md) defines the MVP goal, surfaces, and non-goals.
 - [product/PROVIDER_NOTES.md](product/PROVIDER_NOTES.md) tracks provider integration assumptions and open questions.
+- [Provider reporting](product/PROVIDER_REPORTING.md) records implemented OpenRouter, Google and DeepSeek contracts and pending checks.
+- [Provider candidate research](product/PROVIDER_CANDIDATES.md) compares OpenRouter, Gemini and DeepSeek reporting, test costs and release gates.
 - [product/SECURITY_MODEL.md](product/SECURITY_MODEL.md) defines local-first credential and diagnostics rules.
 - [product/PRIVACY_POLICY.md](product/PRIVACY_POLICY.md) is the public privacy policy for the Android product.
 - [Terms of Service](product/TERMS_OF_SERVICE.md) covers use of WardPulse obtained through Google Play.
@@ -83,7 +87,8 @@ Use this index before adding new work:
 - Keep long requirements and decisions in this folder.
 - Record changes to scope, decisions and verified acceptance in their owning documents.
   Track pending provider integration checks in [Provider Notes](product/PROVIDER_NOTES.md)
-  and pending release checks in the [Release Checklist](product/RELEASE_CHECKLIST.md).
+  or [Provider Reporting](product/PROVIDER_REPORTING.md). Track pending release checks in
+  the [Release Checklist](product/RELEASE_CHECKLIST.md).
   Keep planned user-facing milestones in the [Roadmap](product/user-guide/ROADMAP.md).
 - Use [documentation structure](../.agents/skills/documentation-structure/SKILL.md)
   for Markdown ownership, semantic splits, physical line limits and reading routes.

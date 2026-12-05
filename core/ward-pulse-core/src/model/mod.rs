@@ -3,8 +3,10 @@ use serde::{Deserialize, Serialize};
 
 mod identity;
 mod legacy;
+mod wallet;
 
 pub use legacy::ProviderKind;
+pub use wallet::WalletBalanceError;
 
 pub use identity::{
     ConnectionKind, ProviderConnectionId, ProviderFamily, ProviderIdentity, ProviderSource,
@@ -167,6 +169,9 @@ pub struct UsageBucket {
     pub cached_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_tokens: Option<u64>,
+    /// The report cannot establish a total from the available components.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub token_total_unavailable: bool,
     pub requests: Option<u64>,
     pub model: Option<String>,
     pub project: Option<String>,
@@ -183,9 +188,13 @@ pub enum CreditSource {
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", try_from = "wallet::CreditStateWire")]
 pub struct CreditState {
     pub remaining: Option<Money>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remaining_exact: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wallet_currency: Option<CurrencyCode>,
     pub granted: Option<Money>,
     pub expires_at: Option<DateTimeUtc>,
     pub source: CreditSource,
@@ -203,6 +212,7 @@ pub enum AllowanceSource {
 pub enum QuantityUnit {
     Tokens,
     Credits,
+    Requests,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -299,6 +309,14 @@ pub struct ProviderErrorSummary {
     pub message: String,
 }
 
+/// Interval covered by a usage report. Gaps within it can still be unknown.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageCoverage {
+    pub start_at: DateTimeUtc,
+    pub end_exclusive: DateTimeUtc,
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderSnapshot {
@@ -315,6 +333,11 @@ pub struct ProviderSnapshot {
     /// days; absent when spend includes the current day.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget_coverage_end_exclusive: Option<DateTimeUtc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_coverage: Option<UsageCoverage>,
+    /// Whether the reporting API says the account has funds for model calls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_funds_available: Option<bool>,
     pub credits: Vec<CreditState>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allowances: Vec<AllowanceState>,
@@ -460,22 +483,29 @@ mod tests {
     }
 
     #[test]
-    fn six_sources_keep_their_exact_legacy_boundary() {
-        let tags = ["codex", "openai", "claude", "claude", "cursor", "cursor"];
-        let keys = [
-            "openai.plan",
-            "openai.platform",
-            "anthropic.plan",
-            "anthropic.platform",
-            "cursor.plan",
-            "cursor.platform",
+    fn sources_keep_distinct_keys_and_exact_wire_tokens() {
+        let cases = [
+            ("openai.plan", "codex"),
+            ("openai.platform", "openai"),
+            ("anthropic.plan", "claude"),
+            ("anthropic.platform", "claude"),
+            ("cursor.plan", "cursor"),
+            ("cursor.platform", "cursor"),
+            ("openrouter.plan", "openrouter"),
+            ("openrouter.platform", "openrouter"),
+            ("google.gemini-apps.plan", "google"),
+            ("google.antigravity.plan", "google"),
+            ("google.gemini-api.platform", "google"),
+            ("deepseek.plan", "deepseek"),
+            ("deepseek.platform", "deepseek"),
         ];
-        for ((id, tag), key) in ProviderConnectionId::ALL.into_iter().zip(tags).zip(keys) {
+        assert_eq!(cases.len(), ProviderConnectionId::ALL.len());
+        for (key, tag) in cases {
+            let id = ProviderConnectionId::from_storage_key(key).unwrap();
             assert_eq!(id.storage_key(), key);
-            assert_eq!(ProviderConnectionId::from_storage_key(key), Some(id));
             let source = ProviderSource::connection(id);
             assert_eq!(source.origin(), SourceOrigin::Connection(id));
-            assert_eq!(source.provider().family(), Some(id.family));
+            assert_eq!(source.provider().family(), Some(id.family()));
             let encoded = serde_json::to_value(&source).unwrap();
             assert_eq!(
                 encoded,
@@ -505,14 +535,14 @@ mod tests {
         for (tag, origin) in [
             (
                 "openai",
-                SourceOrigin::Connection(ProviderConnectionId::OPENAI_PLATFORM),
+                SourceOrigin::Connection(ProviderConnectionId::OpenAiPlatform),
             ),
             (
                 "codex",
-                SourceOrigin::Connection(ProviderConnectionId::OPENAI_PLAN),
+                SourceOrigin::Connection(ProviderConnectionId::OpenAiPlan),
             ),
-            ("claude", SourceOrigin::UnresolvedLegacy),
-            ("cursor", SourceOrigin::UnresolvedLegacy),
+            ("claude", SourceOrigin::Unresolved),
+            ("cursor", SourceOrigin::Unresolved),
             ("mock", SourceOrigin::Mock),
         ] {
             for connection in [
@@ -528,7 +558,7 @@ mod tests {
                 }
                 let snapshot: ProviderSnapshot = serde_json::from_value(value.clone()).unwrap();
                 let expected = if connection.as_ref().is_some_and(|c| c.is_string()) {
-                    SourceOrigin::UnresolvedLegacy
+                    SourceOrigin::Unresolved
                 } else {
                     origin
                 };
@@ -543,11 +573,11 @@ mod tests {
                 };
                 assert_eq!(
                     snapshot.source.alert_connection(),
-                    if connection.as_ref().is_some_and(|c| c.is_string()) {
+                    Some(if connection.as_ref().is_some_and(|c| c.is_string()) {
                         "future.source"
                     } else {
                         fallback
-                    }
+                    })
                 );
                 if connection == Some(serde_json::Value::Null) {
                     value.as_object_mut().unwrap().remove("connection");
@@ -557,9 +587,25 @@ mod tests {
         }
         let mismatched = serde_json::json!({"provider": "claude", "connection": "openai.plan"});
         let source: ProviderSource = serde_json::from_value(mismatched.clone()).unwrap();
-        assert_eq!(source.origin(), SourceOrigin::UnresolvedLegacy);
+        assert_eq!(source.origin(), SourceOrigin::Unresolved);
         assert_eq!(source.provider().family(), Some(ProviderFamily::Anthropic));
         assert_eq!(serde_json::to_value(source).unwrap(), mismatched);
+    }
+
+    #[test]
+    fn explicit_google_snapshot_round_trips() {
+        let encoded: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../fixtures/snapshots/dashboard_google.json"
+        ))
+        .unwrap();
+        let snapshot: DashboardSnapshot = serde_json::from_value(encoded.clone()).unwrap();
+        let account = &snapshot.accounts[0];
+        assert_eq!(
+            account.source.origin(),
+            SourceOrigin::Connection(ProviderConnectionId::GoogleGeminiApiPlatform)
+        );
+        assert_eq!(account.buckets[0].requests, Some(12));
+        assert_eq!(serde_json::to_value(snapshot).unwrap(), encoded);
     }
 
     #[test]
@@ -569,6 +615,9 @@ mod tests {
             ("codex", Some(ProviderFamily::OpenAi)),
             ("claude", Some(ProviderFamily::Anthropic)),
             ("cursor", Some(ProviderFamily::Cursor)),
+            ("openrouter", Some(ProviderFamily::OpenRouter)),
+            ("google", Some(ProviderFamily::Google)),
+            ("deepseek", Some(ProviderFamily::DeepSeek)),
             ("mock", None),
         ] {
             let value = serde_json::json!({"id": "account", "provider": tag, "displayName": "Local", "workspaceName": null, "maskedCredential": null, "enabled": true, "budget": null});

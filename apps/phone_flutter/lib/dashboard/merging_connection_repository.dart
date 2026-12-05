@@ -5,6 +5,7 @@ import '../sync/provider_sync_logger.dart';
 import '../sync/provider_reporting.dart';
 import '../sync/automatic_poll.dart';
 import '../sync/data_mode.dart';
+import '../sync/foreground_activity.dart';
 import '../sync/claude_account_client.dart' show ClaudeAccountException;
 import '../sync/codex_account_client.dart' show CodexAccountException;
 import '../providers/connection_lifecycle.dart';
@@ -18,6 +19,11 @@ import 'dashboard_repository.dart';
 typedef ReportNormalizer = String Function(String reportJson);
 typedef DashboardSnapshotMerger = String Function(Iterable<String> snapshots);
 typedef ConnectionReportLoader = Future<String?> Function();
+typedef CredentialReportLoader =
+    Future<String> Function(
+      String credential,
+      Future<void> Function() confirmCurrent,
+    );
 typedef _ConnectionResult =
     ({
       DashboardSnapshot? snapshot,
@@ -25,8 +31,9 @@ typedef _ConnectionResult =
       bool hasTypedCause,
       ConnectionCacheRecord? cached,
       ConnectionCacheRecord? remembered,
+      SnapshotOrdering? reportSelection,
       String? failedCacheOrder,
-      AutomaticPollSkipped? skipped,
+      ConnectionCacheRead? skipped,
     });
 
 const _connectionChanged = 'Connection changed during refresh.';
@@ -36,6 +43,7 @@ const _ConnectionResult _noConnectionResult = (
   hasTypedCause: false,
   cached: null,
   remembered: null,
+  reportSelection: null,
   failedCacheOrder: null,
   skipped: null,
 );
@@ -52,6 +60,9 @@ final class MergingConnectionRepository extends DashboardRepository {
     this.connection,
     this.credentialStore,
     this.loadCredentialReport,
+    this.cacheOnly = false,
+    this.foregroundActivity,
+    this.foregroundCredential,
     required ReportNormalizer normalizeReport,
     required DashboardLoadException Function(Object error) mapError,
     ConnectionSnapshotCache? cache,
@@ -61,9 +72,16 @@ final class MergingConnectionRepository extends DashboardRepository {
          loadReport != null ||
              (connection != null &&
                  credentialStore != null &&
-                 loadCredentialReport != null),
+                 (loadCredentialReport != null || cacheOnly)),
        ),
        assert(loadReport == null || loadCredentialReport == null),
+       assert(
+         !cacheOnly ||
+             (cache != null &&
+                 credentialStore is VersionedProviderCredentialStore &&
+                 loadCredentialReport == null &&
+                 loadReport == null),
+       ),
        _cache = cache,
        _fallback = fallback,
        _loadReport = loadReport,
@@ -77,7 +95,10 @@ final class MergingConnectionRepository extends DashboardRepository {
   final ConnectionReportLoader? _loadReport;
   final ProviderConnectionId? connection;
   final ProviderCredentialStore? credentialStore;
-  final Future<String> Function(String credential)? loadCredentialReport;
+  final CredentialReportLoader? loadCredentialReport;
+  final bool cacheOnly;
+  final ForegroundActivityProof? foregroundActivity;
+  final CredentialVersion? foregroundCredential;
   final ReportNormalizer _normalizeReport;
   final DashboardLoadException Function(Object error) _mapError;
   final ProviderSyncLogger _logger;
@@ -96,7 +117,14 @@ final class MergingConnectionRepository extends DashboardRepository {
   Future<DashboardSnapshot> loadObserved(ReportingObserver observer) =>
       _load(observer);
 
-  Future<DashboardSnapshot> _load(ReportingObserver? observer) async {
+  /// Calls [onSelected] only if this load's report wins publication.
+  Future<DashboardSnapshot> loadWithReportSelection(VoidCallback onSelected) =>
+      _load(null, onReportSelected: onSelected);
+
+  Future<DashboardSnapshot> _load(
+    ReportingObserver? observer, {
+    VoidCallback? onReportSelected,
+  }) async {
     final revision = ++_cacheRevision;
     final operation = DataModeOperation.current;
     var observing = true;
@@ -148,13 +176,15 @@ final class MergingConnectionRepository extends DashboardRepository {
     // Legacy session loaders retain their read/fetch flow. Their store still
     // owns local-read outcomes at the publication boundary.
     final access =
-        loadCredentialReport != null &&
+        (loadCredentialReport != null || cacheOnly) &&
                 store is VersionedProviderCredentialStore &&
                 id != null
             ? (store as VersionedProviderCredentialStore).credentialAccess(id)
             : null;
     Future<_ConnectionResult> run() async {
-      if (store == null || id == null || loadCredentialReport == null) {
+      if (store == null ||
+          id == null ||
+          (loadCredentialReport == null && !cacheOnly)) {
         return _loadOwned(
           revision,
           () => fetchObservation.run(() => readObservation.run(_loadReport!)),
@@ -168,7 +198,12 @@ final class MergingConnectionRepository extends DashboardRepository {
       final VersionedCredential<String>? read;
       final String? secret;
       try {
-        read = access == null ? null : await readObservation.run(access.read);
+        read = await readObservation.run(() async {
+          if (cacheOnly && access is ConnectionCredentialStorage) {
+            return access.read(allowPairedSelectionExclusion: true);
+          }
+          return access == null ? null : await access.read();
+        });
         secret =
             access == null
                 ? await readObservation.run(() => store.readSecret(id))
@@ -194,6 +229,14 @@ final class MergingConnectionRepository extends DashboardRepository {
         }
         return _failed(failure, null);
       }
+      final activity = foregroundActivity;
+      if (activity != null) {
+        if (read == null ||
+            foregroundCredential?.sameCache(read.version) != true) {
+          throw ConnectionFetchRetired(id.storageKey);
+        }
+        await activity.confirm();
+      }
       if (secret == null) {
         if (readObservation.unprovenAbsence)
           throw ConnectionFetchRetired(id.storageKey);
@@ -213,6 +256,15 @@ final class MergingConnectionRepository extends DashboardRepository {
         revision,
         () async {
           if (!await _current(id, revision, version, access)) return null;
+          if (cacheOnly) {
+            if (version == null) throw ConnectionFetchRetired(id.storageKey);
+            final skipped = ForegroundReportNotRequested(
+              id.storageKey,
+              version,
+            );
+            AutomaticPollContext.current?.skipped[id.storageKey] = skipped;
+            throw skipped;
+          }
           if (version != null) await access!.admitAutomatic(version);
           forward(
             ConnectionReportingUpdate(
@@ -221,15 +273,40 @@ final class MergingConnectionRepository extends DashboardRepository {
             ),
           );
           try {
-            return await loadCredentialReport!(secret!);
+            return await loadCredentialReport!(secret!, () async {
+              if (activity != null) {
+                if (revision != _cacheRevision ||
+                    version == null ||
+                    access is! ConnectionCredentialStorage) {
+                  throw ConnectionFetchRetired(id.storageKey);
+                }
+                await activity.confirm();
+                if (!await access.admitForegroundDispatch(version, activity)) {
+                  await activity.confirm();
+                  throw ConnectionFetchRetired(id.storageKey);
+                }
+                return;
+              }
+              if (!await _current(id, revision, version, access)) {
+                throw ConnectionFetchRetired(id.storageKey);
+              }
+            });
           } on ProviderReportingException catch (error) {
+            if (activity != null) await activity.confirm();
             if (error.failure == ProviderReportingFailure.authentication &&
                 version != null) {
               if (access case final ConnectionRejectionRecorder recorder) {
-                if (!await _current(id, revision, version, access) ||
-                    !await recorder.rejectAuthentication(version)) {
-                  throw StateError('Connection changed during refresh.');
+                if (!await _current(id, revision, version, access)) {
+                  throw ConnectionFetchRetired(id.storageKey);
                 }
+                final recorded =
+                    activity != null && access is ConnectionCredentialStorage
+                        ? await access.recordRejection(
+                          version,
+                          activity: activity,
+                        )
+                        : await recorder.rejectAuthentication(version);
+                if (!recorded) throw ConnectionFetchRetired(id.storageKey);
               }
             }
             rethrow;
@@ -245,7 +322,7 @@ final class MergingConnectionRepository extends DashboardRepository {
       // Release fetch ownership as soon as this connection finishes. An
       // unrelated held fallback must not queue the next saved-key check.
       final own =
-          access == null
+          access == null || cacheOnly
               ? await run()
               : await fetchObservation.run(() => access.serializeFetch(run));
       var remembered = own.remembered;
@@ -540,6 +617,14 @@ final class MergingConnectionRepository extends DashboardRepository {
             };
           }
           if (selectionEvent case final event?) _logger.record(event);
+          final report = own.reportSelection;
+          if (report != null &&
+              order != null &&
+              report.payload == order.payload &&
+              report.confirmedRowId == order.confirmedRowId &&
+              report.attemptEra == order.attemptEra) {
+            onReportSelected?.call();
+          }
           return attributed;
         }
         if (!canReselect ||
@@ -616,6 +701,8 @@ final class MergingConnectionRepository extends DashboardRepository {
         ),
         stackTrace,
       );
+    } on ForegroundActivityRetired {
+      rethrow;
     } catch (error) {
       // Ownership loss and detachment must never become bad-key evidence.
       final capturedFallback = await fallback;
@@ -793,6 +880,14 @@ final class MergingConnectionRepository extends DashboardRepository {
           !captured!.version!.sameCache(CredentialVersion(stamp))) {
         cached = null;
       }
+      final foreground =
+          foregroundActivity == null
+              ? null
+              : _cache.foregroundReportFor(captured);
+      if (foreground != null &&
+          (cached == null || !cached.isNewerThan(foreground))) {
+        cached = foreground;
+      }
       final disk = captured?.record;
       if (disk != null && _preferPairedRecord(disk, cached)) cached = disk;
       await _updateRetained(revision, () {
@@ -806,8 +901,26 @@ final class MergingConnectionRepository extends DashboardRepository {
     }
     // Only a capture of the failed attempt's cache epoch can qualify an
     // accountless result if the paired selection read fails.
-    _ConnectionResult failed(DashboardLoadException failure, {Object? cause}) {
+    Future<_ConnectionResult> failed(
+      DashboardLoadException failure, {
+      Object? cause,
+    }) async {
       final stamp = fetchObservation.stamp;
+      final activity = foregroundActivity;
+      final retainedRow = captured?.record?.rowId;
+      // Cache-only readers share this row. Preserve its retrieval time and
+      // replace it only while the failed attempt still owns that exact row.
+      if (activity != null &&
+          revision == _cacheRevision &&
+          stamp != null &&
+          captured?.version?.sameCache(stamp.version) == true &&
+          retainedRow != null) {
+        await cache!.markStale(
+          fetchStamp: stamp,
+          activity: activity,
+          retainedRow: retainedRow,
+        );
+      }
       return _failed(
         failure,
         cached?.withCacheObservation(captured?.observation),
@@ -864,6 +977,7 @@ final class MergingConnectionRepository extends DashboardRepository {
         hasTypedCause: true,
         cached: null,
         remembered: null,
+        reportSelection: null,
         failedCacheOrder: null,
         skipped: null,
       );
@@ -872,7 +986,7 @@ final class MergingConnectionRepository extends DashboardRepository {
     final String? report;
     try {
       report = await loadReport();
-    } on AutomaticPollSkipped catch (skipped) {
+    } on ConnectionCacheRead catch (skipped) {
       // OAuth/Cursor may have queued after the earlier cache capture. Read again
       // under the credential version actually denied by the native owner.
       CapturedConnectionCache? current;
@@ -901,6 +1015,11 @@ final class MergingConnectionRepository extends DashboardRepository {
       if (stamp == null ||
           !skipped.version.sameCache(CredentialVersion(stamp))) {
         retained = null;
+      }
+      final foreground = _cache?.foregroundReportFor(current);
+      if (foreground != null &&
+          (retained == null || !retained.isNewerThan(foreground))) {
+        retained = foreground;
       }
       final disk = current?.record;
       if (disk != null && _preferPairedRecord(disk, retained)) {
@@ -959,6 +1078,7 @@ final class MergingConnectionRepository extends DashboardRepository {
         hasTypedCause: false,
         cached: null,
         remembered: null,
+        reportSelection: null,
         failedCacheOrder: null,
         skipped: skipped,
       );
@@ -982,6 +1102,8 @@ final class MergingConnectionRepository extends DashboardRepository {
       );
     } on ConnectionFetchRetired {
       rethrow;
+    } on ForegroundActivityRetired {
+      rethrow;
     } catch (error, stackTrace) {
       if (operation != null && !await operation.isCurrent()) {
         throw DataModeRetired();
@@ -1002,9 +1124,10 @@ final class MergingConnectionRepository extends DashboardRepository {
       }
       final key = _cache?.connection;
       final attempted = fetchObservation.unstampedVersions[key];
-      return key != null && attempted != null
-          ? failedBeforeStamp(failure, key, CredentialVersion(attempted))
-          : failed(failure, cause: error);
+      if (key != null && attempted != null) {
+        return failedBeforeStamp(failure, key, CredentialVersion(attempted));
+      }
+      return failed(failure, cause: error);
     }
     if (operation != null && !await operation.isCurrent()) {
       throw DataModeRetired();
@@ -1046,6 +1169,7 @@ final class MergingConnectionRepository extends DashboardRepository {
     }
     ConnectionCacheRecord remembered;
     var currentAttempt = true;
+    SnapshotOrdering? reportSelection;
     if (_cache != null) {
       final fetchStamp = fetchObservation.stamp;
       final cacheVersion = version ?? fetchStamp?.version ?? captured?.version;
@@ -1115,6 +1239,7 @@ final class MergingConnectionRepository extends DashboardRepository {
                 connectionSnapshot,
                 cacheVersion,
                 fetchStamp: fetchStamp,
+                activity: foregroundActivity,
               )
               : null;
       if (!await isCacheCurrent(cacheVersion)) return discardSelection();
@@ -1172,6 +1297,12 @@ final class MergingConnectionRepository extends DashboardRepository {
         attemptEra: currentAttempt ? live.era : null,
         cacheObservation: latest.observation,
       );
+      if (currentAttempt &&
+          (identical(winner, live) ||
+              (write?.rowId != null && write!.rowId == winner.rowId))) {
+        reportSelection =
+            connectionSnapshot.snapshotOrdering[_cache.connection];
+      }
     } else {
       remembered = ConnectionCacheRecord(connectionSnapshot);
     }
@@ -1185,6 +1316,7 @@ final class MergingConnectionRepository extends DashboardRepository {
       hasTypedCause: false,
       cached: null,
       remembered: remembered,
+      reportSelection: reportSelection,
       failedCacheOrder: null,
       skipped: null,
     );
@@ -1302,6 +1434,9 @@ final class MergingConnectionRepository extends DashboardRepository {
     final payloadCurrent =
         payload != null &&
         eligible(payload.era) &&
+        (!cacheOnly ||
+            order.cacheObservation == null ||
+            order.cacheObservation == latest.observation) &&
         (order.confirmedRowId == null ||
             order.confirmedRowId == latest.record?.rowId);
     final emptyCacheCurrent =
@@ -1402,7 +1537,7 @@ final class MergingConnectionRepository extends DashboardRepository {
 
   DashboardSnapshot _decorateSkip(
     DashboardSnapshot snapshot,
-    AutomaticPollSkipped? skipped,
+    ConnectionCacheRead? skipped,
     DashboardLoadException? failure, {
     bool stalePayload = true,
   }) {
@@ -1800,6 +1935,7 @@ final class MergingConnectionRepository extends DashboardRepository {
     hasTypedCause: hasTypedCause,
     cached: cached,
     remembered: null,
+    reportSelection: null,
     failedCacheOrder: failedCacheOrder,
     skipped: null,
   );

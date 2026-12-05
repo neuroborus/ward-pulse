@@ -1,8 +1,8 @@
 # Connect providers
 
-Open **Providers** on the phone. Connect your existing plan account or a key that can read
-organization/team reports. You do not choose or change a subscription tier in WardPulse.
-Each connection is independent.
+Open **Providers** on the phone. Connect your existing plan account or set up reporting for
+an organization, team or project you can access. You do not choose or change a subscription
+tier in WardPulse. Each connection is independent.
 
 | Family | Plan connection | Reporting connection |
 | --- | --- | --- |
@@ -16,8 +16,54 @@ Reporting keys need their own organization or team access.
 Plan and reporting connections have separate statuses. Connected rows do not confirm a
 fresh Dashboard report.
 
-Plan connections are experimental. Reporting connections need the provider's organization
-or team reporting access. A personal plan login does not supply that access automatically.
+Plan connections are experimental. Organization and team reporting need the corresponding
+provider access. A personal plan login does not supply that access automatically.
+
+## Gemini Apps Plan in Android Debug
+
+Use Firefox for Android 153 or later with the development extension loaded.
+[Load an extension temporarily on Android](https://extensionworkshop.com/documentation/develop/developing-extensions-for-firefox-for-android/)
+
+1. In **Settings**, turn off **Demo mode** or **Mock data** if enabled to return to Live mode.
+2. In **Providers → Google**, choose **Connect** on **Gemini Apps Plan**. Note the temporary action
+   code, then choose **Open Firefox**.
+3. In Firefox, open [Usage Limits in English](https://gemini.google.com/usage?hl=en) and
+   sign in with the account you want to track. Run the extension action and check the
+   account and windows. Enter WardPulse's action code and copy the reading from the preview.
+4. Return to WardPulse, choose **Paste**, check the preview and choose **Approve**.
+
+Open **Dashboard** to see the five-hour and weekly allowances. WardPulse shows a reset
+when the page provides a verifiable time. If the code or capture expires, start a new import.
+
+Use **Refresh** to import another reading for the saved account. Use **Reconnect** to set
+up a different account and **Disconnect** to clear the local connection and report.
+
+## Gemini API in Android Debug
+
+For Android Debug, configure Google consent for `openid`,
+`https://www.googleapis.com/auth/userinfo.email` and
+`https://www.googleapis.com/auth/monitoring.read`. If the app has an external audience
+and is in Testing, add your Google account as a test user. Create an Android OAuth
+client for `app.wardpulse` using the signing certificate SHA-1 of your Debug APK.
+[Create an Android OAuth client](https://developers.google.com/workspace/guides/create-credentials#android)
+· [Find your signing SHA-1](https://developers.google.com/android/guides/client-auth)
+
+Enable the [Cloud Monitoring API](https://docs.cloud.google.com/monitoring/api/enable-api).
+Use a Google account with the `monitoring.timeSeries.list` permission on the project
+you want to track. [Monitoring permissions](https://docs.cloud.google.com/monitoring/access-control)
+
+1. In **Settings**, turn off **Demo mode** or **Mock data** if enabled to return to Live mode.
+2. In **Providers → Google**, open **Gemini API** and choose **Connect**.
+3. Enter the Cloud **Project ID** and choose your Google account. Check the account and
+   project together, then confirm. Approve Google access to identify your account and
+   read Monitoring metrics.
+4. Open **Dashboard** after reporting succeeds to see request counts for the last
+   30 completed UTC days.
+
+Use **Refresh** on a verified connection. On Android 7, allow account access when prompted
+so WardPulse can find the saved account. Choose **Reconnect** to change the account or
+project, or if the saved account is missing from this phone. Choose **Disconnect** to
+clear the local connection and report.
 
 ## Cursor browser fallback
 
@@ -28,10 +74,11 @@ by <span id="save-the-token">[saving the token in WardPulse](/guide/providers-cu
 
 ## Check the connection
 
-Use the key type for the reporting row: OpenAI organization **Admin**, Anthropic **ordinary
-organization-scoped**, or Cursor **Team**. Each needs the account's corresponding reporting
-rights; a personal plan login does not supply them. Anthropic Console Admin values are
-rejected locally, including on replacement, without changing the previous saved state.
+OpenAI reporting uses an organization **Admin** key, Anthropic reporting uses an
+**ordinary organization-scoped** key, and Cursor reporting uses a **Team** key. Each
+needs the account's corresponding reporting rights. A personal plan login does not supply
+them. Anthropic Console Admin values are rejected locally, including on replacement,
+without changing the previous saved state.
 For an accepted reporting value, saving the key starts a check. Read the result beside
 the same connection:
 
@@ -78,9 +125,9 @@ guarantee provider-side revocation.
 A saved rejection warning on Dashboard opens Providers at its exact connection. For an
 unconnected **Codex plan**, tap the row to start sign-in. For a connected Codex plan, choose
 **Reconnect** if needed. Tap an unconnected **Cursor plan** row to sign in to its dashboard,
-or choose **Sign in again** for a connected session. Reporting
-rows keep their key editor. The warning records a past rejection. Review the row's current
-status before changing it.
+or choose **Sign in again** for a connected session. Reporting rows that use a key keep
+their key editor. The warning records a past rejection. Review the row's current status
+before changing it.
 
 WardPulse clears the warning automatically after it saves a fresh report from the replacement
 for that same connection. Reconnecting alone, choosing **Disconnect** or **Remove**, or opening

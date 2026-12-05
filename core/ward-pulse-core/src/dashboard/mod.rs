@@ -128,6 +128,7 @@ mod tests {
             today,
             week: budget_state(BudgetPeriod::Week, usd(0), usd(100)),
             month: budget_state(BudgetPeriod::Month, usd(0), usd(100)),
+            api_funds_available: None,
             credits: Vec::new(),
             allowances: Vec::new(),
             buckets: Vec::new(),
@@ -135,6 +136,7 @@ mod tests {
             last_successful_sync_at: None,
             last_error: None,
             budget_coverage_end_exclusive: None,
+            usage_coverage: None,
         }
     }
 
@@ -186,6 +188,7 @@ mod tests {
                 today: open_budget.clone(),
                 week: open_budget.clone(),
                 month: open_budget,
+                api_funds_available: None,
                 credits: Vec::new(),
                 allowances: Vec::new(),
                 buckets: Vec::new(),
@@ -193,6 +196,7 @@ mod tests {
                 last_successful_sync_at: None,
                 last_error: None,
                 budget_coverage_end_exclusive: None,
+                usage_coverage: None,
             }],
         );
 

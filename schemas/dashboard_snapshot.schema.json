@@ -115,7 +115,7 @@
       "enum": ["ok", "warning", "error", "rateLimited", "authRequired", "stale", "unknown"]
     },
     "providerKind": {
-      "enum": ["openai", "codex", "claude", "cursor", "mock"]
+      "enum": ["openai", "codex", "claude", "cursor", "mock", "openrouter", "google", "deepseek"]
     },
     "creditSource": {
       "enum": ["provider", "promo", "manual", "unknown"]
@@ -132,22 +132,83 @@
     "nullableMoney": {
       "anyOf": [{ "$ref": "#/$defs/money" }, { "type": "null" }]
     },
+    "walletMinorUnits": {
+      "type": "integer",
+      "minimum": -9223372036854775808,
+      "maximum": 9223372036854775807
+    },
     "creditState": {
       "type": "object",
       "additionalProperties": false,
       "required": ["remaining", "granted", "expiresAt", "source"],
       "properties": {
         "remaining": { "$ref": "#/$defs/nullableMoney" },
+        "walletCurrency": {
+          "description": "Reported wallet currency, including when its amount is unavailable.",
+          "enum": ["USD", "CNY", null]
+        },
+        "remainingExact": {
+          "description": "Fixed-point wallet balance with a nonzero digit beyond minor units.",
+          "type": ["string", "null"],
+          "pattern": "^-?[0-9]+\\.[0-9]{2}[0-9]*[1-9][0-9]*(?![\\s\\S])"
+        },
         "granted": { "$ref": "#/$defs/nullableMoney" },
         "expiresAt": { "type": ["string", "null"], "format": "date-time" },
         "source": { "$ref": "#/$defs/creditSource" }
-      }
+      },
+      "allOf": [
+        {
+          "anyOf": [
+            {
+              "properties": {
+                "walletCurrency": { "type": "null" },
+                "remainingExact": { "type": "null" }
+              }
+            },
+            {
+              "required": ["walletCurrency"],
+              "properties": {
+                "walletCurrency": { "enum": ["USD", "CNY"] },
+                "remaining": { "type": "null" }
+              }
+            },
+            {
+              "required": ["walletCurrency"],
+              "properties": {
+                "walletCurrency": { "const": "USD" },
+                "remaining": {
+                  "type": "object",
+                  "properties": {
+                    "currency": { "const": "USD" },
+                    "minorUnits": { "$ref": "#/$defs/walletMinorUnits" }
+                  }
+                },
+                "remainingExact": { "type": "null" }
+              }
+            },
+            {
+              "required": ["walletCurrency"],
+              "properties": {
+                "walletCurrency": { "const": "CNY" },
+                "remaining": {
+                  "type": "object",
+                  "properties": {
+                    "currency": { "const": "CNY" },
+                    "minorUnits": { "$ref": "#/$defs/walletMinorUnits" }
+                  }
+                },
+                "remainingExact": { "type": "null" }
+              }
+            }
+          ]
+        }
+      ]
     },
     "allowanceSource": {
       "enum": ["plan", "purchased"]
     },
     "quantityUnit": {
-      "enum": ["tokens", "credits"]
+      "enum": ["tokens", "credits", "requests"]
     },
     "quantity": {
       "type": "object",
@@ -251,7 +312,7 @@
         "connection": {
           "type": "string",
           "minLength": 1,
-          "description": "Owning connection key. Absent on snapshots built before adapters stamped it; alerts then fall back to the provider's plan."
+          "description": "Owning connection key. Legacy snapshots can omit it and retain their historical alert fallback. New provider tokens require a matching key to resolve a source."
         },
         "historyOwner": { "$ref": "#/$defs/historyOwner" },
         "status": { "$ref": "#/$defs/providerStatus" },
@@ -262,6 +323,20 @@
           "description": "Exclusive UTC end of reported spend for a source that counts only completed days; omitted when spend includes the current day.",
           "type": "string",
           "format": "date-time"
+        },
+        "usageCoverage": {
+          "description": "UTC interval covered by a usage report, with an inclusive start and exclusive end. Days and counts can still be unknown within this interval.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["startAt", "endExclusive"],
+          "properties": {
+            "startAt": { "type": "string", "format": "date-time" },
+            "endExclusive": { "type": "string", "format": "date-time" }
+          }
+        },
+        "apiFundsAvailable": {
+          "description": "Whether the provider reports sufficient wallet funds for API calls.",
+          "type": "boolean"
         },
         "credits": {
           "type": "array",

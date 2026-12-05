@@ -24,6 +24,10 @@
     "outputTokens": { "type": ["integer", "null"], "minimum": 0 },
     "cachedTokens": { "type": ["integer", "null"], "minimum": 0 },
     "totalTokens": { "type": ["integer", "null"], "minimum": 0 },
+    "tokenTotalUnavailable": {
+      "type": "boolean",
+      "description": "The report cannot establish a token total from the available components."
+    },
     "requests": { "type": ["integer", "null"], "minimum": 0 },
     "model": { "type": ["string", "null"] },
     "project": { "type": ["string", "null"] },

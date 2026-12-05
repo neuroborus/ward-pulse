@@ -53,9 +53,10 @@ class WatchfaceScreen extends StatefulWidget {
 class _WatchfaceScreenState extends State<WatchfaceScreen> {
   Future<void> _toggleRing(
     WatchfaceScreen picker,
-    WatchRingMetric metric,
-    bool selected,
-  ) async {
+    String id, {
+    required bool selected,
+    bool available = false,
+  }) async {
     final messenger = ScaffoldMessenger.of(context);
     final declarations =
         picker.budgetDeclarations ?? PhoneLiveBindings.budgetDeclarations;
@@ -63,31 +64,33 @@ class _WatchfaceScreenState extends State<WatchfaceScreen> {
       await picker.onRingPreferencesChanged(
         (current) {
           final paused = picker.claudePlanPaused;
-          final saved = watchRingSelectionIds(
-            picker.snapshot,
-            current,
-            claudePlanPaused: paused,
-            budgetDeclarations: declarations,
-          );
-          final ids = [...saved];
+          final ids = [
+            if (current.usesDefaults)
+              ...watchRingSelectionIds(
+                picker.snapshot,
+                current,
+                claudePlanPaused: paused,
+                budgetDeclarations: declarations,
+              )
+            else
+              ...current.migratedIds,
+          ];
           if (selected) {
+            if (!available || ids.contains(id)) return current;
+            ids.add(id);
             final reason = watchRingCapacityReason(
-              [...ids, metric.id],
+              ids,
               claudePlanPaused: paused,
               budgetDeclarations: declarations,
+              snapshot: picker.snapshot,
             );
-            if (!metric.isAvailable ||
-                ids.contains(metric.id) ||
-                reason != null) {
-              return current;
-            }
-            ids.add(metric.id);
-          } else if (!ids.remove(metric.id)) {
+            if (reason != null) return current;
+          } else if (!ids.remove(id)) {
             return current;
           }
           return WatchRingPreferences(selectedIds: ids);
         },
-        ringId: metric.id,
+        ringId: id,
         selected: selected,
       );
     } catch (_) {
@@ -119,6 +122,10 @@ class _WatchfaceScreenState extends State<WatchfaceScreen> {
               claudePlanPaused: picker.claudePlanPaused,
               budgetDeclarations: declarations,
             );
+    final inactiveIds = [
+      for (final id in preferences?.migratedIds ?? const <String>[])
+        if (!selectedIds.contains(id)) id,
+    ];
     final reported = watchRingCatalog(
       snapshot,
       reportingOutcomes: picker.reportingOutcomes,
@@ -129,10 +136,8 @@ class _WatchfaceScreenState extends State<WatchfaceScreen> {
     final reportedIds = reported.map((metric) => metric.id).toSet();
     final catalog = [
       ...reported,
-      // An undeclared budget period stays saved without a row or a slot.
       for (final id in selectedIds)
-        if (!reportedIds.contains(id) &&
-            !isUndeclaredBudgetRing(id, budgetDeclarations: declarations))
+        if (!reportedIds.contains(id))
           WatchRingMetric(
             id: id,
             label: 'Saved metric: $id',
@@ -146,11 +151,13 @@ class _WatchfaceScreenState extends State<WatchfaceScreen> {
       selectedIds,
       claudePlanPaused: picker.claudePlanPaused,
       budgetDeclarations: declarations,
+      snapshot: snapshot,
     );
     final usedSlots = watchRingSlotCost(
       selectedIds,
       claudePlanPaused: picker.claudePlanPaused,
       budgetDeclarations: declarations,
+      snapshot: snapshot,
     );
 
     return PullToRefreshList(
@@ -210,14 +217,38 @@ class _WatchfaceScreenState extends State<WatchfaceScreen> {
                           [...selectedIds, metric.id],
                           claudePlanPaused: picker.claudePlanPaused,
                           budgetDeclarations: declarations,
+                          snapshot: snapshot,
                         ),
                         onChanged:
-                            (value) => _toggleRing(picker, metric, value),
+                            (value) => _toggleRing(
+                              picker,
+                              metric.id,
+                              selected: value,
+                              available: metric.isAvailable,
+                            ),
                       ),
                 ),
             ],
           ),
         ),
+        if (inactiveIds.isNotEmpty) ...[
+          const SizedBox(height: 16),
+          const _SectionHeader(title: 'Saved choices outside slots'),
+          Card(
+            child: Column(
+              children: [
+                for (final id in inactiveIds)
+                  ListTile(
+                    title: Text('Saved metric: $id'),
+                    trailing: TextButton(
+                      onPressed: () => _toggleRing(picker, id, selected: false),
+                      child: const Text('Remove'),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
         if (snapshot != null) ...[
           const SizedBox(height: 16),
           const _SectionHeader(title: 'Preview'),

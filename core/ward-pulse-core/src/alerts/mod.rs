@@ -104,6 +104,51 @@ pub struct AlertSettings {
     pub connections: HashMap<String, ConnectionAlertThresholds>,
 }
 
+/// A normalized allowance ID or the suffix of a report-defined window ID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AllowanceId {
+    Exact(&'static str),
+    Suffix(&'static str),
+}
+
+impl AllowanceId {
+    fn matches(self, id: &str) -> bool {
+        match self {
+            Self::Exact(exact) => id == exact,
+            Self::Suffix(suffix) => id.ends_with(suffix),
+        }
+    }
+}
+
+/// Targets eligible for local rules, independent of their latest readings.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ThresholdEligibility {
+    pub periods: &'static [BudgetPeriod],
+    pub plan: &'static [AllowanceId],
+    pub purchased: &'static [AllowanceId],
+}
+
+impl ThresholdEligibility {
+    fn allows_budget(eligibility: Option<Self>, period: BudgetPeriod) -> bool {
+        match eligibility {
+            None => true,
+            Some(declaration) => declaration.periods.contains(&period),
+        }
+    }
+
+    fn allows_allowance(eligibility: Option<Self>, allowance: &AllowanceState) -> bool {
+        let Some(declaration) = eligibility else {
+            return true;
+        };
+        let ids = match allowance.source {
+            AllowanceSource::Plan => declaration.plan,
+            AllowanceSource::Purchased => declaration.purchased,
+        };
+        ids.iter().any(|id| id.matches(&allowance.id))
+    }
+}
+
 /// Evaluates dashboard alerts from user rules only — never from status chrome alone.
 pub fn calculate_alerts(snapshot: &DashboardSnapshot, settings: &AlertSettings) -> Vec<Alert> {
     crossed_alerts(&calculate_alert_conditions(snapshot, settings))
@@ -117,7 +162,7 @@ pub fn calculate_alert_conditions(
     snapshot
         .accounts
         .iter()
-        .flat_map(|account| conditions_for_account(account, settings))
+        .flat_map(|account| conditions_for_account(account, settings, None))
         .collect()
 }
 
@@ -140,8 +185,18 @@ fn crossed_alerts(conditions: &[AlertCondition]) -> Vec<Alert> {
 /// With no accounts to evaluate, only alerts and observations are cleared;
 /// the supplied status and reporting data are retained.
 pub fn apply_alert_settings(
+    snapshot: DashboardSnapshot,
+    settings: &AlertSettings,
+) -> DashboardSnapshot {
+    apply_alert_settings_with_eligibility(snapshot, settings, |_| None)
+}
+
+/// Applies rules only to declared targets. Returning `None` preserves historical
+/// target eligibility, subject to the account's existing alert route.
+pub fn apply_alert_settings_with_eligibility(
     mut snapshot: DashboardSnapshot,
     settings: &AlertSettings,
+    eligibility_of: impl Fn(&ProviderSnapshot) -> Option<ThresholdEligibility>,
 ) -> DashboardSnapshot {
     if snapshot.accounts.is_empty() {
         snapshot.alerts.clear();
@@ -152,11 +207,18 @@ pub fn apply_alert_settings(
     let accounts = snapshot
         .accounts
         .into_iter()
-        .map(|account| apply_local_budget(account, settings))
-        .map(|account| raise_crossed_thresholds(account, settings))
+        .map(|account| {
+            let eligibility = eligibility_of(&account);
+            let account = apply_local_budget(account, settings, eligibility);
+            raise_crossed_thresholds(account, settings, eligibility)
+        })
         .collect();
     let rebuilt = build_dashboard_snapshot(snapshot.generated_at, accounts);
-    let alert_conditions = calculate_alert_conditions(&rebuilt, settings);
+    let alert_conditions = rebuilt
+        .accounts
+        .iter()
+        .flat_map(|account| conditions_for_account(account, settings, eligibility_of(account)))
+        .collect::<Vec<_>>();
     let alerts = crossed_alerts(&alert_conditions);
     DashboardSnapshot {
         alerts,
@@ -166,8 +228,16 @@ pub fn apply_alert_settings(
 }
 
 /// Recomputes the account's budget states against the user's local limits.
-fn apply_local_budget(mut account: ProviderSnapshot, settings: &AlertSettings) -> ProviderSnapshot {
-    let Some(rules) = settings.connections.get(connection_key(&account)) else {
+fn apply_local_budget(
+    mut account: ProviderSnapshot,
+    settings: &AlertSettings,
+    eligibility: Option<ThresholdEligibility>,
+) -> ProviderSnapshot {
+    let Some(rules) = account
+        .source
+        .alert_connection()
+        .and_then(|key| settings.connections.get(key))
+    else {
         return account;
     };
     for (period, state) in [
@@ -175,6 +245,9 @@ fn apply_local_budget(mut account: ProviderSnapshot, settings: &AlertSettings) -
         (BudgetPeriod::Week, &mut account.week),
         (BudgetPeriod::Month, &mut account.month),
     ] {
+        if !ThresholdEligibility::allows_budget(eligibility, period) {
+            continue;
+        }
         let (Some(limit), Some(spent)) = (rules.budget.for_period(period), state.spent.as_ref())
         else {
             continue;
@@ -202,8 +275,13 @@ fn apply_local_budget(mut account: ProviderSnapshot, settings: &AlertSettings) -
 fn raise_crossed_thresholds(
     mut account: ProviderSnapshot,
     settings: &AlertSettings,
+    eligibility: Option<ThresholdEligibility>,
 ) -> ProviderSnapshot {
-    let Some(connection) = settings.connections.get(connection_key(&account)) else {
+    let Some(connection) = account
+        .source
+        .alert_connection()
+        .and_then(|key| settings.connections.get(key))
+    else {
         return account;
     };
 
@@ -231,7 +309,9 @@ fn raise_crossed_thresholds(
             }
         }
         let threshold = connection.for_allowance(allowance);
-        if crossed(allowance.used_percent, threshold.at) {
+        if ThresholdEligibility::allows_allowance(eligibility, allowance)
+            && crossed(allowance.used_percent, threshold.at)
+        {
             allowance.status = ProviderStatus::worst([allowance.status, ProviderStatus::Warning]);
             window_crossed = true;
         }
@@ -243,28 +323,30 @@ fn raise_crossed_thresholds(
         account.status = ProviderStatus::worst([account.status, ProviderStatus::Warning]);
     }
 
-    for (state, threshold) in [
-        (&mut account.today, &connection.today),
-        (&mut account.week, &connection.week),
-        (&mut account.month, &connection.month),
+    for (period, state, threshold) in [
+        (BudgetPeriod::Today, &mut account.today, &connection.today),
+        (BudgetPeriod::Week, &mut account.week, &connection.week),
+        (BudgetPeriod::Month, &mut account.month, &connection.month),
     ] {
-        if crossed(state.used_percent, threshold.at) {
+        if ThresholdEligibility::allows_budget(eligibility, period)
+            && crossed(state.used_percent, threshold.at)
+        {
             state.status = ProviderStatus::worst([state.status, ProviderStatus::Warning]);
         }
     }
     account
 }
 
-/// Storage key of the connection that produced this account.
-fn connection_key(account: &ProviderSnapshot) -> &str {
-    account.source.alert_connection()
-}
-
 fn conditions_for_account(
     account: &ProviderSnapshot,
     settings: &AlertSettings,
+    eligibility: Option<ThresholdEligibility>,
 ) -> Vec<AlertCondition> {
-    let Some(connection) = settings.connections.get(connection_key(account)) else {
+    let Some((key, connection)) = account
+        .source
+        .alert_connection()
+        .and_then(|key| settings.connections.get(key).map(|rules| (key, rules)))
+    else {
         return Vec::new();
     };
     if !connection.is_enabled() {
@@ -278,8 +360,8 @@ fn conditions_for_account(
         account.source.explicit_connection(),
         account.source.origin(),
     ) {
-        (Some(_), SourceOrigin::Connection(id)) if id.kind == ConnectionKind::Platform => {
-            id.family.display_label()
+        (Some(_), SourceOrigin::Connection(id)) if id.kind() == ConnectionKind::Platform => {
+            id.family().display_label()
         }
         _ => provider_label,
     };
@@ -303,8 +385,12 @@ fn conditions_for_account(
             &connection.month,
         ),
     ] {
+        if !ThresholdEligibility::allows_budget(eligibility, period) {
+            continue;
+        }
         conditions.extend(condition_for_target(
             account,
+            key,
             AlertConditionTarget::Budget { period },
             state.used_percent,
             threshold,
@@ -315,9 +401,13 @@ fn conditions_for_account(
         ));
     }
     for allowance in &account.allowances {
+        if !ThresholdEligibility::allows_allowance(eligibility, allowance) {
+            continue;
+        }
         let threshold = connection.for_allowance(allowance);
         conditions.extend(condition_for_target(
             account,
+            key,
             AlertConditionTarget::Allowance {
                 source: allowance.source,
                 id: allowance.id.clone(),
@@ -338,6 +428,7 @@ fn conditions_for_account(
 
 fn condition_for_target(
     account: &ProviderSnapshot,
+    connection: &str,
     target: AlertConditionTarget,
     used_percent: Option<f64>,
     threshold: &PercentThreshold,
@@ -355,7 +446,7 @@ fn condition_for_target(
         key: AlertConditionKey {
             provider: account.source.provider(),
             account_id: account.account_id.clone(),
-            connection: connection_key(account).into(),
+            connection: connection.into(),
             history_owner: account.history_owner.clone(),
             target,
         },
@@ -430,6 +521,7 @@ mod tests {
             today: budget(0.0),
             week: budget(0.0),
             month: budget(0.0),
+            api_funds_available: None,
             credits: Vec::new(),
             allowances: vec![allowance],
             buckets: Vec::new(),
@@ -437,6 +529,7 @@ mod tests {
             last_successful_sync_at: None,
             last_error: None,
             budget_coverage_end_exclusive: None,
+            usage_coverage: None,
         }
     }
 
@@ -581,9 +674,9 @@ mod tests {
                 },
             )]),
         };
-        let first = conditions_for_account(&account, &settings).remove(0);
+        let first = conditions_for_account(&account, &settings, None).remove(0);
         assert_eq!(first.key.history_owner, Some(owner.clone()));
-        assert_eq!(conditions_for_account(&account, &settings)[0], first);
+        assert_eq!(conditions_for_account(&account, &settings, None)[0], first);
 
         for other in [
             None,
@@ -597,7 +690,7 @@ mod tests {
             }),
         ] {
             account.history_owner = other;
-            let condition = conditions_for_account(&account, &settings).remove(0);
+            let condition = conditions_for_account(&account, &settings, None).remove(0);
             assert_eq!(condition.key.account_id, first.key.account_id);
             assert_ne!(condition.key, first.key);
             assert_eq!(condition.state, first.state);
@@ -854,7 +947,7 @@ mod tests {
             );
             let settings = AlertSettings {
                 connections: HashMap::from([(
-                    account.source.alert_connection().to_string(),
+                    account.source.alert_connection().unwrap().to_string(),
                     ConnectionAlertThresholds {
                         month: PercentThreshold { at: Some(80) },
                         budget: ConnectionBudget {
@@ -872,7 +965,7 @@ mod tests {
                 .collect()
         }
 
-        let canonical = ProviderSource::connection(ProviderConnectionId::ANTHROPIC_PLATFORM);
+        let canonical = ProviderSource::connection(ProviderConnectionId::AnthropicPlatform);
         assert_eq!(
             monthly_messages(canonical),
             ["Anthropic budget for this month reached the alert threshold."]
@@ -1059,10 +1152,66 @@ mod tests {
     }
 
     #[test]
+    fn invalid_new_source_bindings_cannot_read_alert_rules() {
+        let threshold = ConnectionAlertThresholds {
+            plan: PercentThreshold { at: Some(5) },
+            purchased: PercentThreshold { at: Some(5) },
+            ..ConnectionAlertThresholds::default()
+        };
+        let settings = AlertSettings {
+            connections: ["google.gemini-apps.plan", "openai.plan", "future.plan"]
+                .into_iter()
+                .map(|key| (key.into(), threshold.clone()))
+                .collect(),
+        };
+        for (provider, key) in [
+            (ProviderKind::Google, None),
+            (ProviderKind::Google, Some("future.plan")),
+            (ProviderKind::Google, Some("openai.plan")),
+            (ProviderKind::Codex, Some("google.gemini-apps.plan")),
+        ] {
+            let mut account = claude_account(purchased(95.0));
+            account.source = ProviderSource::from_legacy(provider, key.map(str::to_string));
+            assert_eq!(account.source.origin(), SourceOrigin::Unresolved);
+            let result = apply_alert_settings(snapshot_with(account, budget(0.0)), &settings);
+            assert!(result.alert_conditions.is_empty(), "{provider:?}: {key:?}");
+        }
+    }
+
+    #[test]
+    fn google_plan_siblings_keep_separate_rules_for_the_same_window() {
+        let mut first = claude_account(purchased(95.0));
+        first.source = ProviderSource::connection(ProviderConnectionId::GoogleGeminiAppsPlan);
+        first.allowances[0].source = AllowanceSource::Plan;
+        let mut second = first.clone();
+        second.source = ProviderSource::connection(ProviderConnectionId::GoogleAntigravityPlan);
+        let mut snapshot = snapshot_with(first, budget(0.0));
+        snapshot.accounts.push(second);
+        let settings = AlertSettings {
+            connections: HashMap::from([(
+                ProviderConnectionId::GoogleAntigravityPlan
+                    .storage_key()
+                    .into(),
+                ConnectionAlertThresholds {
+                    plan: PercentThreshold { at: Some(90) },
+                    ..ConnectionAlertThresholds::default()
+                },
+            )]),
+        };
+        let applied = apply_alert_settings(snapshot, &settings);
+        assert_eq!(applied.alert_conditions.len(), 1);
+        assert_eq!(applied.alerts.len(), 1);
+        assert_eq!(
+            applied.alert_conditions[0].key.connection,
+            "google.antigravity.plan"
+        );
+    }
+
+    #[test]
     fn platform_and_plan_of_one_family_keep_separate_rules() {
         let mut account = claude_account(purchased(84.0));
         account.source =
-            ProviderSource::connection(crate::model::ProviderConnectionId::ANTHROPIC_PLATFORM);
+            ProviderSource::connection(crate::model::ProviderConnectionId::AnthropicPlatform);
         let snapshot = snapshot_with(account, budget(10.0));
 
         let rule = ConnectionAlertThresholds {

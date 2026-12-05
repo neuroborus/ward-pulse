@@ -23,6 +23,7 @@ typedef DashboardProblems =
 DashboardProblems dashboardProblems(
   DashboardSnapshot snapshot, [
   FrozenOrder? order,
+  DateTime? now,
 ]) {
   // The same [order] the screen renders with: `first` is what the app bar
   // scrolls to, and reading it off a different order would skip past a card
@@ -30,12 +31,47 @@ DashboardProblems dashboardProblems(
   final flagged = _providerDashboardSections(
     snapshot.accounts,
     order,
+    now ?? DateTime.now(),
   ).where((section) => section.flagged > 0).toList(growable: false);
   return (
     sections: flagged.length,
     status: worstProviderStatus(flagged.map((section) => section.status)),
     first: flagged.isEmpty ? null : flagged.first.provider,
   );
+}
+
+DateTime? _countStaleAt(ProviderSnapshot account) {
+  final observed = account.lastSuccessfulSyncAt?.toUtc();
+  return observed == null
+      ? null
+      : DateTime.utc(observed.year, observed.month, observed.day + 1);
+}
+
+/// The next time a visible daily count changes freshness on the Dashboard.
+DateTime? dashboardCountRollover(DashboardSnapshot snapshot, DateTime now) {
+  final declarations = PhoneLiveBindings.budgetDeclarations;
+  DateTime? next;
+  for (final account in snapshot.accounts) {
+    if (declarations.phoneDailyCountAllowanceOf(account) == null) continue;
+    final at = _countStaleAt(account);
+    if (at != null && at.isAfter(now) && (next == null || at.isBefore(next))) {
+      next = at;
+    }
+  }
+  return next;
+}
+
+ProviderStatus _dailyCountStatus(
+  ProviderSnapshot account,
+  AllowanceState allowance,
+  DateTime now,
+) {
+  final staleAt = _countStaleAt(account);
+  return worstProviderStatus([
+    account.status,
+    allowance.status,
+    if (staleAt != null && !now.isBefore(staleAt)) ProviderStatus.stale,
+  ]);
 }
 
 class DashboardScreen extends StatefulWidget {
@@ -51,6 +87,7 @@ class DashboardScreen extends StatefulWidget {
     this.reveal,
     this.order,
     required this.onRefresh,
+    this.statusAt,
   });
 
   final DashboardSnapshot snapshot;
@@ -74,6 +111,7 @@ class DashboardScreen extends StatefulWidget {
 
   /// Pull-to-refresh reload, shared with the app-bar action.
   final Future<void> Function() onRefresh;
+  final DateTime? statusAt;
 
   @override
   State<DashboardScreen> createState() => _DashboardScreenState();
@@ -180,27 +218,22 @@ class _DashboardScreenState extends State<DashboardScreen> {
     }
 
     final caps = ConnectedCapabilities.fromAccounts(snapshot.accounts);
+    final declarations = PhoneLiveBindings.budgetDeclarations;
     final allAllowances = snapshot.accounts
-        .expand((account) => account.allowances)
+        .expand(declarations.allowancesOf)
         .toList(growable: false);
     final providerSections = _providerDashboardSections(
       snapshot.accounts,
       widget.order,
+      widget.statusAt ?? DateTime.now(),
     );
-    final hasVisibleAllowances = providerSections.any(
-      (section) =>
-          section.accounts.any((account) => account.allowances.isNotEmpty),
-    );
+    final hasVisibleAllowances = allAllowances.isNotEmpty;
     final hasPurchasedAllowance = allAllowances.any(
       (allowance) => allowance.source == AllowanceSource.purchased,
     );
     final showMissingPurchased =
         !hasPurchasedAllowance &&
-        snapshot.accounts.any(
-          (account) =>
-              !_isClaudePlan(account) &&
-              ConnectedCapabilities.fromAccounts([account]).showAllowances,
-        );
+        snapshot.accounts.any(_showsLegacyPurchasedGap);
 
     return PullToRefreshList(
       onRefresh: widget.onRefresh,
@@ -213,7 +246,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
           onDismissRejection: widget.onDismissRejection,
         ),
         const SizedBox(height: 16),
-        if (caps.showAllowances && !hasVisibleAllowances) ...[
+        if (!hasVisibleAllowances &&
+            snapshot.accounts.any(declarations.showsLegacyAllowances)) ...[
           EmptyAllowanceCard(
             availableSources:
                 allAllowances.map((allowance) => allowance.source).toSet(),
@@ -229,7 +263,13 @@ class _DashboardScreenState extends State<DashboardScreen> {
             footer:
                 showMissingPurchased && hasVisibleAllowances
                     ? MissingPurchasedUsageCard(
-                      otherPlansOnly: snapshot.accounts.any(_isClaudePlan),
+                      otherPlansOnly: snapshot.accounts.any(
+                        (account) =>
+                            declarations
+                                .forAccount(account)
+                                ?.monthlyPurchasedAllowance !=
+                            null,
+                      ),
                     )
                     : null,
           ),
@@ -250,8 +290,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
           const Card(child: ListTile(title: Text('Alerts unavailable')))
         else
           _AlertsPanel(alerts: snapshot.alerts),
-        if (caps.showSpendGap &&
-            !snapshot.accounts.any(_showsSourceExpenses)) ...[
+        if (caps.showSpendGap) ...[
           const SizedBox(height: 16),
           _CapabilityGapRow(
             title: 'Spend',
@@ -284,7 +323,7 @@ class ConnectProviderPrompt extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             Text(
-              'Add an OpenAI, Anthropic, or Cursor connection on the Providers tab.',
+              'Add a connection on the Providers tab.',
               textAlign: TextAlign.center,
               style: TextStyle(
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
@@ -418,25 +457,35 @@ class AllowanceSummaryCard extends StatelessWidget {
     this.title,
     this.accent,
     this.monthlyExtraUsage = false,
+    this.dailyCountStatus,
   });
 
   final AllowanceState allowance;
   final String? title;
   final bool monthlyExtraUsage;
 
+  /// Daily count cards use the effective phone Dashboard status and count layout.
+  final ProviderStatus? dailyCountStatus;
+
   /// Metric identity tint for the progress fill; defaults to theme primary.
   final Color? accent;
 
   @override
   Widget build(BuildContext context) {
+    final status = dailyCountStatus ?? allowance.status;
+    final isDailyCount = dailyCountStatus != null;
     final textTheme = Theme.of(context).textTheme;
     final colors = Theme.of(context).colorScheme;
     // Plan bars follow Wear/WFF: fill = remaining capacity (full bar = unused).
-    final progress = switch (allowance.source) {
-      AllowanceSource.plan => allowance.remainingFraction,
-      AllowanceSource.purchased => allowance.usedFraction,
-    };
+    final progress =
+        isDailyCount
+            ? null
+            : switch (allowance.source) {
+              AllowanceSource.plan => allowance.remainingFraction,
+              AllowanceSource.purchased => allowance.usedFraction,
+            };
     final headline = switch (allowance.source) {
+      _ when isDailyCount => 'Used: ${allowance.used?.label ?? 'Unavailable'}',
       _ when monthlyExtraUsage =>
         allowance.used == null
             ? 'Monthly usage unavailable'
@@ -450,6 +499,8 @@ class AllowanceSummaryCard extends StatelessWidget {
                 : 'Balance unavailable'),
     };
     final detail = switch (allowance.source) {
+      _ when isDailyCount =>
+        'Limit: ${allowance.limit?.label ?? 'Unavailable'}',
       _ when monthlyExtraUsage =>
         'Monthly cap: ${allowance.limit?.label ?? 'Unavailable'}',
       AllowanceSource.plan when allowance.resetsAt != null =>
@@ -476,13 +527,14 @@ class AllowanceSummaryCard extends StatelessWidget {
                 // A mark is an exception, never the norm: a column of healthy
                 // checkmarks outweighs the one warning the screen was opened
                 // for (PHONE_DASHBOARD_DESIGN.md).
-                if (allowance.status != ProviderStatus.ok)
-                  StatusPill(status: allowance.status),
+                if (status != ProviderStatus.ok) StatusPill(status: status),
               ],
             ),
             const SizedBox(height: 14),
             Text(headline, style: textTheme.headlineSmall),
-            if (monthlyExtraUsage && allowance.usedPercent != null)
+            if (!isDailyCount &&
+                monthlyExtraUsage &&
+                allowance.usedPercent != null)
               Text('${allowance.usedPercentLabel} used'),
             if (progress != null) ...[
               const SizedBox(height: 14),
@@ -497,13 +549,17 @@ class AllowanceSummaryCard extends StatelessWidget {
               ),
             ],
             const SizedBox(height: 10),
-            if (!monthlyExtraUsage && allowance.resetsAt != null)
+            if (!isDailyCount &&
+                !monthlyExtraUsage &&
+                allowance.resetsAt != null)
               Tooltip(
                 message: formatUtc(allowance.resetsAt!),
                 child: Text(detail),
               )
             else
               Text(detail),
+            if (isDailyCount)
+              Text('Remaining: ${allowance.remaining?.label ?? 'Unavailable'}'),
           ],
         ),
       ),
@@ -701,7 +757,9 @@ class ReportingFailures extends StatelessWidget {
                       color: Theme.of(context).colorScheme.error,
                     ),
                   ),
-                  if (outcome.canEditKey && onEditKey != null)
+                  if (connection.secretHint != null &&
+                      outcome.canEditKey &&
+                      onEditKey != null)
                     TextButton(
                       onPressed: () => onEditKey!(outcome.connection),
                       child: const Text('Edit key'),
@@ -714,6 +772,8 @@ class ReportingFailures extends StatelessWidget {
   }
 }
 
+typedef _DailyCount = ({AllowanceState allowance, ProviderStatus status});
+
 class _ProviderDashboardSection {
   const _ProviderDashboardSection({
     required this.provider,
@@ -722,6 +782,7 @@ class _ProviderDashboardSection {
     required this.spent,
     required this.flagged,
     required this.accounts,
+    required this.dailyCounts,
   });
 
   final String provider;
@@ -739,14 +800,16 @@ class _ProviderDashboardSection {
   /// otherwise have nowhere to show.
   final int flagged;
   final List<ProviderSnapshot> accounts;
+  final Map<ProviderSnapshot, _DailyCount> dailyCounts;
 }
 
 /// One plaque per known family, with unclassified providers kept as fallbacks.
 /// Sources share identity chrome, never their histories or model breakdowns.
 List<_ProviderDashboardSection> _providerDashboardSections(
-  List<ProviderSnapshot> accounts, [
+  List<ProviderSnapshot> accounts,
   FrozenOrder? order,
-]) {
+  DateTime now,
+) {
   final grouped = <String, List<ProviderSnapshot>>{};
   for (final account in accounts) {
     grouped
@@ -770,9 +833,17 @@ List<_ProviderDashboardSection> _providerDashboardSections(
           ? connection
           : left.accountId.compareTo(right.accountId);
     });
-    final allowances = group
-        .expand((account) => account.allowances)
-        .toList(growable: false);
+    final declarations = PhoneLiveBindings.budgetDeclarations;
+    final allowances = group.expand(declarations.allowancesOf);
+    final dailyCounts = {
+      for (final account in group)
+        if (declarations.phoneDailyCountAllowanceOf(account)
+            case final allowance?)
+          account: (
+            allowance: allowance,
+            status: _dailyCountStatus(account, allowance, now),
+          ),
+    };
     final family = providerFamilyOf(group.first.provider);
     sections.add(
       _ProviderDashboardSection(
@@ -790,18 +861,22 @@ List<_ProviderDashboardSection> _providerDashboardSections(
         status: worstProviderStatus([
           ...group.map((account) => account.status),
           ...allowances.map((allowance) => allowance.status),
+          ...dailyCounts.values.map((count) => count.status),
         ]),
         flagged: group.fold(0, (total, account) {
           final cards =
-              account.allowances
-                  .where((allowance) => allowance.status != ProviderStatus.ok)
-                  .length;
+              [
+                for (final allowance in declarations.allowancesOf(account))
+                  allowance.status,
+                if (dailyCounts[account] case final count?) count.status,
+              ].where((status) => status != ProviderStatus.ok).length;
           if (cards > 0) {
             return total + cards;
           }
           return total + (account.status == ProviderStatus.ok ? 0 : 1);
         }),
         accounts: group,
+        dailyCounts: dailyCounts,
       ),
     );
   }
@@ -981,6 +1056,7 @@ class _ProviderDashboardSectionView extends StatelessWidget {
           const SizedBox(height: 12),
           _ProviderDashboardSourceView(
             account: account,
+            dailyCount: section.dailyCounts[account],
             configuredBudgetPeriods:
                 configured == null
                     ? null
@@ -1001,11 +1077,9 @@ class _ProviderDashboardSectionView extends StatelessWidget {
 /// Only catalog/provider copy is eligible: raw connection and account IDs stay
 /// private, and a sibling's data never supplies a missing connection identity.
 String _dashboardSourceLabel(ProviderSnapshot account) {
-  final connection = ProviderConnectionId.fromStorageKey(
-    account.connection ?? '',
-  );
-  if (connection != null &&
-      connection.provider == providerFamilyOf(account.provider)) {
+  final connection = account.connection == null ? null : account.source;
+  if (connection != null) {
+    if (connection.planProductLabel case final label?) return label;
     for (final metadata in providerConnectionCatalog()) {
       if (metadata.id == connection) {
         return metadata.sourceTitle;
@@ -1015,13 +1089,20 @@ String _dashboardSourceLabel(ProviderSnapshot account) {
   return account.providerLabel;
 }
 
-bool _isClaudePlan(ProviderSnapshot account) =>
-    account.provider == 'claude' &&
-    account.connection == ProviderConnections.claudePlan.storageKey;
-
-/// An account shows expenses exactly when its source declares a budget period.
-bool _showsSourceExpenses(ProviderSnapshot account) =>
-    ConnectedCapabilities.fromAccounts([account]).showBudgets;
+bool _showsLegacyPurchasedGap(ProviderSnapshot account) {
+  final declarations = PhoneLiveBindings.budgetDeclarations;
+  if (!declarations.displaysLegacyReadings(account)) return false;
+  // Keep the historical panel-level hint for unresolved Plan data.
+  final inferred = ProviderConnectionId.fromSnapshot(account.provider, null);
+  if (inferred != null) {
+    return declarations
+            .forSource(inferred.storageKey)
+            ?.supportsPurchasedAllowances ??
+        false;
+  }
+  return account.allowances.isNotEmpty &&
+      ProviderConnectionId.usesLegacyIdentity(account.provider);
+}
 
 /// One account's reported Money and optional advisory caps, never Plan balances.
 ///
@@ -1185,6 +1266,7 @@ class _SourceExpenseBlock extends StatelessWidget {
 class _ProviderDashboardSourceView extends StatelessWidget {
   const _ProviderDashboardSourceView({
     required this.account,
+    required this.dailyCount,
     required this.configuredBudgetPeriods,
     required this.accent,
     required this.sourceTitle,
@@ -1192,6 +1274,7 @@ class _ProviderDashboardSourceView extends StatelessWidget {
   });
 
   final ProviderSnapshot account;
+  final _DailyCount? dailyCount;
   final Set<String>? configuredBudgetPeriods;
   final Color accent;
   final String sourceTitle;
@@ -1199,36 +1282,87 @@ class _ProviderDashboardSourceView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final showExpenses = _showsSourceExpenses(account);
+    final declarations = PhoneLiveBindings.budgetDeclarations;
+    final source = declarations.forAccount(account);
+    final legacy = declarations.displaysLegacyReadings(account);
+    final showExpenses = source?.periods.isNotEmpty ?? false;
+    final allowances = declarations.allowancesOf(account).toList();
+    final monthlyUsage = source?.monthlyPurchasedAllowance;
+    final purchased = allowances.where(
+      (allowance) => allowance.source == AllowanceSource.purchased,
+    );
+    final showHistory =
+        source?.supportsUsageHistory ?? (legacy && account.buckets.isNotEmpty);
+    final showModels =
+        source?.supportsModelBreakdown ??
+        (legacy && account.modelBreakdown.isNotEmpty);
+    final showDatedModels = source?.supportsDatedModelHistory ?? false;
+    final coverage = account.usageCoverage;
+    final showUsageMetrics = source?.supportsUsageBuckets ?? legacy;
+    final showModelMetrics = source?.supportsUsageModelBreakdown ?? legacy;
+    final showTokens = source?.supportsTokens ?? legacy;
+    final showRequests = source?.supportsRequests ?? legacy;
     final cards = [
-      for (final allowance in account.allowances)
+      if (source?.supportsPrepaidWallet == true)
+        _PrepaidWalletCard(account: account),
+      if (dailyCount case final count?)
+        AllowanceSummaryCard(
+          allowance: count.allowance,
+          title: '$sourceTitle · ${count.allowance.label}',
+          dailyCountStatus: count.status,
+        )
+      else if (source?.phoneDailyCountAllowanceId != null)
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Text('$sourceTitle · Daily counts unavailable.'),
+          ),
+        ),
+      for (final allowance in allowances)
         AllowanceSummaryCard(
           allowance: allowance,
           title: '$sourceTitle · ${allowance.label}',
-          monthlyExtraUsage:
-              _isClaudePlan(account) &&
-              allowance.source == AllowanceSource.purchased &&
-              allowance.id == 'claude-extra-usage',
+          monthlyExtraUsage: declarations.isMonthlyPurchasedAllowance(
+            account,
+            allowance,
+          ),
           accent: switch ((account.provider, allowance.source, allowance.id)) {
             ('claude', AllowanceSource.plan, 'claude-seven-day-fable') =>
               familyClaudeFableColor,
             ('cursor', AllowanceSource.plan, 'cursor-plan-models') =>
               familyCursorOwnColor,
+            (_, AllowanceSource.plan, _) =>
+              sourceMetricAccent(account.source) ?? accent,
             _ => accent,
           },
         ),
-      if (_isClaudePlan(account) &&
-          !account.allowances.any(
-            (allowance) =>
-                allowance.source == AllowanceSource.purchased &&
-                allowance.id == 'claude-extra-usage',
+      if (source?.supportsPlanAllowances == true &&
+          !allowances.any(
+            (allowance) => allowance.source == AllowanceSource.plan,
           ))
         Card(
           child: Padding(
             padding: const EdgeInsets.all(16),
+            child: Text('$sourceTitle · Plan usage unavailable.'),
+          ),
+        ),
+      if (monthlyUsage != null &&
+          !purchased.any((allowance) => allowance.id == monthlyUsage.id))
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
             child: Text(
-              '$sourceTitle · Extra usage: monthly data unavailable.',
+              '$sourceTitle · ${monthlyUsage.label}: monthly data unavailable.',
             ),
+          ),
+        ),
+      if (monthlyUsage == null &&
+          source?.supportsPurchasedAllowances == true &&
+          purchased.isEmpty)
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Text('$sourceTitle · Purchased balance unavailable.'),
           ),
         ),
     ];
@@ -1237,9 +1371,7 @@ class _ProviderDashboardSourceView extends StatelessWidget {
       children: [
         if (!showExpenses && caption != null) ...[
           Text(caption!, style: Theme.of(context).textTheme.titleSmall),
-          if (cards.isNotEmpty ||
-              account.buckets.isNotEmpty ||
-              account.modelBreakdown.isNotEmpty)
+          if (cards.isNotEmpty || showHistory || showModels || showDatedModels)
             const SizedBox(height: 8),
         ],
         if (showExpenses) ...[
@@ -1276,30 +1408,232 @@ class _ProviderDashboardSourceView extends StatelessWidget {
               );
             },
           ),
-        if (account.buckets.isNotEmpty) ...[
+        if (showHistory) ...[
           if (showExpenses || cards.isNotEmpty) const SizedBox(height: 12),
           UsageHistoryChart(
             buckets: account.buckets,
+            coverage: coverage,
             title: '$sourceTitle · Usage history',
             accent: accent,
+            showCost: source?.supportsBucketCost ?? legacy,
+            showTokens: showUsageMetrics && showTokens,
+            showRequests: showUsageMetrics && showRequests,
           ),
+          if (coverage != null || showDatedModels)
+            _UsageReportFreshness(account: account, showStatus: !showExpenses),
         ],
-        if (account.modelBreakdown.isNotEmpty) ...[
-          if (showExpenses || cards.isNotEmpty || account.buckets.isNotEmpty)
+        if (showModels) ...[
+          if (showExpenses || cards.isNotEmpty || showHistory)
             const SizedBox(height: 12),
           _SectionHeader(title: '$sourceTitle · Model usage'),
           const SizedBox(height: 8),
-          _ModelUsagePanel(models: account.modelBreakdown, accent: accent),
+          _ModelUsagePanel(
+            models: [
+              for (final model in account.modelBreakdown)
+                (
+                  name: model.model,
+                  cost: model.cost,
+                  tokens: model.totalTokens,
+                  requests: model.requests,
+                ),
+            ],
+            accent: accent,
+            showCost: source?.supportsCostModelBreakdown ?? legacy,
+            showTokens: showModelMetrics && showTokens,
+            showRequests: showModelMetrics && showRequests,
+          ),
+        ],
+        if (showDatedModels) ...[
+          const SizedBox(height: 12),
+          _SectionHeader(title: '$sourceTitle · Model usage by day'),
+          _DatedModelUsage(
+            key: ValueKey((
+              account.source,
+              account.accountId,
+              account.historyOwner,
+            )),
+            buckets: account.buckets,
+            coverage: coverage,
+            accent: accent,
+            showTokens: showTokens,
+            showRequests: showRequests,
+          ),
         ],
         if (!showExpenses &&
             cards.isEmpty &&
-            account.buckets.isEmpty &&
-            account.modelBreakdown.isEmpty)
+            !showHistory &&
+            !showModels &&
+            !showDatedModels)
           Text(
             account.status == ProviderStatus.ok
                 ? 'No usage details.'
                 : account.status.label,
           ),
+      ],
+    );
+  }
+}
+
+class _PrepaidWalletCard extends StatelessWidget {
+  const _PrepaidWalletCard({required this.account});
+
+  final ProviderSnapshot account;
+
+  @override
+  Widget build(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
+    final balances =
+        account.credits
+            .map((credit) => credit.walletBalanceLabel)
+            .whereType<String>()
+            .toList();
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text('Prepaid wallet', style: textTheme.titleMedium),
+                ),
+                if (account.status != ProviderStatus.ok)
+                  StatusPill(status: account.status),
+              ],
+            ),
+            const SizedBox(height: 12),
+            if (balances.isEmpty)
+              const Text('Balance unavailable')
+            else
+              for (final balance in balances)
+                Text(balance, style: textTheme.titleLarge),
+            if (account.apiFundsAvailable case final available?) ...[
+              const SizedBox(height: 8),
+              Text(
+                available
+                    ? 'Funds available for API calls'
+                    : 'Insufficient funds for API calls',
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _UsageReportFreshness extends StatelessWidget {
+  const _UsageReportFreshness({
+    required this.account,
+    required this.showStatus,
+  });
+
+  final ProviderSnapshot account;
+  final bool showStatus;
+
+  @override
+  Widget build(BuildContext context) {
+    final at = account.lastSuccessfulSyncAt;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+      child: Wrap(
+        spacing: 8,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          if (showStatus && account.status != ProviderStatus.ok)
+            StatusPill(status: account.status),
+          if (at == null)
+            const Text('Last successful report unavailable')
+          else
+            Tooltip(
+              message: formatUtc(at),
+              child: Text(
+                'As of ${formatLocal(at)}'
+                '${account.status == ProviderStatus.stale ? ' · ${_age(at)} old' : ''}',
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  static String _age(DateTime timestamp) {
+    final age = DateTime.now().difference(timestamp);
+    if (age.inDays >= 1) return '${age.inDays}d ${age.inHours % 24}h';
+    if (age.inHours >= 1) return '${age.inHours}h ${age.inMinutes % 60}m';
+    if (age.inMinutes >= 1) return '${age.inMinutes}m';
+    return '<1m';
+  }
+}
+
+class _DatedModelUsage extends StatefulWidget {
+  const _DatedModelUsage({
+    super.key,
+    required this.buckets,
+    required this.coverage,
+    required this.accent,
+    required this.showTokens,
+    required this.showRequests,
+  });
+
+  final List<UsageBucket> buckets;
+  final UsageCoverage? coverage;
+  final Color accent;
+  final bool showTokens;
+  final bool showRequests;
+
+  @override
+  State<_DatedModelUsage> createState() => _DatedModelUsageState();
+}
+
+class _DatedModelUsageState extends State<_DatedModelUsage> {
+  DateTime? _selectedDay;
+
+  @override
+  Widget build(BuildContext context) {
+    final days =
+        widget.coverage?.utcDays.toList().reversed.toList() ??
+        const <DateTime>[];
+    final day = days.contains(_selectedDay) ? _selectedDay : days.firstOrNull;
+    final models = [
+      for (final bucket in widget.buckets)
+        if (bucket.model case final model? when bucket.startAt.toUtc() == day)
+          (
+            name: model,
+            cost: null,
+            tokens: bucket.totalTokens,
+            requests: bucket.requests,
+          ),
+    ];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        DropdownButton<DateTime>(
+          key: const ValueKey('model-usage-day'),
+          isExpanded: true,
+          value: day,
+          hint: const Text('UTC day unavailable'),
+          items: [
+            for (final date in days)
+              DropdownMenuItem(
+                value: date,
+                child: Text('${formatUtcDay(date)} UTC'),
+              ),
+          ],
+          onChanged:
+              days.isEmpty
+                  ? null
+                  : (value) => setState(() => _selectedDay = value),
+        ),
+        _ModelUsagePanel(
+          models: models,
+          accent: widget.accent,
+          showCost: false,
+          showTokens: widget.showTokens,
+          showRequests: widget.showRequests,
+          emptyLabel: 'Model data unavailable for this day',
+        ),
       ],
     );
   }
@@ -1316,19 +1650,33 @@ class _SectionHeader extends StatelessWidget {
   }
 }
 
-class _ModelUsagePanel extends StatelessWidget {
-  const _ModelUsagePanel({required this.models, this.accent});
+typedef _ModelReading =
+    ({String name, Money? cost, int? tokens, int? requests});
 
-  final List<ModelUsage> models;
+class _ModelUsagePanel extends StatelessWidget {
+  const _ModelUsagePanel({
+    required this.models,
+    required this.showCost,
+    required this.showTokens,
+    required this.showRequests,
+    this.accent,
+    this.emptyLabel = 'No model data',
+  });
+
+  final List<_ModelReading> models;
   final Color? accent;
+  final bool showCost;
+  final bool showTokens;
+  final bool showRequests;
+  final String emptyLabel;
 
   @override
   Widget build(BuildContext context) {
     if (models.isEmpty) {
       return Card(
-        child: const Padding(
-          padding: EdgeInsets.all(16),
-          child: Text('No model data'),
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Text(emptyLabel),
         ),
       );
     }
@@ -1346,13 +1694,16 @@ class _ModelUsagePanel extends StatelessWidget {
         padding: const EdgeInsets.all(16),
         child: Column(
           children: [
-            for (final model in models) ...[
+            for (final (index, model) in models.indexed) ...[
               _ModelUsageRow(
                 model: model,
                 maxRequests: maxRequests,
                 accent: accent,
+                showCost: showCost,
+                showTokens: showTokens,
+                showRequests: showRequests,
               ),
-              if (model != models.last) const Divider(height: 24),
+              if (index < models.length - 1) const Divider(height: 24),
             ],
           ],
         ),
@@ -1365,12 +1716,18 @@ class _ModelUsageRow extends StatelessWidget {
   const _ModelUsageRow({
     required this.model,
     required this.maxRequests,
+    required this.showCost,
+    required this.showTokens,
+    required this.showRequests,
     this.accent,
   });
 
-  final ModelUsage model;
+  final _ModelReading model;
   final int maxRequests;
   final Color? accent;
+  final bool showCost;
+  final bool showTokens;
+  final bool showRequests;
 
   @override
   Widget build(BuildContext context) {
@@ -1387,34 +1744,39 @@ class _ModelUsageRow extends StatelessWidget {
           children: [
             Expanded(
               child: Text(
-                model.model,
+                model.name,
                 style: Theme.of(context).textTheme.titleSmall,
               ),
             ),
-            if (model.cost != null) Text(model.cost!.label),
+            if (showCost && model.cost != null) Text(model.cost!.label),
           ],
         ),
-        const SizedBox(height: 10),
-        ClipRRect(
-          borderRadius: BorderRadius.circular(4),
-          child: LinearProgressIndicator(
-            minHeight: 8,
-            value: value,
-            color: accent ?? colors.primary,
-            backgroundColor: colors.surfaceContainerHighest,
-          ),
-        ),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 16,
-          runSpacing: 4,
-          children: [
-            Text(
-              '${formatCount(model.requests)} ${model.requests == 1 ? 'request' : 'requests'}',
+        if (showRequests && model.requests != null) ...[
+          const SizedBox(height: 10),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(4),
+            child: LinearProgressIndicator(
+              minHeight: 8,
+              value: value,
+              color: accent ?? colors.primary,
+              backgroundColor: colors.surfaceContainerHighest,
             ),
-            Text('${formatCount(model.totalTokens)} tokens'),
-          ],
-        ),
+          ),
+        ],
+        if (showRequests || showTokens) ...[
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 16,
+            runSpacing: 4,
+            children: [
+              if (showRequests)
+                Text(
+                  '${formatCount(model.requests)} ${model.requests == 1 ? 'request' : 'requests'}',
+                ),
+              if (showTokens) Text('${formatCount(model.tokens)} tokens'),
+            ],
+          ),
+        ],
       ],
     );
   }

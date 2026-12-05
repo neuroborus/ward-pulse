@@ -6,12 +6,15 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ward_pulse_phone/dashboard/apply_alert_settings.dart';
 import 'package:ward_pulse_phone/dashboard/dashboard_models.dart';
+import 'package:ward_pulse_phone/providers/budget_declarations.dart';
 import 'package:ward_pulse_phone/providers/connection_lifecycle.dart';
 import 'package:ward_pulse_phone/providers/provider_connection.dart';
 import 'package:ward_pulse_phone/settings/alert_threshold_preferences.dart';
+import 'package:ward_pulse_phone/settings/metric_catalog_groups.dart';
 import 'package:ward_pulse_phone/sync/watch_sync_service.dart';
 import 'package:ward_pulse_phone/settings/watch_ring_preferences.dart';
 import 'package:ward_pulse_phone/sync/manual_refresh_window.dart';
+import 'package:ward_pulse_phone/sync/selected_data_freshness.dart';
 import 'package:ward_pulse_phone/sync/provider_sync_once.dart';
 import 'package:ward_pulse_phone/sync/data_mode.dart';
 import 'package:ward_pulse_phone/widget/phone_widget_payload.dart';
@@ -91,6 +94,220 @@ void main() {
     expect(retired.requestId, isNot('demo-tap'));
   });
 
+  for (final mixed in [false, true]) {
+    final accounts = mixed ? 'mixed' : 'new-provider-only';
+    test('both Wear projections keep compatible $accounts readings', () {
+      final clock = DateTime.utc(2026, 12, 3);
+      final base = _pairedDashboard().accounts.last.toJson();
+      const newRingId = 'allowance.future-provider.weekly';
+      Map<String, dynamic> purchasedCredits(String id, String value) => {
+        ..._cursorPool(id, 'Credits', 0),
+        'source': 'purchased',
+        'usedPercent': null,
+        'remaining': {'value': value, 'unit': 'credits'},
+      };
+
+      final cursor = ProviderSnapshot.fromJson({
+        ...base,
+        'allowances': [
+          _cursorPool('cursor-plan-models', 'Cursor Models', 30),
+          purchasedCredits('cursor-on-demand', '50'),
+        ],
+      });
+      for (final (ids, unavailable) in [
+        ([newRingId, if (mixed) cursorOwnPoolId], false),
+        ([newRingId], true),
+        (const <String>[], false),
+      ]) {
+        final newProvider = ProviderSnapshot.fromJson({
+          ...base,
+          'accountId': 'future-local',
+          'provider': 'future-provider',
+          'connection': 'future-provider.plan',
+          'allowances': [
+            {
+              ..._cursorPool('weekly', 'Weekly', 60),
+              'usedPercent': unavailable ? null : 60,
+              'resetsAt': '2026-12-04T00:00:00Z',
+            },
+            purchasedCredits('purchased', '900'),
+          ],
+        });
+        final snapshot = DashboardSnapshot.empty(
+          generatedAt: clock,
+        ).withAccounts([newProvider, if (mixed) cursor]);
+        final payload = WatchDashboardSummaryPayload.fromSnapshot(
+          snapshot,
+          watchRingPreferencesFromStoredIds(ids),
+          clock: clock,
+        );
+
+        final legacy = jsonDecode(payload.encode()) as Map<String, dynamic>;
+        final ordered =
+            jsonDecode(payload.encodeSummary()) as Map<String, dynamic>;
+        expect(legacy['schemaVersion'], 9);
+        expect(ordered['schemaVersion'], 10);
+        for (final projection in [legacy, ordered]) {
+          expect(
+            (projection['providers'] as List).map((row) => row['provider']),
+            [if (mixed) 'cursor'],
+          );
+          final rings = projection['rings'] as List;
+          expect(rings.map((row) => row['id']), unavailable ? [] : ids);
+          if (rings.isNotEmpty) {
+            expect(rings.first['usedPercent'], 60);
+          }
+          expect(
+            projection.containsKey('selectedRingDataUnavailable'),
+            unavailable,
+          );
+          if (unavailable) {
+            expect(projection['selectedRingDataUnavailable'], isTrue);
+          }
+          final allowances = projection['allowances'] as List;
+          expect(allowances.map((row) => row['label']), [
+            'future-provider · Weekly',
+            if (mixed) ...['Cursor · Cursor Models', 'Cursor · Credits'],
+          ]);
+          expect(allowances.first['usedPercent'], unavailable ? null : 60);
+          expect(allowances.first['resetsAt'], '2026-12-04T00:00:00.000Z');
+          expect(
+            projection['creditsGlance'],
+            mixed && ids.isNotEmpty
+                ? {'text': '50', 'label': 'Credits left', 'provider': 'cursor'}
+                : null,
+          );
+        }
+      }
+    });
+  }
+
+  test(
+    'source-owned Plan selections recover independently on shared surfaces',
+    () {
+      const gemini = 'google.gemini-apps.plan';
+      const antigravity = 'google.antigravity.plan';
+      const geminiId = 'allowance.$gemini.weekly.v2';
+      const antigravityId = 'allowance.$antigravity.weekly.v2';
+      const ids = [geminiId, antigravityId];
+      final watchChoice = watchRingPreferencesFromStoredIds(ids);
+      final widgetChoice = phoneWidgetPreferencesFromStoredIds(ids);
+      final clock = DateTime.utc(2026, 12, 3);
+
+      injectBudgetDeclarations(
+        budgetDeclarationsWith({
+          for (final source in [gemini, antigravity])
+            source: BudgetDeclaration(
+              periods: const [],
+              spendCoverage: BudgetSpendCoverage.currentDay,
+              planAllowanceIds: const [AllowanceId.exact('weekly.v2')],
+            ),
+        }),
+      );
+
+      const countId = 'allowance.openrouter.plan.free-model-daily-requests';
+      expect(
+        watchRingSelectionIds(
+          null,
+          const WatchRingPreferences(selectedIds: [countId]),
+        ),
+        isEmpty,
+      );
+      expect(
+        const PhoneWidgetPreferences(selectedIds: [countId]).slotIds(),
+        isEmpty,
+      );
+
+      AllowanceState weekly(double? percent, int resetDay) =>
+          AllowanceState.fromJson({
+            ...freshnessAllowance('weekly.v2', usedPercent: percent).toJson(),
+            'label': 'Weekly',
+            'status': percent == null ? 'unknown' : 'ok',
+            'resetsAt': DateTime.utc(2026, 12, resetDay).toIso8601String(),
+          });
+
+      for (final recovered in [false, true]) {
+        final snapshot = freshnessSnapshot([
+          freshnessAccount('google', gemini, allowances: [weekly(25, 4)]),
+          freshnessAccount(
+            'google',
+            antigravity,
+            allowances: [
+              freshnessAllowance('v2'),
+              weekly(recovered ? 100 : null, 5),
+            ],
+          ),
+        ], at: clock);
+
+        expect(sourcePlanAllowanceFromRingId(geminiId)?.windowId, 'weekly.v2');
+        expect(sourcePlanAllowanceFromRingId('allowance.$gemini.'), isNull);
+        expect(
+          sourcePlanAllowanceFromRingId('allowance.$gemini-other.weekly.v2'),
+          isNull,
+        );
+        expect(watchRingSelectionIds(snapshot, watchChoice), ids);
+        expect(widgetChoice.slotIds(snapshot: snapshot), ids);
+        for (final catalog in [
+          watchRingCatalog(snapshot),
+          phoneWidgetCatalog(snapshot),
+        ]) {
+          final groups = groupMetricCatalog(catalog).single.connections;
+          final bySource = {for (final group in groups) group.id: group};
+          expect(bySource[gemini]!.title, 'Gemini Apps');
+          expect(bySource[antigravity]!.title, 'Antigravity');
+          final selected = bySource[antigravity]!.metrics.singleWhere(
+            (m) => m.id == antigravityId,
+          );
+          expect(metricRowTitle(selected), 'Weekly');
+          expect(selected.isAvailable, recovered);
+        }
+
+        final payload = WatchDashboardSummaryPayload.fromSnapshot(
+          snapshot,
+          watchChoice,
+          clock: clock,
+        );
+        for (final encoded in [payload.encode(), payload.encodeSummary()]) {
+          final body = jsonDecode(encoded) as Map<String, dynamic>;
+          final rings = {
+            for (final row in body['rings'] as List) row['id']: row,
+          };
+          expect(rings.keys, [if (recovered) antigravityId, geminiId]);
+          expect(rings[geminiId]['usedPercent'], 25);
+          expect(rings[geminiId]['label'], 'Gemini Apps · Weekly');
+          if (recovered) {
+            expect(rings[antigravityId]['usedPercent'], 100);
+            expect(rings[antigravityId]['label'], 'Antigravity · Weekly');
+            expect(rings[antigravityId]['split'], isNull);
+          }
+          final windows = {
+            for (final row in body['allowances'] as List) row['label']: row,
+          };
+          expect(windows['Gemini Apps · Weekly']['usedPercent'], 25);
+          expect(
+            windows['Antigravity · Weekly']['usedPercent'],
+            recovered ? 100 : null,
+          );
+          expect(body['providers'], isEmpty);
+        }
+
+        final rows = buildPhoneWidgetPayload(snapshot, widgetChoice).rows;
+        expect(rows.map((row) => row.familyLabel), [
+          if (recovered) 'Antigravity',
+          'Gemini Apps',
+        ]);
+        expect(rows.last.accentArgb, 0xFF4086EF);
+        expect(rows.last.remainingPercent, 75);
+        expect(rows.last.resetsAt, DateTime.utc(2026, 12, 4));
+        if (recovered) {
+          expect(rows.first.accentArgb, 0xFF9F79D9);
+          expect(rows.first.remainingPercent, 0);
+          expect(rows.first.resetsAt, DateTime.utc(2026, 12, 5));
+        }
+      }
+    },
+  );
+
   test('Demo carries provenance in v10 and projects neutral Live in v9', () {
     final dashboard = DashboardSnapshot.fromJsonString(
       File('../../fixtures/snapshots/dashboard_today.json').readAsStringSync(),
@@ -163,6 +380,29 @@ void main() {
     await service.sync(dashboard, const WatchRingPreferences());
     expect(published.last.arguments, isA<String>());
   });
+
+  test(
+    'Live sync retains unchanged reading time only without a report',
+    () async {
+      final published = _captureWatchPublications();
+      final operation = await MemoryDataModeAuthority().begin();
+      const service = MethodChannelWatchSyncService();
+      final plan = freshnessAccount('openrouter', 'openrouter.plan');
+      final workspace = freshnessAccount('openrouter', 'openrouter.platform');
+
+      for (final (snapshot, retainTime) in [
+        (DashboardSnapshot.empty(), true),
+        (freshnessSnapshot([plan]), true),
+        (freshnessSnapshot([plan, workspace]), false),
+      ]) {
+        await operation.run(
+          () => service.sync(snapshot, const WatchRingPreferences()),
+        );
+        final arguments = published.last.arguments as Map;
+        expect(arguments['retainReadingTime'] == true, retainTime);
+      }
+    },
+  );
 
   test('a claimed sync carries its load and settings revision', () async {
     final authority = MemoryDataModeAuthority();
@@ -583,7 +823,11 @@ void main() {
       'openai.plan',
       allowances: [
         freshnessAllowance('codex-primary'),
-        freshnessAllowance('credits', purchased: true, remaining: '320'),
+        freshnessAllowance(
+          'codex-purchased-credits',
+          purchased: true,
+          remaining: '320',
+        ),
       ],
     );
     final success = freshnessSnapshot([codex], overall: ProviderStatus.ok);
@@ -651,12 +895,16 @@ void main() {
       'anthropic.plan',
       allowances: [
         freshnessAllowance('claude-five-hour'),
-        freshnessAllowance('first', purchased: true, remaining: '5'),
+        freshnessAllowance(
+          'claude-extra-usage',
+          purchased: true,
+          remaining: '5',
+        ),
       ],
     );
     final later = freshnessAccount(
       'claude',
-      'anthropic.platform',
+      'historical.claude',
       status: ProviderStatus.stale,
       allowances: [
         freshnessAllowance('later', purchased: true, remaining: '7'),
@@ -675,7 +923,7 @@ void main() {
     ); // Standalone total is hidden by the ring.
     final zero = freshnessAccount(
       'claude',
-      'anthropic.platform',
+      'historical.claude',
       allowances: [
         freshnessAllowance(
           'zero',
@@ -691,12 +939,77 @@ void main() {
     );
   });
 
+  test(
+    'both Wear projections filter unsupported allowances and their freshness',
+    () {
+      final platform = freshnessAccount(
+        'claude',
+        'anthropic.platform',
+        status: ProviderStatus.stale,
+        allowances: [
+          freshnessAllowance('unsupported-window'),
+          freshnessAllowance(
+            'unsupported-credits',
+            purchased: true,
+            remaining: '99',
+          ),
+        ],
+      );
+      final plan = freshnessAccount(
+        'claude',
+        'anthropic.plan',
+        allowances: [
+          freshnessAllowance('claude-five-hour'),
+          freshnessAllowance('claude-seven-day', usedPercent: null),
+          freshnessAllowance('undeclared-plan-window'),
+          freshnessAllowance(
+            'claude-extra-usage',
+            purchased: true,
+            remaining: '5',
+          ),
+        ],
+      );
+      final legacy = freshnessAccount(
+        'cursor',
+        'historical.cursor',
+        allowances: [freshnessAllowance('legacy-window')],
+      );
+      final snapshot = freshnessSnapshot([platform, plan, legacy]);
+      for (final ids in [
+        [claudePlanRingId],
+        [codexPlanRingId],
+      ]) {
+        final payload = WatchDashboardSummaryPayload.fromSnapshot(
+          snapshot,
+          WatchRingPreferences(selectedIds: ids),
+        );
+        for (final json in [payload.encode(), payload.encodeSummary()]) {
+          final body = jsonDecode(json) as Map<String, dynamic>;
+          final rows = body['allowances'] as List;
+          expect(rows.map((row) => row['label']), [
+            'Claude · claude-five-hour',
+            'Claude · claude-seven-day',
+            'Claude · claude-extra-usage',
+            'Cursor · legacy-window',
+          ]);
+          expect(rows[1]['usedPercent'], isNull);
+          expect(body['creditsGlance']['text'], '5');
+          expect(body['isStale'], isFalse);
+        }
+      }
+    },
+  );
+
   test('standalone Watch credits count only displayed contributors', () {
     final credits = freshnessAccount(
       'codex',
       'openai.plan',
       allowances: [
-        freshnessAllowance('credits', purchased: true, remaining: '5'),
+        freshnessAllowance(
+          'codex-purchased-credits',
+          purchased: true,
+          remaining: '5',
+        ),
       ],
     );
     final tokens = freshnessAccount(
@@ -705,7 +1018,7 @@ void main() {
       status: ProviderStatus.stale,
       allowances: [
         freshnessAllowance(
-          'tokens',
+          'claude-extra-usage',
           purchased: true,
           remaining: '9',
           unit: 'tokens',
@@ -725,7 +1038,11 @@ void main() {
       'claude',
       'anthropic.plan',
       allowances: [
-        freshnessAllowance('unlimited', purchased: true, unlimited: true),
+        freshnessAllowance(
+          'claude-extra-usage',
+          purchased: true,
+          unlimited: true,
+        ),
       ],
     );
     final overridden = _freshnessWatch(
@@ -915,7 +1232,7 @@ void main() {
     account['allowances'] = [
       _cursorPool('claude-five-hour', '5h', 100),
       {
-        ..._cursorPool('purchased', 'Purchased credits', 0),
+        ..._cursorPool('claude-extra-usage', 'Purchased credits', 0),
         'source': 'purchased',
         'usedPercent': null,
         'remaining': {'value': '1200', 'unit': 'credits'},
@@ -964,7 +1281,7 @@ void main() {
     expect(published.last.containsKey('selectedRingDataUnavailable'), isFalse);
     expect(published.last['creditsGlance'], credits);
 
-    for (final id in [claudePlanRingId, 'allowance.claude.missing']) {
+    for (final id in [claudePlanRingId, claudeFableRingId]) {
       final unavailable = watchRingPreferencesFromStoredIds([id]);
       expect(
         watchRingPayloadSubtitle(unknown, unavailable),
@@ -1446,9 +1763,11 @@ void main() {
             )
             as Map<String, dynamic>;
     final account = (json['accounts'] as List).first as Map<String, dynamic>;
+    account['provider'] = 'codex';
+    account['connection'] = 'openai.plan';
     account['allowances'] = [
       {
-        'id': 'plan',
+        'id': 'codex-secondary',
         'source': 'plan',
         'label': 'Weekly plan',
         'usedPercent': 80,
@@ -1460,7 +1779,7 @@ void main() {
         'status': 'warning',
       },
       {
-        'id': 'purchased',
+        'id': 'codex-purchased-credits',
         'source': 'purchased',
         'label': 'Purchased credits',
         'usedPercent': null,
@@ -1479,6 +1798,7 @@ void main() {
               WatchDashboardSummaryPayload.fromSnapshot(
                 DashboardSnapshot.fromJson(json),
                 const WatchRingPreferences(),
+                mockDataMode: true,
               ).encode(),
             )
             as Map<String, dynamic>;
@@ -1487,13 +1807,13 @@ void main() {
     expect(payload['creditsGlance'], {
       'text': '12.5',
       'label': 'Credits left',
-      'provider': 'mock',
+      'provider': 'codex',
     });
     expect(payload['dataMode'], 'mock');
     final allowances = payload['allowances'] as List;
     expect(allowances, hasLength(2));
     expect(allowances.map((row) => row['source']), ['plan', 'purchased']);
-    expect(allowances.last['label'], 'Mock · Purchased credits');
+    expect(allowances.last['label'], 'Codex · Purchased credits');
   });
 
   test(
@@ -1531,9 +1851,11 @@ void main() {
             )
             as Map<String, dynamic>;
     final account = (json['accounts'] as List).first as Map<String, dynamic>;
+    account['provider'] = 'codex';
+    account['connection'] = 'openai.plan';
     account['allowances'] = [
       {
-        'id': 'purchased',
+        'id': 'codex-purchased-credits',
         'source': 'purchased',
         'label': 'Purchased credits',
         'usedPercent': null,
@@ -1557,6 +1879,249 @@ void main() {
             as Map<String, dynamic>;
 
     expect((payload['allowances'] as List).first['unlimited'], isTrue);
+  });
+
+  test('both Wear versions preserve allowances and filter quantity units', () {
+    final snapshot = freshnessSnapshot([
+      freshnessAccount(
+        'cursor',
+        'cursor.plan',
+        allowances: [
+          freshnessAllowance(
+            'cursor-on-demand',
+            remaining: '4',
+            unit: 'requests',
+            purchased: true,
+          ),
+        ],
+      ),
+      freshnessAccount(
+        'codex',
+        'openai.plan',
+        allowances: [
+          freshnessAllowance('codex-primary', remaining: '3', unit: 'requests'),
+          freshnessAllowance('codex-secondary', remaining: '0', unit: 'tokens'),
+          freshnessAllowance(
+            'codex-purchased-credits',
+            remaining: '12.5',
+            purchased: true,
+          ),
+        ],
+      ),
+    ]);
+    final payload = WatchDashboardSummaryPayload.fromSnapshot(
+      snapshot,
+      const WatchRingPreferences(),
+    );
+    for (final (encoded, version) in [
+      (payload.encode(), 9),
+      (payload.encodeSummary(), 10),
+    ]) {
+      final summary = jsonDecode(encoded) as Map<String, dynamic>;
+      expect(summary['schemaVersion'], version);
+      final allowances = summary['allowances'] as List;
+      expect(allowances, hasLength(4));
+      expect(allowances.first['remaining'], isNull);
+      expect(allowances[1], {
+        'source': 'plan',
+        'label': 'Codex · codex-primary',
+        'usedPercent': 40,
+        'remaining': null,
+        'resetsAt': null,
+        'status': 'ok',
+      });
+      expect(allowances[2]['remaining'], {'value': '0', 'unit': 'tokens'});
+      expect(allowances[3]['remaining'], {'value': '12.5', 'unit': 'credits'});
+      expect(summary['creditsGlance'], {
+        'text': '12.5',
+        'label': 'Credits left',
+        'provider': 'codex',
+      });
+    }
+  });
+
+  test('adding only Plan preserves idle Wear health and refresh timing', () {
+    final now = freshnessSuccessAt;
+    final idle = DashboardSnapshot.empty(generatedAt: now);
+    final recentAttempt = now.subtract(const Duration(seconds: 30));
+    DashboardSnapshot planOnly(ProviderStatus status) => freshnessSnapshot([
+      freshnessAccount('openrouter', 'openrouter.plan', status: status),
+    ], overall: status);
+
+    for (final snapshot in [
+      idle,
+      planOnly(ProviderStatus.ok),
+      planOnly(ProviderStatus.stale),
+    ]) {
+      expect(wearReportAt(snapshot), isNull);
+      for (final anchor in [null, recentAttempt]) {
+        final payload = WatchDashboardSummaryPayload.fromSnapshot(
+          snapshot,
+          const WatchRingPreferences(),
+          clock: now,
+          manualRefreshAnchorAt: anchor,
+        );
+        for (final encoded in [payload.encode(), payload.encodeSummary()]) {
+          final summary = jsonDecode(encoded) as Map<String, dynamic>;
+          expect(summary['overallStatus'], 'ok');
+          expect(summary['isStale'], isFalse);
+          expect(summary['manualRefreshAllowed'], anchor == null);
+          expect(
+            summary['manualRefreshAvailableAt'],
+            anchor?.add(ManualRefreshWindow.floor).toIso8601String(),
+          );
+        }
+      }
+    }
+
+    final sharedFailure = planOnly(
+      ProviderStatus.stale,
+    ).withReportingOutcomes(const [
+      ConnectionReportingOutcome(
+        connection: ProviderConnections.openRouterPlatform,
+        category: ReportingOutcomeCategory.transientFailure,
+        source: ReportingOutcomeSource.live,
+      ),
+    ]);
+    expect(
+      sharedSurfaceStatus(sharedFailure, shippedBudgetDeclarations),
+      ProviderStatus.unknown,
+    );
+  });
+
+  test('newer and stale counts leave shared readings and timing intact', () {
+    final at = DateTime.utc(2026, 12, 3, 10);
+    final now = at.add(const Duration(minutes: 2));
+    final workspace = ProviderSnapshot.fromJson({
+      ...freshnessAccount('openrouter', 'openrouter.platform', at: at).toJson(),
+      for (final period in ['today', 'week', 'month'])
+        period: BudgetState.unknownPeriod(period).toJson(),
+    });
+    final cursor = freshnessAccount(
+      'cursor',
+      'cursor.plan',
+      at: at,
+      allowances: [freshnessAllowance('cursor-plan-models')],
+    );
+    final baseline = freshnessSnapshot(
+      [workspace, cursor],
+      at: at,
+      overall: ProviderStatus.ok,
+    );
+    const rings = WatchRingPreferences();
+    const widget = PhoneWidgetPreferences();
+    final expectedWear = WatchDashboardSummaryPayload.fromSnapshot(
+      baseline,
+      rings,
+      clock: now,
+    );
+    final expectedWidget = buildPhoneWidgetPayload(baseline, widget);
+    expect(expectedWidget.rows, isNotEmpty);
+
+    for (final (observedAt, status) in [
+      (at.add(const Duration(minutes: 1)), ProviderStatus.ok),
+      (at.subtract(const Duration(days: 1)), ProviderStatus.stale),
+    ]) {
+      final count = ProviderSnapshot.fromJson({
+        ...freshnessAccount(
+          'openrouter',
+          'openrouter.plan',
+          at: observedAt,
+          status: status,
+          allowances: [
+            freshnessAllowance(
+              'free-model-daily-requests',
+              remaining: '3',
+              unit: 'requests',
+            ),
+          ],
+        ).toJson(),
+        for (final period in ['today', 'week', 'month'])
+          period: BudgetState.unknownPeriod(period).toJson(),
+      });
+      final mixed = freshnessSnapshot(
+        [workspace, count, cursor],
+        at: observedAt.isAfter(at) ? observedAt : at,
+        overall: status,
+      );
+      expect(wearReportAt(mixed), at);
+      expect(
+        sharedSurfaceStatus(mixed, shippedBudgetDeclarations),
+        ProviderStatus.ok,
+      );
+      for (final includePurchased in [false, true]) {
+        List<String> ids(DashboardSnapshot snapshot) =>
+            watchRingCatalog(
+              snapshot,
+              includePurchased: includePurchased,
+            ).map((metric) => metric.id).toList();
+        expect(ids(mixed), ids(baseline));
+      }
+      final wear = WatchDashboardSummaryPayload.fromSnapshot(
+        mixed,
+        rings,
+        clock: now,
+      );
+      expect(wear.encode(), expectedWear.encode());
+      expect(wear.encodeSummary(), expectedWear.encodeSummary());
+      final launcher = buildPhoneWidgetPayload(mixed, widget);
+      expect(launcher.stale, expectedWidget.stale);
+      expect(
+        launcher.rows.map((row) => row.line),
+        expectedWidget.rows.map((row) => row.line),
+      );
+    }
+  });
+
+  test('both Wear projections use the earlier eligible report time', () {
+    final oldAt = DateTime.utc(2026, 12, 3, 10);
+    final walletAt = oldAt.add(const Duration(hours: 2, minutes: 1));
+    final plan = freshnessAccount(
+      'cursor',
+      'cursor.plan',
+      at: oldAt,
+      allowances: [freshnessAllowance('cursor-plan-models')],
+    );
+    final previous = freshnessSnapshot([plan], at: oldAt);
+    final mixed = withWalletReport(previous, walletAt);
+    final undatedPlan = ProviderSnapshot.fromJson({
+      ...plan.toJson(),
+      'lastSuccessfulSyncAt': null,
+      'today': const BudgetState.unknownPeriod('today').toJson(),
+    });
+    final undated = withWalletReport(
+      freshnessSnapshot([undatedPlan]),
+      walletAt,
+    );
+    final walletOnly = withWalletReport(DashboardSnapshot.empty(), walletAt);
+    final now = walletAt.add(const Duration(seconds: 30));
+
+    for (final (snapshot, anchor, displayAt, hasRing, stale) in [
+      (mixed, null, oldAt, true, false),
+      (mixed, walletAt, oldAt, true, false),
+      (undated, null, now, true, true),
+      (undated, null, now, false, true),
+      (walletOnly, null, now, false, false),
+    ]) {
+      final payload = WatchDashboardSummaryPayload.fromSnapshot(
+        snapshot,
+        WatchRingPreferences(selectedIds: [if (hasRing) cursorOwnPoolId]),
+        manualRefreshAnchorAt: anchor,
+        clock: now,
+      );
+      for (final encoded in [payload.encode(), payload.encodeSummary()]) {
+        final body = jsonDecode(encoded) as Map<String, dynamic>;
+        expect(body['generatedAt'], displayAt.toIso8601String());
+        expect(body['rings'], hasLength(hasRing ? 1 : 0));
+        expect(body['allowances'], hasLength(snapshot == walletOnly ? 0 : 1));
+        expect(body['isStale'], stale);
+        expect(body['manualRefreshAllowed'], anchor == null);
+        expect(
+          body['manualRefreshAvailableAt'],
+          anchor?.add(ManualRefreshWindow.floor).toIso8601String(),
+        );
+      }
+    }
   });
 
   test('embeds PollCadence floor window for Wear refresh chrome', () {

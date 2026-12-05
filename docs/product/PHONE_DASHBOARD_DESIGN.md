@@ -162,9 +162,9 @@ and stored account/connection identities do not change.
 The shared family header does not combine sources. Each account keeps its own
 allowance cards, history buckets and model detail, including accounts with the
 same provider kind. Periods, units and unknown values remain source-owned.
-Nonempty requests-only histories render; empty histories do not. A source without
-allowance or activity detail remains represented, including its unhealthy state
-when applicable.
+Nonempty requests-only histories render. The history availability clarification below
+governs empty histories. A source without allowance or activity detail remains represented,
+including its unhealthy state when applicable.
 
 **History completeness clarification 2026-11-16.** Prefer complete comparable cost,
 then complete tokens, then complete requests. Without a complete alternative, retain
@@ -172,6 +172,13 @@ known token bars before request bars and show `No totals`. Every reported interv
 keeps its position; an unknown count remains distinct from measured zero and supplies
 neither a bar nor a complete range total. Token counts retain reported-total authority
 and the existing component/cached-token conventions. Native acceptance remains pending.
+
+**History availability clarification 2026-12-03.** Keep Usage history visible for an
+account whose source declares history. With an empty bucket list, show `No usage history`
+when coverage is absent and `No reported activity` when coverage is present. With a
+nonempty bucket list, render the chart. Missing readings and totals stay unknown.
+Reported zero stays zero. Native verification of these states on
+`wardpulse_phone_play_api36` is pending.
 
 **Local-source heading revision 2026-11-05.** Source captions and independently readable
 history, Model usage and allowance headings use existing provider or connection catalog
@@ -374,6 +381,38 @@ which is no help when the tail is not zeros.
 5. **The watch is never handed this form.** `watch_sync_service.dart` puts the provider's own
    `value` and `unit` into the payload, and each watch surface compacts for itself. A balance
    rounded twice would round differently.
+
+## Revision 2026-12-03 — OpenRouter identity accent
+
+Use the approved OpenRouter family accent `#DC4AA7` for the section accent and
+its eligible family-colored metrics. Status uses the existing indicator rules
+in [Rules](#rules). The [frozen CIE76 desk check](PROVIDER_CANDIDATES.md#provider-and-metric-accents)
+records a closest new pair of ΔE 26.2 across this palette. Native verification
+of identity and status readability on `wardpulse_phone_play_api36` is pending.
+
+## Revision 2026-12-03 — Google and Gemini identity accent
+
+Use the approved Google family accent `#4086EF` for the Google section accent
+and eligible Gemini metrics. The
+[frozen CIE76 desk check](PROVIDER_CANDIDATES.md#provider-and-metric-accents)
+records ΔE 39.5 from Cursor Models `#7E93B8` and ΔE 83.9 from Cursor Other
+Models `#67E8D4`. Native verification on `wardpulse_phone_play_api36` is pending.
+
+## Revision 2026-12-03 — DeepSeek identity accent
+
+Use the approved DeepSeek family accent `#6A6DFF` for the phone Dashboard
+section accent. The initial wallet view displays the reported amount and
+currency. Use the existing presentation for status and unavailable values.
+See the [frozen CIE76 desk check](PROVIDER_CANDIDATES.md#provider-and-metric-accents).
+Native verification on `wardpulse_phone_play_api36` is pending.
+
+## Revision 2026-12-03 — Antigravity metric accent
+
+Use the approved `#9F79D9` accent on metrics owned by the Antigravity connection.
+The Google section accent remains `#4086EF`. Resolve the metric accent from its
+owning source. The [frozen CIE76 desk check](PROVIDER_CANDIDATES.md#provider-and-metric-accents)
+records ΔE 26.2 between these two accents. Native verification on
+`wardpulse_phone_play_api36` is pending.
 
 ## Out of scope
 

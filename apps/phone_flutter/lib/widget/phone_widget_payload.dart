@@ -83,42 +83,49 @@ PhoneWidgetPayload buildPhoneWidgetPayload(
   int maxSlots = phoneWidgetSlotCount,
   BudgetDeclarations? budgetDeclarations,
 }) {
+  final declarations = budgetDeclarations ?? BudgetDeclarations.current;
   final metrics = orderPhoneWidgetMetrics(
     resolvePhoneWidgetMetrics(
       snapshot,
       preferences,
-      budgetDeclarations: budgetDeclarations,
+      budgetDeclarations: declarations,
     ),
     maxSlots: maxSlots,
   );
   final credits = [
-    for (final metric in metrics) _phoneWidgetCredits(snapshot, metric.id),
+    for (final metric in metrics)
+      _phoneWidgetCredits(snapshot, metric, declarations),
   ];
   return PhoneWidgetPayload(
-    stale: selectedDataIsStale(snapshot, [
+    stale: selectedDataIsStale(sharedSurfaceStatus(snapshot, declarations), [
       for (final metric in metrics)
         if (metric.contributor case final contributor?) contributor,
       for (final credit in credits) ...?credit?.contributors,
     ]),
     rows: [
       for (var i = 0; i < metrics.length; i++)
-        _phoneWidgetRow(snapshot, metrics[i], creditsSuffix: credits[i]?.text),
+        _phoneWidgetRow(
+          metrics[i],
+          declarations,
+          creditsSuffix: credits[i]?.text,
+        ),
     ],
   );
 }
 
 PhoneWidgetRow _phoneWidgetRow(
-  DashboardSnapshot snapshot,
-  WatchRingMetric metric, {
+  WatchRingMetric metric,
+  BudgetDeclarations declarations, {
   String? creditsSuffix,
 }) {
   final provider = providerFromRingId(metric.id);
   final connection = connectionFromBudgetRingId(metric.id);
+  final plan = sourcePlanAllowanceFromRingId(metric.id);
   final String? family;
   if (connection != null) {
     family = providerFamilyLabel(connection.provider);
   } else if (provider != null) {
-    family = providerDisplayLabel(provider);
+    family = plan?.source.planProductLabel ?? providerDisplayLabel(provider);
   } else {
     family = null;
   }
@@ -128,8 +135,14 @@ PhoneWidgetRow _phoneWidgetRow(
       metric.id == cursorOwnPoolId && metric.label == 'Cursor Models'
           ? 'Models'
           : metric.label;
-  final allowance = _phoneWidgetAllowance(snapshot, metric.id);
-  final extra = metric.id == 'allowance.claude.claude-extra-usage';
+  final allowance = metric.allowance;
+  final account = metric.account;
+  final monthlyAllowance =
+      account != null &&
+              allowance != null &&
+              declarations.isMonthlyPurchasedAllowance(account, allowance)
+          ? allowance
+          : null;
   return PhoneWidgetRow(
     label: metric.catalogTitle,
     familyLabel: family,
@@ -141,8 +154,8 @@ PhoneWidgetRow _phoneWidgetRow(
             : PhoneWidgetRowKind.budget,
     spent: metric.spent,
     cap: metric.limit,
-    extraUsed: extra ? allowance?.used : null,
-    extraCap: extra ? allowance?.limit : null,
+    extraUsed: monthlyAllowance?.used,
+    extraCap: monthlyAllowance?.limit,
     accentArgb: phoneWidgetAccentArgb(metric.id),
     creditsSuffix: creditsSuffix,
     resetsAt: allowance?.resetsAt,
@@ -154,22 +167,33 @@ PhoneWidgetRow _phoneWidgetRow(
 /// Matches Wear Glance / face strips: append finite purchased `credits` on plan
 /// windows only. Purchased-meter rows (Extra usage, on-demand) already *are* the
 /// credit pool — do not repeat. Budgets and missing/unlimited balances omit.
-String? phoneWidgetCreditsSuffix(DashboardSnapshot snapshot, String metricId) =>
-    _phoneWidgetCredits(snapshot, metricId)?.text;
+String? phoneWidgetCreditsSuffix(DashboardSnapshot snapshot, String metricId) {
+  final declarations = BudgetDeclarations.current;
+  final metric =
+      phoneWidgetCatalog(
+        snapshot,
+        budgetDeclarations: declarations,
+      ).where((metric) => metric.id == metricId).lastOrNull;
+  return metric == null
+      ? null
+      : _phoneWidgetCredits(snapshot, metric, declarations)?.text;
+}
 
 ({String text, List<SurfaceDataContributor> contributors})? _phoneWidgetCredits(
   DashboardSnapshot snapshot,
-  String metricId,
+  WatchRingMetric metric,
+  BudgetDeclarations declarations,
 ) {
-  final provider = providerFromRingId(metricId);
-  if (provider == null) {
+  final provider = metric.account?.provider;
+  if (provider == null || metric.allowance?.source != AllowanceSource.plan) {
     return null;
   }
-  if (_phoneWidgetAllowance(snapshot, metricId)?.source ==
-      AllowanceSource.purchased) {
-    return null;
-  }
-  final credits = resolvePurchasedCreditsForProvider(snapshot, provider);
+  final credits = resolvePurchasedCreditsForProvider(
+    snapshot,
+    provider,
+    budgetDeclarations: declarations,
+    source: sourcePlanAllowanceFromRingId(metric.id)?.source,
+  );
   if (credits == null || !credits.remaining.isFinite || credits.remaining < 0) {
     return null;
   }
@@ -179,35 +203,17 @@ String? phoneWidgetCreditsSuffix(DashboardSnapshot snapshot, String metricId) =>
   );
 }
 
-AllowanceState? _phoneWidgetAllowance(
-  DashboardSnapshot snapshot,
-  String metricId,
-) {
-  final provider = providerFromRingId(metricId);
-  if (provider == null) {
-    return null;
-  }
-  final stem = 'allowance.$provider.';
-  final allowanceId = metricId.substring(stem.length);
-  for (final account in snapshot.accounts) {
-    if (account.provider != provider) {
-      continue;
-    }
-    for (final allowance in account.allowances) {
-      if (allowance.id == allowanceId) {
-        return allowance;
-      }
-    }
-  }
-  return null;
-}
-
 /// Family accent matching [providerFamilyColor]; neutral grey when no family is
 /// named, which should not happen for a metric the product ships.
 ///
 /// A budget row carries the connection it belongs to, so it takes that family
 /// (`budget.anthropic.platform.month`) rather than a colour of its own.
 int phoneWidgetAccentArgb(String metricId) {
+  if (sourcePlanAllowanceFromRingId(metricId) case final selection?) {
+    return (sourceMetricAccent(selection.source) ??
+            providerFamilyColor(selection.source.wireProvider))
+        .toARGB32();
+  }
   if (metricId == 'allowance.claude.claude-seven-day-fable') {
     return familyClaudeFableColor.toARGB32();
   }

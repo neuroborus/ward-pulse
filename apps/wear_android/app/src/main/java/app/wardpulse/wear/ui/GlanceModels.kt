@@ -137,6 +137,10 @@ private fun remainingPercent(usedPercent: Double): Double =
     100.0 - usedPercent.coerceIn(0.0, 100.0)
 
 internal fun glancePrimaryLabel(ringId: String, label: String): String {
+    sourcePlanAllowanceFromRingId(ringId)?.let {
+        val prefix = "${it.source.label} · "
+        return prefix + label.removePrefix(prefix)
+    }
     val family = glanceFamilyName(ringId) ?: return label
     // Already named: composed by the phone (`Family · Pool`), or a pool name that
     // opens with its own family (`Cursor Models`).
@@ -153,15 +157,16 @@ internal fun glancePrimaryLabel(ringId: String, label: String): String {
     }
 }
 
-internal fun glanceFamilyName(ringId: String): String? = when {
-    ringId.startsWith("budget.") -> "Budget"
-    ringId.startsWith("allowance.codex.") || ringId.contains(".codex.") -> "Codex"
-    ringId.startsWith("allowance.openai.") || ringId.contains(".openai.") -> "OpenAI"
-    ringId.startsWith("allowance.claude.") || ringId.contains(".claude.") -> "Claude"
-    ringId.startsWith("allowance.cursor.") || ringId.contains(".cursor.") -> "Cursor"
-    ringId.startsWith("allowance.mock.") || ringId.contains(".mock.") -> "Mock"
-    else -> null
-}
+internal fun glanceFamilyName(ringId: String): String? =
+    sourcePlanAllowanceFromRingId(ringId)?.source?.label ?: when {
+        ringId.startsWith("budget.") -> "Budget"
+        ringId.startsWith("allowance.codex.") || ringId.contains(".codex.") -> "Codex"
+        ringId.startsWith("allowance.openai.") || ringId.contains(".openai.") -> "OpenAI"
+        ringId.startsWith("allowance.claude.") || ringId.contains(".claude.") -> "Claude"
+        ringId.startsWith("allowance.cursor.") || ringId.contains(".cursor.") -> "Cursor"
+        ringId.startsWith("allowance.mock.") || ringId.contains(".mock.") -> "Mock"
+        else -> null
+    }
 
 private fun glanceSubtitle(
     summary: WatchDashboardSummary,

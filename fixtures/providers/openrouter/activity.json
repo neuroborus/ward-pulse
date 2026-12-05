@@ -1,0 +1,53 @@
+{
+  "data": [
+    {
+      "date": "2024-02-29",
+      "workspace_id": "workspace-example",
+      "model": "example/model-b",
+      "endpoint_id": "example-endpoint",
+      "requests": 0,
+      "prompt_tokens": 0,
+      "completion_tokens": 0
+    },
+    {
+      "date": "2024-02-29",
+      "workspace_id": "workspace-example",
+      "model": "example/model-a",
+      "endpoint_id": "example-endpoint",
+      "prompt_tokens": 5
+    },
+    {
+      "date": "2024-02-29",
+      "workspace_id": "workspace-example",
+      "model": "example/model-a",
+      "endpoint_id": "example-alternate",
+      "requests": 8,
+      "prompt_tokens": 7,
+      "completion_tokens": 3
+    },
+    {
+      "date": "2024-01-31",
+      "workspace_id": "workspace-example",
+      "model": "example/model-a",
+      "endpoint_id": "example-endpoint",
+      "requests": 3,
+      "prompt_tokens": 120,
+      "completion_tokens": 30,
+      "cached_tokens": 40,
+      "reasoning_tokens": 10,
+      "usage": 0.001,
+      "byok_usage_inference": 0.003
+    },
+    {
+      "date": "2024-01-31",
+      "workspace_id": "workspace-example",
+      "model": "example/model-a",
+      "endpoint_id": "example-alternate",
+      "requests": 2,
+      "prompt_tokens": 80,
+      "completion_tokens": 20,
+      "cached_tokens": 10,
+      "reasoning_tokens": 5
+    }
+  ]
+}

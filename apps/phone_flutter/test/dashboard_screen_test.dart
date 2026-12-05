@@ -1,22 +1,238 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ward_pulse_bindings/ward_pulse_bindings.dart'
+    show
+        normalizeDeepSeekPlatformReportJson,
+        normalizeGeminiApiPlatformReportJson;
 import 'package:ward_pulse_phone/app/surface_order.dart';
 import 'package:ward_pulse_phone/app/ward_pulse_theme.dart';
 import 'package:ward_pulse_phone/charts/usage_history_chart.dart';
 import 'package:ward_pulse_phone/dashboard/dashboard_models.dart';
 import 'package:ward_pulse_phone/dashboard/dashboard_screen.dart';
 import 'package:ward_pulse_phone/dashboard/status_pill.dart';
+import 'package:ward_pulse_phone/providers/budget_declarations.dart';
 import 'package:ward_pulse_phone/providers/provider_connection.dart';
 import 'package:ward_pulse_phone/providers/connection_lifecycle.dart';
 import 'package:ward_pulse_phone/providers/connection_rejection_notice.dart';
 
 import 'budget_declarations_test_support.dart';
+import 'selected_data_freshness_test_support.dart';
 
 void main() {
   setUp(injectBudgetDeclarations);
+
+  testWidgets('Google Plan cards take the owning source accent', (
+    tester,
+  ) async {
+    final snapshot = freshnessSnapshot([
+      for (final (source, usedPercent) in [
+        (ProviderConnectionId.googleGeminiAppsPlan, 25.0),
+        (ProviderConnectionId.googleAntigravityPlan, 40.0),
+      ])
+        freshnessAccount(
+          'google',
+          source.storageKey,
+          allowances: [
+            AllowanceState.fromJson({
+              ...freshnessAllowance(
+                'weekly',
+                usedPercent: usedPercent,
+              ).toJson(),
+              'label': 'Weekly',
+            }),
+          ],
+        ),
+    ]);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: DashboardScreen(snapshot: snapshot, onRefresh: _noRefresh),
+        ),
+      ),
+    );
+    expect(find.text('Google'), findsOneWidget);
+    for (final (title, color, remaining) in const [
+      ('Gemini Apps · Weekly', Color(0xFF4086EF), 0.75),
+      ('Antigravity · Weekly', Color(0xFF9F79D9), 0.60),
+    ]) {
+      final progress = tester.widget<LinearProgressIndicator>(
+        find.descendant(
+          of: find.widgetWithText(AllowanceSummaryCard, title),
+          matching: find.byType(LinearProgressIndicator),
+        ),
+      );
+      expect(progress.color, color);
+      expect(progress.value, remaining);
+    }
+  });
+
+  test('wallet amounts group digits at either precision', () {
+    for (final (remaining, exact, label) in [
+      ({'currency': 'CNY', 'minorUnits': -123456}, null, 'CNY -1,234.56'),
+      (null, '-1234.5670', 'CNY -1,234.5670'),
+    ]) {
+      final credit = CreditState.fromJson({
+        'walletCurrency': 'CNY',
+        'remaining': remaining,
+        'remainingExact': exact,
+        'source': 'provider',
+      });
+      expect(credit.walletBalanceLabel, label);
+    }
+  });
+
+  testWidgets('prepaid wallet shows each currency and exact reported amount', (
+    tester,
+  ) async {
+    final at = DateTime.utc(2024, 3);
+    for (final (fixture, label) in [
+      ('balance_zero', 'CNY 0.00'),
+      ('balance_subcent', 'CNY 0.000123450'),
+    ]) {
+      final snapshot = DashboardSnapshot.fromJsonString(
+        normalizeDeepSeekPlatformReportJson(
+          jsonEncode({
+            'accountId': 'deepseek-local',
+            'retrievedAtMicros': at.microsecondsSinceEpoch,
+            'balanceJson':
+                File(
+                  '../../fixtures/providers/deepseek/$fixture.json',
+                ).readAsStringSync(),
+          }),
+        ),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: DashboardScreen(snapshot: snapshot, onRefresh: () async {}),
+          ),
+        ),
+      );
+      expect(find.text('Prepaid wallet'), findsOneWidget);
+      expect(find.text('USD · Balance unavailable'), findsOneWidget);
+      expect(find.text(label), findsOneWidget);
+      expect(find.text('Insufficient funds for API calls'), findsOneWidget);
+      expect(find.byType(UsageHistoryChart), findsNothing);
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+    }
+  });
+
+  testWidgets('Gemini requests require a complete UTC range for a total', (
+    tester,
+  ) async {
+    const fixtures = '../../fixtures/providers/google';
+    final firstPage =
+        File('$fixtures/gemini_monitoring_page_1.json').readAsStringSync();
+    final secondPage =
+        File('$fixtures/gemini_monitoring_page_2.json').readAsStringSync();
+    final refreshedAt = DateTime.utc(2024, 3, 1, 0, 3);
+
+    Future<UsageHistoryChart> showReport(String page) async {
+      final snapshot = DashboardSnapshot.fromJsonString(
+        normalizeGeminiApiPlatformReportJson(
+          jsonEncode({
+            'accountId': 'google-project-local',
+            'projectId': 'project-example',
+            'requestedAtMicros': refreshedAt.microsecondsSinceEpoch,
+            'retrievedAtMicros': refreshedAt.microsecondsSinceEpoch,
+            'pages': [
+              {'responseJson': firstPage},
+              {'pageToken': 'synthetic-page-2', 'responseJson': page},
+            ],
+          }),
+        ),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: DashboardScreen(snapshot: snapshot, onRefresh: () async {}),
+          ),
+        ),
+      );
+      return tester.widget<UsageHistoryChart>(find.byType(UsageHistoryChart));
+    }
+
+    final chart = await showReport(secondPage);
+    expect(chart.buckets, hasLength(30));
+    expect(chart.buckets.first.requests, 11);
+    expect(chart.buckets[1].requests, isNull);
+    expect(chart.buckets.last.requests, 0);
+    expect(chart.showRequests, isTrue);
+    expect(chart.showTokens, isFalse);
+    expect(chart.showCost, isFalse);
+    expect(find.text('No totals'), findsOneWidget);
+    final gapLabel = find.text(
+      'Requests by UTC day · Gaps indicate unavailable data.',
+    );
+    expect(gapLabel, findsOneWidget);
+    expect(find.text('Coverage 2024-01-31 – 2024-02-29 UTC'), findsOneWidget);
+    expect(find.byKey(const ValueKey('model-usage-day')), findsNothing);
+
+    final complete = jsonDecode(secondPage) as Map<String, dynamic>;
+    final series =
+        (complete['timeSeries'] as List<dynamic>).first as Map<String, dynamic>;
+    final points = series['points'] as List<dynamic>;
+    for (final bucket in chart.buckets.where((day) => day.requests == null)) {
+      points.add({
+        'interval': {
+          'startTime': '${formatUtcDay(bucket.startAt)}T00:00:00Z',
+          'endTime': '${formatUtcDay(bucket.endAt)}T00:00:00Z',
+        },
+        'value': {'int64Value': '1'},
+      });
+    }
+    final completeChart = await showReport(jsonEncode(complete));
+    expect(completeChart.buckets.last.requests, 0);
+    expect(find.text('42 requests'), findsOneWidget);
+    expect(find.text('No totals'), findsNothing);
+    expect(gapLabel, findsNothing);
+  });
+
+  testWidgets(
+    'workspace model history preserves unknown counts and shows missing UTC days',
+    (tester) async {
+      final json =
+          jsonDecode(
+                File(
+                  '../../fixtures/snapshots/dashboard_openrouter.json',
+                ).readAsStringSync(),
+              )
+              as Map<String, dynamic>;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: DashboardScreen(
+              snapshot: DashboardSnapshot.fromJson(json),
+              onRefresh: () async {},
+            ),
+          ),
+        ),
+      );
+      final selector = find.byKey(const ValueKey('model-usage-day'));
+      await tester.scrollUntilVisible(selector, 200);
+      await tester.pumpAndSettle();
+      final dropdown = tester.widget<DropdownButton<DateTime>>(selector);
+      expect(dropdown.value, DateTime.utc(2024, 2, 29));
+      expect(find.text('Unknown requests'), findsOneWidget);
+      expect(find.text('Unknown tokens'), findsOneWidget);
+      expect(find.text('0 requests'), findsOneWidget);
+      expect(find.text('0 tokens'), findsOneWidget);
+      expect(find.text('12 tokens'), findsNothing);
+
+      dropdown.onChanged!(DateTime.utc(2024, 2, 28));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<DropdownButton<DateTime>>(selector).value,
+        DateTime.utc(2024, 2, 28),
+      );
+      expect(find.text('Model data unavailable for this day'), findsOneWidget);
+      expect(find.text('example/model-a'), findsNothing);
+    },
+  );
 
   for (final independent in [false, true]) {
     testWidgets(
@@ -730,15 +946,17 @@ void main() {
           '../../fixtures/snapshots/dashboard_today.json',
         ).readAsStringSync(),
       );
-      for (final (used, cap, percent) in <(String?, String?, double?)>[
-        ('1250.25', '5000', 25),
-        ('0', '5000', 0),
-        ('1250.25', null, 25),
-        ('1250.25', '0', null),
-        (null, '5000', 25),
-        ('1250.25', '5000', null),
-        (null, null, null),
-      ]) {
+      for (final (used, cap, percent, legacy)
+          in <(String?, String?, double?, bool)>[
+            ('1250.25', '5000', 25, false),
+            ('0', '5000', 0, false),
+            ('1250.25', null, 25, false),
+            ('1250.25', '0', null, false),
+            (null, '5000', 25, false),
+            ('1250.25', '5000', null, false),
+            (null, null, null, false),
+            ('1250.25', '5000', 25, true),
+          ]) {
         await tester.pumpWidget(
           MaterialApp(
             home: Scaffold(
@@ -750,7 +968,8 @@ void main() {
                     {
                       ...base.primaryAccount!.toJson(),
                       'provider': 'claude',
-                      'connection': 'anthropic.plan',
+                      'connection':
+                          legacy ? 'historical.claude' : 'anthropic.plan',
                       'allowances': [
                         {
                           'id': 'claude-extra-usage',
@@ -769,7 +988,14 @@ void main() {
                           'status': percent == null ? 'unknown' : 'ok',
                         },
                       ],
-                      'buckets': <Object>[],
+                      'buckets': [
+                        if (legacy)
+                          {
+                            'startAt': '2026-10-12T00:00:00Z',
+                            'endAt': '2026-10-13T00:00:00Z',
+                            'requests': 7,
+                          },
+                      ],
                       'modelBreakdown': <Object>[],
                     },
                   ],
@@ -780,7 +1006,7 @@ void main() {
         );
         final card = find.widgetWithText(
           AllowanceSummaryCard,
-          'Claude plan · Extra usage',
+          legacy ? 'Claude · Extra usage' : 'Claude plan · Extra usage',
         );
         Finder text(String value) =>
             find.descendant(of: card, matching: find.text(value));
@@ -814,6 +1040,14 @@ void main() {
             tester.widget<LinearProgressIndicator>(bar).value,
             percent / 100,
           );
+        }
+        if (legacy) {
+          expect(find.text('Claude plan · Extra usage'), findsNothing);
+          expect(find.text('historical.claude'), findsNothing);
+          final chart = tester.widget<UsageHistoryChart>(
+            find.byType(UsageHistoryChart),
+          );
+          expect(chart.buckets.single.requests, 7);
         }
         expect(text('Available balance'), findsNothing);
         expect(text('9,999 credits'), findsNothing);
@@ -856,7 +1090,10 @@ void main() {
                         'connection': 'openai.plan',
                         'allowances': [
                           {
-                            'id': 'claude-extra-usage',
+                            'id':
+                                siblingSource == 'purchased'
+                                    ? 'codex-purchased-credits'
+                                    : 'codex-primary',
                             'label': 'Sibling balance',
                             'source': siblingSource,
                             'usedPercent': 20,
@@ -886,9 +1123,7 @@ void main() {
         );
         if (siblingSource == 'plan') {
           expect(
-            find.text(
-              'Purchased usage: no data reported by other connected plans.',
-            ),
+            find.text('Codex plan · Purchased balance unavailable.'),
             findsOneWidget,
           );
         }
@@ -1311,7 +1546,11 @@ void main() {
         ..['status'] = status
         ..['allowances'] = [
           {
-            'id': '$provider-plan',
+            'id': switch (provider) {
+              'codex' => 'codex-primary',
+              'claude' => 'claude-seven-day',
+              _ => '$provider-plan',
+            },
             'source': 'plan',
             'label': '$provider plan',
             'usedPercent': 50.0,
@@ -1381,6 +1620,49 @@ void main() {
       );
     }
 
+    testWidgets(
+      'a Plan source without windows shows its own unavailable state',
+      (tester) async {
+        final emptyPlan =
+            account('codex')
+              ..['connection'] = ProviderConnections.codexPlan.storageKey
+              ..['allowances'] = <Object>[];
+        final sibling = account('cursor')
+          ..['connection'] = ProviderConnections.cursorPlan.storageKey;
+        await show(tester, snapshotOf([emptyPlan, sibling]));
+        expect(
+          find.text('Codex plan · Plan usage unavailable.'),
+          findsOneWidget,
+        );
+        expect(
+          find.text('Codex plan · Purchased balance unavailable.'),
+          findsOneWidget,
+        );
+        expect(find.text('Cursor plan · cursor plan'), findsOneWidget);
+        expect(find.byType(EmptyAllowanceCard), findsNothing);
+      },
+    );
+
+    testWidgets('an unresolved empty Codex record retains its legacy hint', (
+      tester,
+    ) async {
+      final legacy =
+          account('codex')
+            ..['connection'] = ProviderConnections.openAiPlatform.storageKey
+            ..['allowances'] = <Object>[]
+            ..['credits'] = <Object>[];
+      await show(tester, snapshotOf([legacy]));
+      expect(
+        find.text(
+          'No purchased credits were reported for the connected account.',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Plan usage'), findsNothing);
+      expect(find.text('Codex plan · Plan usage unavailable.'), findsNothing);
+      expect(find.byType(UsageHistoryChart), findsNothing);
+    });
+
     testWidgets('formats singular, plural and unknown model request counts', (
       tester,
     ) async {
@@ -1445,47 +1727,67 @@ void main() {
       ];
       await show(tester, snapshotOf(accounts.reversed.toList()));
 
-      for (final family in ProviderFamily.values) {
+      for (final family in cases.map((entry) => entry.$1.provider).toSet()) {
         expect(find.text(providerFamilyLabel(family)), findsOneWidget);
       }
       expect(find.byType(Badge), findsNothing);
       final charts = tester.widgetList<UsageHistoryChart>(
         find.byType(UsageHistoryChart),
       );
-      expect(charts, hasLength(6));
+      expect(charts, hasLength(4));
       // No cross-source buckets, even when both accounts have the same kind.
       expect(charts.map((chart) => chart.buckets.single.requests), [
-        13,
-        14,
-        15,
-        16,
-        11,
-        12,
+        14, // Anthropic Platform
+        16, // Cursor Platform
+        11, // Codex Plan
+        12, // OpenAI Platform
       ]);
-      for (final (index, (_, _, title)) in cases.indexed) {
+      for (final (index, (connection, _, title)) in cases.indexed) {
+        final declaration =
+            shippedBudgetDeclarations.forSource(connection.storageKey)!;
         final caption = find.text(title);
-        final chart = tester.widget<UsageHistoryChart>(
-          find.widgetWithText(UsageHistoryChart, '$title · Usage history'),
+        final chartFinder = find.widgetWithText(
+          UsageHistoryChart,
+          '$title · Usage history',
         );
-        expect(chart.buckets.single.requests, 11 + index);
         final modelTitle = find.text('$title · Model usage');
         final model = find.text('model-$index');
         final history = find.text('${11 + index} requests');
         expect(caption, findsOneWidget);
+        if (declaration.supportsUsageHistory) {
+          expect(
+            tester
+                .widget<UsageHistoryChart>(chartFinder)
+                .buckets
+                .single
+                .requests,
+            11 + index,
+          );
+          expect(
+            tester.getTopLeft(caption).dy,
+            lessThan(tester.getTopLeft(chartFinder).dy),
+          );
+        } else {
+          expect(chartFinder, findsNothing);
+        }
+        expect(
+          history,
+          declaration.supportsRequests ? findsOneWidget : findsNothing,
+        );
+        if (!declaration.supportsModelBreakdown) {
+          expect(model, findsNothing);
+          expect(modelTitle, findsNothing);
+          continue;
+        }
         expect(model, findsOneWidget);
         expect(modelTitle, findsOneWidget);
-        expect(history, findsOneWidget);
         final panel = find.ancestor(of: model, matching: find.byType(Card));
         expect(
           find.descendant(of: panel, matching: find.textContaining('model-')),
           findsOneWidget,
         );
         expect(
-          tester.getTopLeft(caption).dy,
-          lessThan(tester.getTopLeft(history).dy),
-        );
-        expect(
-          tester.getTopLeft(history).dy,
+          tester.getTopLeft(chartFinder).dy,
           lessThan(tester.getTopLeft(modelTitle).dy),
         );
         expect(
@@ -1582,20 +1884,28 @@ void main() {
                 ..['connection'] = planConnection.storageKey
                 ..['allowances'] = [
                   {
-                    'id': 'included',
+                    'id': switch (planProvider) {
+                      'codex' => 'codex-primary',
+                      'claude' => 'claude-seven-day',
+                      _ => 'cursor-plan',
+                    },
                     'source': 'plan',
                     'label': 'Included window',
                     'usedPercent': 40.0,
                     'resetsAt': '2026-10-14T00:00:00Z',
                     'status': 'ok',
                   },
-                  {
-                    'id': 'prepaid',
-                    'source': 'purchased',
-                    'label': 'Prepaid balance',
-                    'remaining': {'value': '320', 'unit': 'credits'},
-                    'status': 'ok',
-                  },
+                  if (planProvider != 'claude')
+                    {
+                      'id':
+                          planProvider == 'codex'
+                              ? 'codex-purchased-credits'
+                              : 'cursor-on-demand',
+                      'source': 'purchased',
+                      'label': 'Prepaid balance',
+                      'remaining': {'value': '320', 'unit': 'credits'},
+                      'status': 'ok',
+                    },
                   if (planProvider == 'claude')
                     {
                       'id': 'claude-extra-usage',
@@ -1658,7 +1968,8 @@ void main() {
             expect(inPeriod('month', 'Local cap: USD 500.00'), findsOneWidget);
             expect(
               tester
-                  .widget<UsageHistoryChart>(find.byType(UsageHistoryChart))
+                  .widgetList<UsageHistoryChart>(find.byType(UsageHistoryChart))
+                  .singleWhere((chart) => chart.showCost)
                   .buckets
                   .single
                   .cost
@@ -1698,11 +2009,12 @@ void main() {
               ),
               todayDeclared ? findsNothing : findsOneWidget,
             );
-            expect(find.text('320 credits'), findsOneWidget);
             expect(find.text('60% left'), findsOneWidget);
             if (planProvider == 'claude') {
               expect(find.text('12.5 credits used this month'), findsOneWidget);
               expect(find.text('Monthly cap: 50 credits'), findsOneWidget);
+            } else {
+              expect(find.text('320 credits'), findsOneWidget);
             }
             final rows = [
               for (final name in declared) tester.getRect(period(name)),
@@ -1846,12 +2158,24 @@ void main() {
     testWidgets('keeps meters and history separate within a connection', (
       tester,
     ) async {
+      BudgetDeclarations.debugOverride = budgetDeclarationsWith({
+        ProviderConnections.claudePlan.storageKey: BudgetDeclaration(
+          periods: const [],
+          spendCoverage: BudgetSpendCoverage.currentDay,
+          planAllowanceIds: claudePlanIds,
+          purchasedAllowanceIds: claudePurchasedIds,
+          supportsUsageBuckets: true,
+          supportsRequests: true,
+          supportsUsageModelBreakdown: true,
+        ),
+      });
       final accounts = [account('claude'), account('claude')];
       for (final (index, data) in accounts.indexed) {
         data['accountId'] = 'source-$index';
         data['connection'] = ProviderConnections.claudePlan.storageKey;
         final meter =
             (data['allowances'] as List).single as Map<String, dynamic>;
+        meter['id'] = 'claude-extra-usage';
         meter['source'] = 'purchased';
         meter['usedPercent'] = null;
         meter['remaining'] = {
@@ -1920,7 +2244,7 @@ void main() {
       expect(find.byType(Badge), findsNothing);
     });
 
-    testWidgets('retains fallback accounts and omits empty histories', (
+    testWidgets('retains fallback data and shows declared empty histories', (
       tester,
     ) async {
       final mock = account('mock', status: 'stale');
@@ -1935,15 +2259,16 @@ void main() {
 
       expect(find.text('Mock'), findsOneWidget);
       expect(find.text('other'), findsOneWidget);
-      expect(find.text('Mock · mock plan'), findsOneWidget);
+      expect(find.text('Mock · mock plan'), findsNothing);
       expect(find.text('other · Model usage'), findsOneWidget);
       expect(
-        tester.widget<UsageHistoryChart>(find.byType(UsageHistoryChart)).title,
-        'other · Usage history',
+        find.widgetWithText(UsageHistoryChart, 'other · Usage history'),
+        findsOneWidget,
       );
       expect(find.text('fallback-model'), findsOneWidget);
       expect(find.text('Cursor'), findsOneWidget);
-      expect(find.byType(UsageHistoryChart), findsOneWidget);
+      expect(find.byType(UsageHistoryChart), findsNWidgets(2));
+      expect(find.text('No usage history'), findsOneWidget);
       expect(dashboardProblems(snapshotOf([mock, other])).first, 'mock');
     });
 
@@ -2012,7 +2337,7 @@ void main() {
         final cards = plan['allowances'] as List;
         cards.add({
           ...cards.single as Map<String, dynamic>,
-          'id': 'second-card',
+          'id': 'codex-secondary',
         });
         final failed =
             account('openai', status: 'error')
@@ -2057,7 +2382,7 @@ void main() {
           ),
           findsOneWidget,
         );
-        expect(find.byType(UsageHistoryChart), findsOneWidget);
+        expect(find.byType(UsageHistoryChart), findsNWidgets(2));
         expect(
           find.textContaining('${failure.connectionLabel}: Access denied'),
           findsOneWidget,
@@ -2071,7 +2396,8 @@ void main() {
           snapshotOf([failed]).withReportingOutcomes([failure]),
         );
         expect(find.text('OpenAI'), findsOneWidget);
-        expect(find.byType(UsageHistoryChart), findsNothing);
+        expect(find.byType(UsageHistoryChart), findsOneWidget);
+        expect(find.text('No usage history'), findsOneWidget);
         expect(dashboardProblems(snapshotOf([failed])).sections, 1);
       },
     );
@@ -2093,7 +2419,7 @@ void main() {
             final cards = plan['allowances'] as List;
             cards.add({
               ...cards.single as Map<String, dynamic>,
-              'id': 'codex-weekly',
+              'id': 'weekly-primary',
               'label': 'Weekly plan',
             });
             final platform =

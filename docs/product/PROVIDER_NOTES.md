@@ -12,6 +12,8 @@ Provider integrations should be added one at a time. The initial implementation 
 
 The order can change when API access, account type, or reporting endpoints make another provider a better first real integration.
 
+[Provider reporting](PROVIDER_REPORTING.md) owns implemented OpenRouter, Google and DeepSeek contracts and pending checks. See the [candidate research](PROVIDER_CANDIDATES.md) for first-party evidence and test costs.
+
 ## Integration Contract
 
 Each provider should document:
@@ -31,11 +33,10 @@ Platform code owns transport, TLS, background scheduling, secure credential retr
 
 ### Family, source and compatibility identity
 
-`ProviderFamily`, `ConnectionKind` and `ProviderConnectionId` in
-`core/ward-pulse-core/src/model/identity.rs` mirror the phone family/kind pair.
-`ProviderSource` distinguishes a known connection, synthetic Mock and unresolved legacy origin.
-The private Serde boundary retains each original provider tag and optional connection;
-family/source fields are internal and introduce no schema or persisted encoding change.
+The Rust and Dart `ProviderConnectionId` enums name exact reporting sources. Each entry
+declares its family, kind, storage key and wire token. Family and kind alone do not identify
+a source. `ProviderSource` distinguishes a known source, synthetic Mock and an unresolved
+record. The Serde boundary retains the original provider tag and optional connection key.
 
 | Family | Source | Connection | Encoded provider |
 | --- | --- | --- | --- |
@@ -46,19 +47,21 @@ family/source fields are internal and introduce no schema or persisted encoding 
 | Cursor | Plan | `cursor.plan` | `cursor` |
 | Cursor | Team reporting | `cursor.platform` | `cursor` |
 
-Old account records need no source. Connectionless OpenAI/Codex snapshots retain their historical
-source distinction, while Claude/Cursor stay unresolved. Omitted/null connections keep the
-existing omission behavior. Unknown explicit keys and mismatched tag/key pairs round-trip
-without becoming a known source. Alert lookup prefers an explicit key; otherwise the legacy
-openai/codex/claude/cursor/mock fallback remains respectively `openai.platform`, `openai.plan`,
-`anthropic.plan`, `cursor.plan`, `mock.plan`. That fallback does not establish origin.
+Old account records need no source. Connectionless OpenAI/Codex snapshots still resolve,
+while Claude/Cursor stay unresolved. Omitted/null connections keep the existing omission
+behavior. Unknown explicit keys and mismatched tag/key pairs round-trip without resolving.
+New tokens need an exact matching key for lifecycle ownership and alert routing. Plan
+recovery also requires a history owner bound to that source. Legacy unowned recovery stays valid.
+Legacy alerts retain their explicit key or the historical `openai.platform`, `openai.plan`,
+`anthropic.plan`, `cursor.plan`, and `mock.plan` fallbacks for their respective tokens.
+A mismatched legacy tag cannot address a new source.
 
 Account IDs, credential/session keys, authorization, `HistoryOwner` and currentness remain
-independent. Family grouping grants no sibling access. Cache ownership still requires both
-the exact connection and legacy provider token. Alert-condition provider tokens and canonical
-key JSON, consumed markers, recovery ownership and remembered necessary constraints remain
-unchanged. FFI names, envelopes and string allocation ownership, phone labels and selections,
-ring/metric IDs and Wear schema version 9 are unchanged.
+independent. Family grouping grants no sibling access. A cache requires the exact source
+key and wire token. Existing condition keys, consumed markers, recovery ownership, ring IDs
+and Wear v9/v10 receipts retain their encodings. FFI keeps its entry points, envelopes and
+string allocation ownership. [Provider reporting](PROVIDER_REPORTING.md#source-registration) lists
+reserved keys and registration.
 
 `connection_capabilities` in `core/ward-pulse-providers/src/lib.rs` selects source-owned
 descriptors from the family `plan.rs` and `platform.rs` modules, with no family union.
@@ -67,10 +70,9 @@ model breakdown. Codex plan supports credits and daily token activity without Pl
 or requests. Claude and Cursor plans support allowances/credits without reporting buckets,
 tokens, requests or cost. Anthropic reporting supports cost, tokens, daily/hourly usage,
 daily cost, usage model and workspace breakdowns, without credits or requests. Cursor Team
-supports cost, requests and daily usage/cost without plan credits or tokens. Optional missing
-values do not disable supported descriptors. Synthetic Mock capabilities remain separate.
-`guidance` in `core/ward-pulse-providers/src/poll.rs` uses the shared connection identity,
-preserving each floor and the non-clamping Cursor Team freshness note.
+supports cost, requests and daily usage/cost without plan credits or tokens. One adapter
+registration supplies capabilities and optional polling guidance. Automatic polling uses
+the effective live phone routes and declared floors. Cursor Team's freshness note stays non-clamping.
 
 Existing normalization and tests live under `openai/{plan,platform}.rs`,
 `anthropic/{plan,platform}.rs` and `cursor/{plan,platform}.rs` in
@@ -173,13 +175,19 @@ unit there.
 
 ## Capability-adaptive presentation
 
-The dashboard renders only the metrics that the currently connected providers can report. The
-per-provider capability tables below are the source of truth for what each connection contributes.
-
-- A metric no connected provider supports is hidden, not rendered as a placeholder. One row keeps a
-  `?` affordance that names the connection to add and deep-links to Providers.
-- `Unknown` is reserved for transient provider state: a connection that has not synced yet or whose
-  last sync failed. It stays on the status indicator rather than on values.
+- For a bound source, the registered adapter declaration establishes eligibility. It identifies supported history,
+  models, budget periods and allowance kinds and IDs for presentation, selection and local thresholds. A recognized
+  source with no adapter has no eligible metrics or thresholds. Reports supply current readings and establish observed
+  windows. Supported sections and editors stay visible when readings are unavailable. Unsupported metrics have no
+  active editor or slot. Saved rules and choices retain their values while inactive, and saved inactive choices remain
+  removable in Widget and Watchface. Unresolved legacy records keep their historical display fallback and applicable
+  legacy alert routing. The `?` affordance opens Providers.
+- Plan reports establish which windows or pools are present. A missing percentage stays unknown.
+  When Cursor reports an enabled included Plan, a reported percentage for either pool establishes both split IDs.
+  If neither pool has a reported percentage, the combined `cursor-plan` meter shows a coherent aggregate when available
+  and stays unknown otherwise. Aggregate usage belongs to the combined meter. Saved selections resume under the same IDs
+  when readings return. Claude scoped windows and Codex additional limits require their own report evidence.
+  Legacy unresolved accounts retain their reported details without obtaining declarations from a sibling.
 - With no connections configured, the dashboard shows a single "Connect a provider" call to action.
   Saved alert rules or local limits leave this deliberately idle dashboard and its watch summary
   healthy. They supply neither reporting data nor evidence of successful sync; genuinely Unknown,
@@ -189,9 +197,9 @@ per-provider capability tables below are the source of truth for what each conne
   declare Today, Week and Month including the current day; Anthropic Organization declares
   Week and Month through the last completed UTC day; Plan sources declare none. A
   completed-day snapshot carries its exclusive coverage end as `budgetCoverageEndExclusive`;
-  current-day snapshots omit it. `ward_pulse_budget_declarations_result_json` exports the
-  declarations by connection storage key, including `mock.plan`, and the Dart bindings read
-  them with `loadBudgetDeclarationsJson`. Undeclared periods are unavailable, never zero.
+  current-day snapshots omit it. `ward_pulse_budget_declarations_result_json` keeps the
+  budget envelope and fields and exports the additional capabilities by storage key, including
+  `mock.plan`. The Dart bindings read it with `loadBudgetDeclarationsJson`.
 - Debug **Mock data** loads a seeded multi-provider demo (OpenAI, Codex, Claude plan + platform,
   Cursor plan + platform) so the full dashboard stays reviewable without live credentials.
   Toggling Mock data or refreshing manually reshuffles utilization. Automatic sync keeps the
@@ -216,7 +224,8 @@ comments, and are the single source of truth for cadence:
 - one global refresh slider from 5 to 60 minutes (strictest hard floor rounded up), segmented as
   5–15 by 1 minute, 15–30 by 5, and 30–60 by 10, so a single global cadence already satisfies
   every per-connection floor;
-- `effective_interval = max(user_setting, provider_minimum)` per connection;
+- `effective_interval = max(user_setting, provider_minimum)` for enabled automatic routes;
+  a foreground-only adapter can declare metrics without automatic cadence;
 - automatic starts share a durable native admission anchor across foreground and headless
   engines. Startup, timer and periodic work use the current slider preference after queued
   ownership is obtained. Failed admitted attempts consume spacing. Denied claims record no
@@ -250,7 +259,7 @@ a running agent.
 
 ## Connection grouping
 
-Every family on the **Providers** tab is one section. Supported connection kinds are:
+The **Providers** tab groups registered rows by family, with Plan above Platform. Supported kinds are:
 
 - `plan`: subscription or allowance reads (Codex device-code OAuth; Claude Code PKCE OAuth
   with authorization-code paste from the callback page; Cursor dashboard WebView sign-in that
@@ -736,15 +745,18 @@ usage are separate from dashboard plan reporting and Team reporting. Providers o
 WebView to the Cursor dashboard; after sign-in the phone captures the
 `WorkosCursorSessionToken` cookie (Advanced paste remains for the same value), stores it
 securely, and calls `GET /api/usage-summary`, normalizing included plan pools and on-demand
-meters into allowances. When the payload includes `autoPercentUsed` / `apiPercentUsed`, WardPulse
-shows **Cursor Models** and **Other Models** as separate plan bars (same as the Cursor usage UI)
-on the phone and as selectable watch rings. Purchased on-demand usage is phone-only (and may
-alert **only** with a user-configured threshold on Providers); it is not a ring. Older combined-only payloads keep a single Plan
-usage bar. Selected known exhausted pools remain on the watch as 0% left with empty grey
-tracks; unknown or unavailable pools are not fabricated as zero.
+meters into allowances. When the report contains an enabled included Plan, a percentage
+for either `autoPercentUsed` or `apiPercentUsed` establishes the split into **Cursor Models**
+(`cursor-plan-models`) and **Other Models** (`cursor-plan-other`) on the phone and in the
+watch choices. Keep both IDs when one reading is unavailable. If neither pool has a
+reported percentage, keep the combined **Plan usage** meter (`cursor-plan`) with a coherent
+aggregate when available. It stays unknown otherwise. Aggregate usage belongs to the
+combined meter. Purchased on-demand usage stays on the phone and can alert through a
+user-configured threshold on Providers. Selected known exhausted pools keep their watch
+rows with 0% left and empty grey tracks. Unavailable pool readings stay unknown.
 
 Recovery descriptors for the qualified two-pool shape each require only that pool. A partial
-split remains incomplete for its reported targets. The combined shape requires its one
+split retains both window IDs and leaves recovery incomplete. The combined shape requires its one
 aggregate allowance; disagreement about exhaustion between its combined percentage and
 amount-derived percentage leaves that target incomplete. Purchased capacity supplies no Plan-recovery permission. These
 relationships are adapter evidence, not provider-name policy in the shared core.

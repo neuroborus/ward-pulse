@@ -4,6 +4,7 @@ import '../providers/connection_lifecycle.dart';
 import '../providers/provider_connection.dart';
 import '../settings/recovery_notification_preferences.dart';
 import '../sync/data_mode.dart';
+import '../sync/foreground_activity.dart';
 import 'dashboard_models.dart';
 
 final class CapturedConnectionCache {
@@ -74,7 +75,8 @@ final class ConnectionCacheRecord {
 
 enum SnapshotWriteStatus { stored, older, storageFailure, superseded }
 
-typedef SnapshotWriteResult = ({SnapshotWriteStatus status, int? minimumEra});
+typedef SnapshotWriteResult =
+    ({SnapshotWriteStatus status, int? minimumEra, String? rowId});
 
 /// The native state [snapshot]'s selection depends on, as `validAll`
 /// arguments: each connection's credential version and cache ordering. A
@@ -133,17 +135,20 @@ Future<bool> validateSnapshotSelection(
     versions[outcome.connection.storageKey] = version.values;
   }
   for (final account in snapshot.accounts) {
-    final values = versions[account.connection];
+    final connection = account.lifecycleConnection;
+    if (connection == null &&
+        (account.historyOwner != null ||
+            versions.containsKey(account.connection))) {
+      return false;
+    }
+    final values = versions[connection];
     if (values != null && CredentialVersion(values).isAbsent) return false;
     // Cacheless reports can carry a credential version without a history owner.
     if (allowUnstampedAccounts && account.historyOwner == null) continue;
     final owner =
-        values == null || account.connection == null
+        values == null || connection == null
             ? null
-            : HistoryOwner.fromVersion(
-              account.connection!,
-              CredentialVersion(values),
-            );
+            : HistoryOwner.fromVersion(connection, CredentialVersion(values));
     if (account.historyOwner != owner) return false;
   }
   if (snapshot.snapshotOrdering.values.any(
@@ -179,6 +184,36 @@ final class ConnectionSnapshotCache {
   final String connection;
   final Future<CredentialVersion?> Function() _readCredentialVersion;
   final ConnectionCachePlatform _platform;
+  ConnectionCacheRecord? _foregroundReport;
+
+  /// Shares the accepted report with cache-only loads when a write did not stick.
+  void retainForegroundReport(DashboardSnapshot snapshot) {
+    final order = snapshot.snapshotOrdering[connection];
+    final payload = order?.payload;
+    final observation = order?.cacheObservation;
+    _foregroundReport =
+        payload == null || observation == null || order?.confirmedRowId != null
+            ? null
+            : ConnectionCacheRecord(
+              snapshot,
+              era: payload.era,
+              cacheObservation: observation,
+            );
+  }
+
+  ConnectionCacheRecord? foregroundReportFor(CapturedConnectionCache? capture) {
+    final report = _foregroundReport;
+    final version = report?.snapshot.connectionVersions[connection];
+    if (report == null ||
+        version == null ||
+        capture == null ||
+        capture.version?.sameCache(CredentialVersion(version)) != true ||
+        report.cacheObservation != capture.observation ||
+        !report.isEligible(capture.minimumEra)) {
+      return null;
+    }
+    return report;
+  }
 
   Future<Object?> _invoke(
     String method,
@@ -201,12 +236,15 @@ final class ConnectionSnapshotCache {
   Future<bool> validSnapshot(DashboardSnapshot snapshot) =>
       validateSnapshotSelection(snapshot, _platform);
 
-  bool owns(DashboardSnapshot snapshot) => snapshot.accounts.every(
-    (account) =>
-        account.connection == connection && account.provider == _provider,
-  );
-  String get _provider =>
-      ProviderConnectionId.fromStorageKey(connection)?.legacyProvider ?? '';
+  bool owns(DashboardSnapshot snapshot) {
+    final source = ProviderConnectionId.fromStorageKey(connection);
+    return source != null &&
+        snapshot.accounts.every(
+          (account) =>
+              account.connection == connection && account.source == source,
+        );
+  }
+
   DashboardSnapshot parse(String encoded) {
     final json = jsonDecode(encoded);
     _validate(json);
@@ -239,6 +277,7 @@ final class ConnectionSnapshotCache {
           (item is! String || !RegExp(r'^[A-Z]{3}$').hasMatch(item)))
         throw const FormatException('Invalid cached currency.');
       if (key == 'minorUnits' &&
+          item is! int &&
           (item is! num || !item.isFinite || item != item.truncateToDouble()))
         throw const FormatException('Invalid cached money.');
       if (key == 'windowMinutes' && item != null && (item is! num || item < 1))
@@ -310,6 +349,7 @@ final class ConnectionSnapshotCache {
     String? order;
     String? rowId;
     bool? nativeValid;
+    var stale = false;
     var legacyTimestamp = true;
     try {
       final reply = await _invoke('readSnapshot', version, {
@@ -323,6 +363,7 @@ final class ConnectionSnapshotCache {
         era = reply['era'] as int?;
         order = reply['order'] as String?;
         rowId = reply['rowId'] as String?;
+        stale = reply['stale'] == true;
         legacyTimestamp = reply['legacyTimestamp'] == true;
       } else {
         encoded = reply as String?;
@@ -378,7 +419,7 @@ final class ConnectionSnapshotCache {
       }
       return result(
         ConnectionCacheRecord(
-          stamp(snapshot, version),
+          stamp(stale ? snapshot.withStaleStatus() : snapshot, version),
           era: era,
           confirmed: true,
           rowId: rowId,
@@ -409,14 +450,19 @@ final class ConnectionSnapshotCache {
     DashboardSnapshot snapshot,
     CredentialVersion version, {
     ConnectionFetchStamp? fetchStamp,
+    ForegroundActivityProof? activity,
+    bool requireSelection = false,
   }) async {
     if (!owns(snapshot))
       throw const FormatException('Invalid connection snapshot.');
     snapshot = stamp(snapshot, version);
     try {
+      if (activity != null) await activity.confirm();
       final reply = await _invoke('writeSnapshot', version, {
         'ordered': true,
         if (fetchStamp != null) 'stamp': fetchStamp.token,
+        if (activity != null) 'activityTicket': activity.ticket,
+        if (requireSelection) 'requireSelection': true,
         'snapshot':
             connection == 'cursor.platform'
                 ? jsonEncode({
@@ -427,9 +473,13 @@ final class ConnectionSnapshotCache {
         'generatedAt': snapshot.generatedAt.microsecondsSinceEpoch,
       });
       if (reply is Map) {
+        if (reply['activityRetired'] == true) {
+          throw const ForegroundActivityRetired();
+        }
         return (
           status: SnapshotWriteStatus.values.byName(reply['status'] as String),
           minimumEra: reply['minimumEra'] as int?,
+          rowId: reply['rowId'] as String?,
         );
       }
       return (
@@ -438,10 +488,39 @@ final class ConnectionSnapshotCache {
                 ? SnapshotWriteStatus.stored
                 : SnapshotWriteStatus.older,
         minimumEra: null,
+        rowId: null,
       );
+    } on ForegroundActivityRetired {
+      rethrow;
     } catch (_) {
       /* A live response remains usable when payload persistence fails. */
-      return (status: SnapshotWriteStatus.storageFailure, minimumEra: null);
+      return (
+        status: SnapshotWriteStatus.storageFailure,
+        minimumEra: null,
+        rowId: null,
+      );
+    }
+  }
+
+  Future<void> markStale({
+    required ConnectionFetchStamp fetchStamp,
+    required ForegroundActivityProof activity,
+    required String retainedRow,
+  }) async {
+    await activity.confirm();
+    final Object? admitted;
+    try {
+      admitted = await _invoke('markSnapshotStale', fetchStamp.version, {
+        'stamp': fetchStamp.token,
+        'activityTicket': activity.ticket,
+        'retainedRow': retainedRow,
+      });
+    } catch (_) {
+      // The reporting failure still qualifies the already captured fallback.
+      return;
+    }
+    if (admitted == false) {
+      throw const ForegroundActivityRetired();
     }
   }
 

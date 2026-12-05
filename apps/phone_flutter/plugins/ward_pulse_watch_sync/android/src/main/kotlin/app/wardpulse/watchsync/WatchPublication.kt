@@ -20,6 +20,7 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 
 /**
@@ -41,6 +42,28 @@ data class WatchPublication(
     val retired: Boolean = false,
 ) {
     internal fun proof(): SelectionProof? = selection?.let { SelectionProof(JSONObject(it).toMap()) }
+
+    /** Keeps the age of an unchanged Live projection when there is no report time. */
+    internal fun withPreviousReadingTime(previous: WatchPublication?): WatchPublication {
+        if (previous == null || previous.placeholder || installId == null || installId != previous.installId ||
+            generation != previous.generation
+        ) return this
+
+        return try {
+            val oldBody = JSONObject(previous.payload)
+            val body = JSONObject(payload)
+            val previousTime = oldBody.opt("generatedAt") as? String ?: return this
+            val publicationFields = listOf("generatedAt", "manualRefreshAllowed", "manualRefreshAvailableAt")
+            if (body.toMap() - publicationFields != oldBody.toMap() - publicationFields) return this
+
+            copy(
+                payload = body.put("generatedAt", previousTime).toString(),
+                summary = summary?.let { JSONObject(it).put("generatedAt", previousTime).toString() },
+            )
+        } catch (_: JSONException) {
+            this
+        }
+    }
 }
 
 /**
@@ -75,9 +98,10 @@ class WatchPublicationStore(private val preferences: SharedPreferences) {
     /** The newest order this install published; a new process allocates above it. */
     fun lastSequence(): Long = synchronized(monitor) { preferences.getLong(SEQUENCE, 0L) }
 
-    fun write(publication: WatchPublication): Boolean = synchronized(monitor) {
+    fun write(publication: WatchPublication, retainReadingTime: Boolean = false): Boolean = synchronized(monitor) {
         val previous = read()
-        if (commit(publication)) return true
+        val desired = if (retainReadingTime) publication.withPreviousReadingTime(previous) else publication
+        if (commit(desired)) return true
         // Best effort on disk; memory takes the previous item even when this commit fails too.
         if (previous == null) preferences.edit().clear().commit() else commit(previous)
         false
@@ -272,11 +296,18 @@ class WatchPublisher(
      * or with [WatchSummarySupersededException] when its input was retired before the write or a
      * newer submission replaced it before its put started. A put in flight settles first.
      */
-    fun submit(context: Context, publication: WatchPublication, settled: (Exception?) -> Unit) {
+    fun submit(
+        context: Context,
+        publication: WatchPublication,
+        retainReadingTime: Boolean = false,
+        settled: (Exception?) -> Unit,
+    ) {
         val appContext = context.applicationContext
         val store = storeFor(appContext)
         val written = try {
-            engineFor(appContext).commitWatchSummary(publication.sequence) { store.write(publication) }
+            engineFor(appContext).commitWatchSummary(publication.sequence) {
+                store.write(publication, retainReadingTime)
+            }
         } catch (error: RuntimeException) {
             settled(error)
             return

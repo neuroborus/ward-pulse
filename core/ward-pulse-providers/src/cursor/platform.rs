@@ -16,16 +16,23 @@ use ward_pulse_core::model::{
 };
 use ward_pulse_core::time::DateTimeUtc;
 
-use crate::{BucketCapabilities, BudgetSpendCoverage, ProviderCapabilities};
+use crate::{BucketCapabilities, BudgetSpendCoverage, ProviderCapabilities, PurchasedAllowance};
 
 pub(crate) const CAPABILITIES: ProviderCapabilities = ProviderCapabilities {
     supports_cost: true,
     supports_tokens: false,
     supports_requests: true,
     supports_credits: false,
+    supports_prepaid_wallet: false,
+    phone_daily_count_allowance_id: None,
+    supports_plan_allowances: false,
+    plan_allowance_ids: &[],
+    purchased_allowance_ids: &[],
+    purchased_allowance: PurchasedAllowance::None,
     usage_buckets: BucketCapabilities::DAILY,
     cost_buckets: BucketCapabilities::DAILY,
     supports_usage_model_breakdown: false,
+    supports_dated_model_history: false,
     supports_cost_model_breakdown: false,
     supports_workspace_breakdown: false,
     supports_active_agents: false,
@@ -141,6 +148,7 @@ pub fn cursor_platform_snapshot_from_report_json(
                 output_tokens: None,
                 cached_tokens: None,
                 total_tokens: None,
+                token_total_unavailable: false,
                 requests,
                 model: None,
                 project: None,
@@ -153,12 +161,13 @@ pub fn cursor_platform_snapshot_from_report_json(
         generated_at: report.generated_at.clone(),
         provider_snapshot: ProviderSnapshot {
             account_id: report.account_id,
-            source: ProviderSource::connection(ProviderConnectionId::CURSOR_PLATFORM),
+            source: ProviderSource::connection(ProviderConnectionId::CursorPlatform),
             history_owner: None,
             status,
             today: calculate_budget_state(BudgetPeriod::Today, spend[0].clone(), None, None),
             week: calculate_budget_state(BudgetPeriod::Week, spend[1].clone(), None, None),
             month: calculate_budget_state(BudgetPeriod::Month, spend[2].clone(), None, None),
+            api_funds_available: None,
             credits: Vec::new(),
             allowances: Vec::new(),
             buckets,
@@ -166,6 +175,7 @@ pub fn cursor_platform_snapshot_from_report_json(
             last_successful_sync_at: Some(report.generated_at),
             last_error,
             budget_coverage_end_exclusive: None,
+            usage_coverage: None,
         },
     })
 }

@@ -83,16 +83,15 @@ bool _isSelectable(MetricConnectionGroup group) {
 
 /// Which heading and sub-heading a metric belongs under.
 ///
-/// Both kinds of row resolve to the same connection: an allowance names its
-/// provider (`allowance.codex.…`), a budget names the connection itself
-/// (`budget.openai.plan.…`), and those are one and the same subscription. They
-/// are listed together, or a reader sees one connection twice under two names.
+/// Source-owned Plan windows and budgets name their connection directly.
+/// Legacy allowance IDs retain their historical provider-to-connection mapping.
 ({MetricKind kind, String id, String title}) metricConnectionOf(
   String metricId,
 ) {
   final provider = providerFromRingId(metricId);
   final connection =
       connectionFromBudgetRingId(metricId) ??
+      sourcePlanAllowanceFromRingId(metricId)?.source ??
       _connectionOfAllowanceProvider(provider);
   if (connection == null) {
     // A provider this build does not know yet: name it, and do not file it
@@ -138,11 +137,9 @@ ProviderConnectionId? _connectionOfAllowanceProvider(String? provider) {
 String _connectionHeading(ProviderConnectionId connection) {
   return switch (connection.kind) {
     ConnectionKind.platform => providerFamilyLabel(connection.provider),
-    ConnectionKind.plan => switch (connection.provider) {
-      ProviderFamily.openai => 'Codex',
-      ProviderFamily.anthropic => 'Claude',
-      ProviderFamily.cursor => 'Cursor',
-    },
+    ConnectionKind.plan =>
+      connection.planProductLabel ??
+          providerDisplayLabel(connection.wireProvider),
   };
 }
 
@@ -154,6 +151,7 @@ String _connectionHeading(ProviderConnectionId connection) {
 /// collapsed Claude slot reads `Claude plan`, and shortening it to its current
 /// window would name a window the slot does not promise to keep.
 String metricRowTitle(WatchRingMetric metric) {
+  if (sourcePlanAllowanceFromRingId(metric.id) != null) return metric.label;
   const separator = ' · ';
   final title = metric.catalogTitle;
   final cut = title.lastIndexOf(separator);

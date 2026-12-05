@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ward_pulse_phone/dashboard/dashboard_models.dart';
 import 'package:ward_pulse_phone/dashboard/provider_status_color.dart';
+import 'package:ward_pulse_phone/providers/budget_declarations.dart';
 import 'package:ward_pulse_phone/providers/provider_connection.dart';
 import 'package:ward_pulse_phone/widget/phone_widget_payload.dart';
 import 'package:ward_pulse_phone/widget/phone_widget_preferences.dart';
@@ -210,7 +211,11 @@ void main() {
       'anthropic.plan',
       allowances: [
         freshnessAllowance('claude-five-hour'),
-        freshnessAllowance('credits', purchased: true, remaining: '5'),
+        freshnessAllowance(
+          'claude-extra-usage',
+          purchased: true,
+          remaining: '5',
+        ),
       ],
     );
     const choice = PhoneWidgetPreferences(
@@ -221,7 +226,7 @@ void main() {
       bool unlimited = false,
     }) => freshnessAccount(
       'claude',
-      'anthropic.platform',
+      'historical.claude',
       status: ProviderStatus.stale,
       allowances: [
         freshnessAllowance(
@@ -262,6 +267,62 @@ void main() {
     ); // Suppressed sums supply no displayed data.
   });
 
+  test('widget row details and credits exclude an ineligible sibling', () {
+    const window = 'claude-five-hour';
+    const extra = 'claude-extra-usage';
+    final reset = DateTime.utc(2026, 12, 4);
+    AllowanceState detail(
+      String id, {
+      required bool plan,
+      required DateTime at,
+    }) => AllowanceState.fromJson({
+      ...freshnessAllowance(id, purchased: !plan, remaining: '4').toJson(),
+      'resetsAt': at.toIso8601String(),
+      'used': {'value': plan ? '1' : '2', 'unit': 'credits'},
+    });
+    final platform = freshnessAccount(
+      'claude',
+      'anthropic.platform',
+      status: ProviderStatus.stale,
+      allowances: [
+        detail(window, plan: false, at: DateTime.utc(2026, 12, 5)),
+        detail(extra, plan: false, at: DateTime.utc(2026, 12, 6)),
+      ],
+    );
+    final plan = freshnessAccount(
+      'claude',
+      'anthropic.plan',
+      allowances: [
+        detail(window, plan: true, at: reset),
+        AllowanceState.fromJson({
+          ...detail(extra, plan: false, at: reset).toJson(),
+          'used': {'value': '3', 'unit': 'credits'},
+        }),
+      ],
+    );
+    final legacy = freshnessAccount(
+      'claude',
+      'historical.claude',
+      allowances: [
+        freshnessAllowance('legacy-credits', purchased: true, remaining: '5'),
+      ],
+    );
+    final payload = buildPhoneWidgetPayload(
+      freshnessSnapshot([platform, plan, legacy]),
+      const PhoneWidgetPreferences(
+        selectedIds: ['allowance.claude.$window', 'allowance.claude.$extra'],
+      ),
+    );
+    final planRow = payload.rows.singleWhere((row) => row.poolLabel == window);
+    final extraRow = payload.rows.singleWhere((row) => row.poolLabel == extra);
+    expect(planRow.resetsAt, reset);
+    expect(planRow.creditsSuffix, '9 credits');
+    expect(extraRow.resetsAt, reset);
+    expect(extraRow.extraUsed?.value, '3');
+    expect(extraRow.creditsSuffix, isNull);
+    expect(payload.stale, isFalse);
+  });
+
   test('consumed stale metrics mark both surfaces despite a healthy owner', () {
     final account = freshnessAccount(
       'cursor',
@@ -299,6 +360,49 @@ void main() {
       const PhoneWidgetPreferences(),
     );
     expect(payload.stale, isTrue);
+  });
+
+  test('phone-only wallet health stays out of both shared surfaces', () {
+    final wallet =
+        DashboardSnapshot.fromJsonString(
+          File(
+            '../../fixtures/snapshots/dashboard_deepseek.json',
+          ).readAsStringSync(),
+        ).accounts.single;
+    final plan = freshnessAccount(
+      'cursor',
+      'cursor.plan',
+      allowances: [freshnessAllowance('cursor-plan-models')],
+    );
+    final mixed = freshnessSnapshot([
+      ProviderSnapshot.fromJson({...wallet.toJson(), 'status': 'rateLimited'}),
+      plan,
+    ], overall: ProviderStatus.rateLimited);
+    final walletOnly = freshnessSnapshot([wallet]).withStaleStatus();
+
+    for (final (snapshot, status, ringIds) in [
+      (mixed, 'ok', [cursorOwnPoolId]),
+      (walletOnly, 'ok', const <String>[]),
+    ]) {
+      final watch = WatchDashboardSummaryPayload.fromSnapshot(
+        snapshot,
+        WatchRingPreferences(selectedIds: ringIds),
+        clock: snapshot.generatedAt,
+      );
+      for (final encoded in [watch.encode(), watch.encodeSummary()]) {
+        final payload = jsonDecode(encoded) as Map<String, dynamic>;
+        expect(payload['overallStatus'], status);
+        expect(payload['isStale'], isFalse);
+        expect((payload['rings'] as List).map((ring) => ring['id']), ringIds);
+      }
+
+      final widget = buildPhoneWidgetPayload(
+        snapshot,
+        PhoneWidgetPreferences(selectedIds: ringIds),
+      );
+      expect(widget.rows, hasLength(ringIds.length));
+      expect(widget.stale, isFalse);
+    }
   });
 
   test('empty selection yields empty payload', () {
@@ -457,39 +561,64 @@ void main() {
   );
 
   test(
-    'Extra usage preserves independent used and cap quantities in reported units',
+    'Extra usage uses declaration metadata for bound and unresolved accounts',
     () {
-      final account =
-          _asConnection(snapshot).primaryAccount!.toJson()
-            ..['allowances'] = [
-              {
-                ..._allowance('claude-extra-usage', 'Extra usage', 20),
-                'source': 'purchased',
-                'used':
-                    const Quantity(
-                      value: '12.500000',
-                      unit: 'Credits',
-                    ).toJson(),
-                'limit': null,
-              },
-            ];
-      final source = DashboardSnapshot.fromJson({
-        ...snapshot.toJson(),
-        'accounts': [account],
+      const meter = 'monthly-meter';
+      final declarations = budgetDeclarationsWith({
+        'anthropic.plan': BudgetDeclaration(
+          periods: const [],
+          spendCoverage: BudgetSpendCoverage.currentDay,
+          purchasedAllowanceIds: const [AllowanceId.exact(meter)],
+          monthlyPurchasedAllowance: (id: meter, label: 'Extra usage'),
+        ),
       });
-      final row =
-          buildPhoneWidgetPayload(
-            source,
-            const PhoneWidgetPreferences(
-              selectedIds: ['allowance.claude.claude-extra-usage'],
-            ),
-          ).rows.single;
-      expect(row.remainingPercent, 80);
-      expect(row.extraUsed!.value, '12.500000');
-      expect(row.extraUsed!.unit, 'Credits');
-      expect(row.extraCap, isNull);
-      expect(row.creditsSuffix, isNull);
-      expect(row.resetsAt, isNull);
+      for (final key in ['anthropic.plan', 'historical.claude']) {
+        final account =
+            _asConnection(snapshot).primaryAccount!.toJson()
+              ..['connection'] = key
+              ..['allowances'] = [
+                {
+                  ..._allowance(meter, 'Extra usage', 20),
+                  'source': 'purchased',
+                  'used':
+                      const Quantity(
+                        value: '12.500000',
+                        unit: 'Credits',
+                      ).toJson(),
+                  'limit': null,
+                },
+              ];
+        final source = DashboardSnapshot.fromJson({
+          ...snapshot.toJson(),
+          'accounts': [account],
+        });
+        const preferences = PhoneWidgetPreferences(
+          selectedIds: ['allowance.claude.$meter'],
+        );
+        final selected =
+            resolvePhoneWidgetMetrics(
+              source,
+              preferences,
+              budgetDeclarations: declarations,
+            ).single;
+        expect(selected.account!.connection, key);
+        expect(
+          selected.account!.source,
+          ProviderConnectionId.fromStorageKey(key),
+        );
+        final row =
+            buildPhoneWidgetPayload(
+              source,
+              preferences,
+              budgetDeclarations: declarations,
+            ).rows.single;
+        expect(row.remainingPercent, 80);
+        expect(row.extraUsed!.value, '12.500000');
+        expect(row.extraUsed!.unit, 'Credits');
+        expect(row.extraCap, isNull);
+        expect(row.creditsSuffix, isNull);
+        expect(row.resetsAt, isNull);
+      }
     },
   );
 
@@ -802,7 +931,17 @@ void main() {
           'anthropic.plan',
           allowances: [
             freshnessAllowance('claude-five-hour'),
-            freshnessAllowance('credits', purchased: true, remaining: '1e308'),
+            freshnessAllowance(
+              'claude-extra-usage',
+              purchased: true,
+              remaining: '1e308',
+            ),
+          ],
+        ),
+        freshnessAccount(
+          'claude',
+          'historical.claude',
+          allowances: [
             freshnessAllowance(
               'other',
               purchased: true,

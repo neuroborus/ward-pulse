@@ -94,6 +94,7 @@ final class WatchRingMetric {
     this.limit,
     this.unavailableReason,
     this.account,
+    this.allowance,
     this.coverage,
   });
 
@@ -109,6 +110,9 @@ final class WatchRingMetric {
   /// Exact snapshot owner, including its connection and retained-data status.
   /// Placeholder catalog entries have no owning account.
   final ProviderSnapshot? account;
+
+  /// The exact eligible reading for an expanded allowance metric.
+  final AllowanceState? allowance;
 
   SurfaceDataContributor? get contributor {
     final owner = account;
@@ -140,12 +144,17 @@ final class WatchRingMetric {
     _ => null,
   };
 
-  /// Catalog checkbox title, qualified by family so that a `Weekly plan` from
-  /// two providers stays apart. Collapsed plan slots are synthetic — their labels
-  /// follow the tightest window, so they keep stable names instead.
+  /// Catalog checkbox title, qualified so that same-named windows stay apart.
+  /// Collapsed plan slots keep stable titles as their tightest window changes.
   String get catalogTitle {
     if (_planTitle case final title?) {
       return title;
+    }
+    if (sourcePlanAllowanceFromRingId(id) case final selection?) {
+      final source = selection.source;
+      final title =
+          source.planProductLabel ?? providerDisplayLabel(source.wireProvider);
+      return '$title · $label';
     }
     final connection = connectionFromBudgetRingId(id);
     if (connection != null) {
@@ -415,22 +424,20 @@ List<WatchRingMetric> watchRingCatalog(
     if (account.provider == 'mock') {
       continue;
     }
+    final allowances = declarations.allowancesOf(account);
     if (account.provider == 'claude' && collapseClaudePlan) {
-      final collapsed = collapseClaudePlanRing(
-        account.allowances,
-        account: account,
-      );
+      final collapsed = collapseClaudePlanRing(allowances, account: account);
       if (collapsed != null) {
         metrics.add(collapsed);
       }
-      for (final allowance in account.allowances) {
+      for (final allowance in allowances) {
         if (allowance.source == AllowanceSource.plan &&
             allowance.id == 'claude-seven-day-fable') {
           metrics.add(_allowanceMetric(account, allowance));
         }
       }
       if (includePurchased) {
-        for (final allowance in account.allowances) {
+        for (final allowance in allowances) {
           if (allowance.source == AllowanceSource.purchased) {
             metrics.add(_allowanceMetric(account, allowance));
           }
@@ -439,11 +446,9 @@ List<WatchRingMetric> watchRingCatalog(
       continue;
     }
     if (account.provider == 'codex' && collapseCodexPlan) {
-      metrics.addAll(
-        collapseCodexPlanRings(account.allowances, account: account),
-      );
+      metrics.addAll(collapseCodexPlanRings(allowances, account: account));
     }
-    for (final allowance in account.allowances) {
+    for (final allowance in allowances) {
       if (account.provider == 'codex' &&
           collapseCodexPlan &&
           allowance.source == AllowanceSource.plan &&
@@ -515,13 +520,20 @@ Set<String> _effectiveRingIds(
   Iterable<String> ids,
   bool claudePlanPaused,
   BudgetDeclarations? budgetDeclarations,
+  DashboardSnapshot? snapshot,
 ) {
   final declarations =
       budgetDeclarations ?? PhoneLiveBindings.budgetDeclarations;
   return {
     for (final id in ids)
       if (!_isPausedRing(id, claudePlanPaused) &&
-          !isUndeclaredBudgetRing(id, budgetDeclarations: declarations))
+          !isUndeclaredBudgetRing(id, budgetDeclarations: declarations) &&
+          !isUnsupportedAllowanceSelection(
+            id,
+            snapshot: snapshot,
+            declarations: declarations,
+            collapsePlanWindows: true,
+          ))
         id,
   };
 }
@@ -563,8 +575,14 @@ int watchRingSlotCost(
   Iterable<String> ids, {
   bool claudePlanPaused = claudePlanPausedInBuild,
   BudgetDeclarations? budgetDeclarations,
+  DashboardSnapshot? snapshot,
 }) {
-  final selected = _effectiveRingIds(ids, claudePlanPaused, budgetDeclarations);
+  final selected = _effectiveRingIds(
+    ids,
+    claudePlanPaused,
+    budgetDeclarations,
+    snapshot,
+  );
   return selected.length - _selectedPairCount(selected);
 }
 
@@ -574,8 +592,14 @@ String? watchRingCapacityReason(
   int maxSlots = watchRingSlotCount,
   bool claudePlanPaused = claudePlanPausedInBuild,
   BudgetDeclarations? budgetDeclarations,
+  DashboardSnapshot? snapshot,
 }) {
-  final selected = _effectiveRingIds(ids, claudePlanPaused, budgetDeclarations);
+  final selected = _effectiveRingIds(
+    ids,
+    claudePlanPaused,
+    budgetDeclarations,
+    snapshot,
+  );
   return _capacityReason(selected, maxSlots);
 }
 
@@ -606,19 +630,31 @@ List<String> _withinSlotBudget(Iterable<String> ids) {
   return out;
 }
 
-/// Catalog rows the watch is set to show: the stored choice, or the defaults the
-/// catalog offers when there is none.
+/// Active watch choices, or the available defaults when there is no stored choice.
 ///
-/// These are catalog ids, before selected halves are packed into bands.
+/// Unsupported choices remain saved and can return when eligibility returns.
 List<String> watchRingSelectionIds(
   DashboardSnapshot? snapshot,
   WatchRingPreferences preferences, {
   bool claudePlanPaused = claudePlanPausedInBuild,
   BudgetDeclarations? budgetDeclarations,
 }) {
-  if (!preferences.usesDefaults || snapshot == null) {
-    return preferences.migratedIds;
+  if (!preferences.usesDefaults) {
+    final declarations =
+        budgetDeclarations ?? PhoneLiveBindings.budgetDeclarations;
+    return [
+      for (final id in preferences.migratedIds)
+        if (!isUndeclaredBudgetRing(id, budgetDeclarations: declarations) &&
+            !isUnsupportedAllowanceSelection(
+              id,
+              snapshot: snapshot,
+              declarations: declarations,
+              collapsePlanWindows: true,
+            ))
+          id,
+    ];
   }
+  if (snapshot == null) return const [];
   return _withinSlotBudget([
     for (final metric in watchRingCatalog(
       snapshot,
@@ -627,6 +663,113 @@ List<String> watchRingSelectionIds(
     ))
       if (metric.isAvailable) metric.id,
   ]).toList(growable: false);
+}
+
+/// Whether the established owner of a saved allowance lacks support for it.
+///
+/// Source-qualified IDs use the source's declaration and reported Plan
+/// inventory. For legacy IDs, matching readings take precedence over the
+/// canonical or currently bound Plan owner.
+bool isUnsupportedAllowanceSelection(
+  String id, {
+  DashboardSnapshot? snapshot,
+  required BudgetDeclarations declarations,
+  bool collapsePlanWindows = false,
+}) {
+  final accounts = snapshot?.accounts ?? const <ProviderSnapshot>[];
+  if (sourcePlanAllowanceFromRingId(id) case final selection?) {
+    final declaration = declarations.forSource(selection.source.storageKey);
+    if (declaration?.supportsAllowance(
+          AllowanceSource.plan,
+          selection.windowId,
+        ) !=
+        true) {
+      return true;
+    }
+
+    // These adapters report every eligible window, even without a percentage.
+    // Without a successful Plan report, absence gives no entitlement evidence.
+    var hasInventory = false;
+    for (final account in accounts) {
+      if (account.source != selection.source) continue;
+      for (final window in declarations.allowancesOf(account)) {
+        if (window.source != AllowanceSource.plan) continue;
+        if (window.id == selection.windowId) return false;
+        hasInventory |= account.lastSuccessfulSyncAt != null;
+      }
+    }
+    return hasInventory;
+  }
+  final provider = providerFromRingId(id);
+  if (provider == null) return false;
+  var unsupported = false;
+  for (final account in accounts) {
+    if (account.provider != provider) continue;
+    final declaration = declarations.forAccount(account);
+    for (final allowance in account.allowances) {
+      if (collapsePlanWindows && allowance.source != AllowanceSource.plan) {
+        continue;
+      }
+      final reportedId = 'allowance.$provider.${allowance.id}';
+      if (reportedId != id &&
+          !(collapsePlanWindows &&
+              migrateWatchRingSelectedIds([reportedId]).contains(id))) {
+        continue;
+      }
+      if (declaration?.supportsAllowance(allowance.source, allowance.id) ==
+              true ||
+          declarations.displaysLegacyReadings(account)) {
+        return false;
+      }
+      unsupported = true;
+    }
+  }
+  final purchased = _retiredPurchasedRingIds.contains(id);
+  final codexLimit =
+      _codexPlanLimits.where((limit) => limit.id == id).firstOrNull;
+  final windowId = id.substring('allowance.$provider.'.length);
+  final canonicalIds = switch (id) {
+    claudePlanRingId => _claudePlanWindowIds,
+    cursorPlanRingId => const ['cursor-plan-models', 'cursor-plan-other'],
+    _ when codexLimit != null => codexLimit.windows,
+    _
+        when purchased ||
+            id == claudeFableRingId ||
+            _isClaudePlanWindowRingId(id) ||
+            id == cursorOwnPoolId ||
+            id == cursorOtherPoolId ||
+            id == 'allowance.cursor.cursor-plan' ||
+            _codexPlanLimits.any(
+              (limit) => limit.windows.any(
+                (window) => id == 'allowance.codex.$window',
+              ),
+            ) =>
+      [windowId],
+    _ => const <String>[],
+  };
+  final owner = declarations.legacyPlanSource(provider);
+  if (canonicalIds.isNotEmpty && owner != null) {
+    final declaration = declarations.forSource(owner.storageKey);
+    final kind = purchased ? AllowanceSource.purchased : AllowanceSource.plan;
+    return !canonicalIds.any(
+      (window) => declaration?.supportsAllowance(kind, window) == true,
+    );
+  }
+  if (!unsupported &&
+      owner != null &&
+      accounts.any((account) => account.source == owner)) {
+    final declaration = declarations.forSource(owner.storageKey);
+    // Expanded legacy IDs omit the kind. Widget can display either kind.
+    return declaration?.supportsAllowance(AllowanceSource.plan, windowId) !=
+            true &&
+        (collapsePlanWindows ||
+            declaration?.supportsAllowance(
+                  AllowanceSource.purchased,
+                  windowId,
+                ) !=
+                true);
+  }
+  return unsupported;
 }
 
 /// Resolves rings for the watch payload: only available percent metrics.
@@ -701,6 +844,7 @@ List<(WatchRingMetric, WatchRingMetric?)> pairWatchRings(
 List<WatchRingMetric> orderWatchRingsForSurface(
   List<WatchRingMetric> rings, {
   DashboardSnapshot? snapshot,
+  BudgetDeclarations? budgetDeclarations,
 }) {
   final available = [
     for (final ring in rings)
@@ -715,7 +859,11 @@ List<WatchRingMetric> orderWatchRingsForSurface(
       }
       runways.putIfAbsent(
         provider,
-        () => creditRequestRunwayForProvider(snapshot, provider),
+        () => creditRequestRunwayForProvider(
+          snapshot,
+          provider,
+          budgetDeclarations: budgetDeclarations,
+        ),
       );
     }
   }
@@ -765,6 +913,7 @@ String watchRingPayloadSubtitle(
     selectedIds,
     claudePlanPaused: claudePlanPaused,
     budgetDeclarations: declarations,
+    snapshot: snapshot,
   );
   if (capacityReason != null) {
     return 'Watch updates paused · correct ring choices to resume';
@@ -778,6 +927,7 @@ String watchRingPayloadSubtitle(
         budgetDeclarations: declarations,
       ),
       snapshot: snapshot,
+      budgetDeclarations: declarations,
     ),
   );
   if (bands.isEmpty) {
@@ -810,8 +960,30 @@ String _watchRingBandTitle(WatchRingMetric ring, WatchRingMetric? split) {
       .bandLabel;
 }
 
-/// Owning provider for `allowance.<provider>.…`, or null for budgets / unknown.
+/// Decodes the source and exact window ID. Adapter declarations govern eligibility.
+({ProviderConnectionId source, String windowId})? sourcePlanAllowanceFromRingId(
+  String id,
+) {
+  if (!id.startsWith('allowance.')) return null;
+  for (final source in ProviderConnectionId.values) {
+    if (!_usesSourcePlanRingId(source)) continue;
+    final prefix = 'allowance.${source.storageKey}.';
+    if (id.startsWith(prefix) && id.length > prefix.length) {
+      return (source: source, windowId: id.substring(prefix.length));
+    }
+  }
+  return null;
+}
+
+bool _usesSourcePlanRingId(ProviderConnectionId source) =>
+    source.kind == ConnectionKind.plan &&
+    !ProviderConnectionId.usesLegacyIdentity(source.wireProvider);
+
+/// Wire provider of a source-owned or legacy allowance.
 String? providerFromRingId(String ringId) {
+  if (sourcePlanAllowanceFromRingId(ringId) case final selection?) {
+    return selection.source.wireProvider;
+  }
   if (!ringId.startsWith('allowance.')) {
     return null;
   }
@@ -827,12 +999,20 @@ WatchRingMetric _allowanceMetric(
   AllowanceState allowance,
 ) {
   final percent = allowance.usedPercent;
+  final source = account.source;
+  final owner =
+      allowance.source == AllowanceSource.plan &&
+              source != null &&
+              _usesSourcePlanRingId(source)
+          ? source.storageKey
+          : account.provider;
   return WatchRingMetric(
-    id: 'allowance.${account.provider}.${allowance.id}',
+    id: 'allowance.$owner.${allowance.id}',
     label: allowance.label,
     usedPercent: percent,
     status: allowance.status,
     account: account,
+    allowance: allowance,
     unavailableReason:
         percent == null ? 'This allowance has no percentage to show.' : null,
   );

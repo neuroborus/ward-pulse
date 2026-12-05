@@ -9,6 +9,7 @@ import junit.framework.Assert.assertEquals
 import junit.framework.Assert.assertFalse
 import junit.framework.Assert.assertNull
 import junit.framework.Assert.assertTrue
+import org.json.JSONObject
 
 /**
  * The desired watch publication over real isolated preferences: a failed commit feeds neither a
@@ -79,6 +80,63 @@ class WatchPublicationStoreTest : InstrumentationTestCase() {
         assertTrue(store.write(publication(5L, "empty").copy(placeholder = true)))
         assertTrue(store.retireSettings())
         assertFalse(store.read()!!.retired)
+    }
+
+    fun testUnchangedReadingsKeepTheirAgeInBothProjections() {
+        val firstTime = "2026-12-03T10:00:00Z"
+        val laterTime = "2026-12-03T13:00:00Z"
+        val availableAt = "2026-12-03T13:05:00Z"
+        val first = emptyPublication(1L, firstTime)
+        assertTrue(WatchPublicationStore(preferences).write(first))
+
+        // A new publisher sees the same desired item, even after three hours.
+        val store = WatchPublicationStore(preferences)
+        val replacement = emptyPublication(2L, laterTime, availableAt)
+        assertTrue(store.write(replacement, retainReadingTime = true))
+        val retained = store.read()!!
+        assertEquals(2L, retained.sequence)
+        assertEquals(2L, JSONObject(retained.summary!!).getLong("sequence"))
+        for (encoded in listOf(retained.payload, retained.summary!!)) {
+            val body = JSONObject(encoded)
+            assertEquals(firstTime, body.getString("generatedAt"))
+            assertFalse(body.getBoolean("manualRefreshAllowed"))
+            assertEquals(availableAt, body.getString("manualRefreshAvailableAt"))
+        }
+
+        val datedReport = emptyPublication(3L, laterTime, availableAt)
+        assertTrue(store.write(datedReport))
+        assertEquals(datedReport, store.read())
+
+        val changedHealth = emptyPublication(4L, firstTime, availableAt, status = "stale")
+        assertTrue(store.write(changedHealth, retainReadingTime = true))
+        assertEquals(changedHealth, store.read())
+
+        val newGeneration = emptyPublication(5L, laterTime, availableAt, status = "stale", generation = 3L)
+        assertTrue(store.write(newGeneration, retainReadingTime = true))
+        assertEquals(newGeneration, store.read())
+    }
+
+    private fun emptyPublication(
+        sequence: Long,
+        generatedAt: String,
+        availableAt: String? = null,
+        status: String = "ok",
+        generation: Long = 2L,
+    ): WatchPublication {
+        val body = JSONObject()
+            .put("schemaVersion", 9)
+            .put("dataMode", "live")
+            .put("generatedAt", generatedAt)
+            .put("overallStatus", status)
+            .put("manualRefreshAllowed", availableAt == null)
+            .put("manualRefreshAvailableAt", availableAt ?: JSONObject.NULL)
+        val payload = body.toString()
+        val summary = body.put("schemaVersion", 10)
+            .put("installId", INSTALL_ID)
+            .put("generation", generation)
+            .put("sequence", sequence)
+            .toString()
+        return WatchPublication(sequence, INSTALL_ID, generation, payload, summary)
     }
 
     private fun publication(sequence: Long, label: String) = WatchPublication(

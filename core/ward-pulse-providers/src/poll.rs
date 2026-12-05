@@ -8,7 +8,7 @@
 
 use std::time::Duration;
 
-use ward_pulse_core::model::{ConnectionKind, ProviderConnectionId, ProviderFamily};
+use ward_pulse_core::model::ProviderConnectionId;
 
 /// Minimum poll interval and optional non-clamping freshness guidance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,6 +16,15 @@ pub struct Guidance {
     pub min_interval: Duration,
     /// Surfaced on Settings rows; does not clamp the poll cadence.
     pub freshness_note: Option<&'static str>,
+}
+
+impl Guidance {
+    pub(crate) const fn with_floor(min_interval: Duration) -> Self {
+        Self {
+            min_interval,
+            freshness_note: None,
+        }
+    }
 }
 
 /// OpenAI Platform organization reporting: no published per-endpoint limit, so
@@ -46,6 +55,9 @@ pub const CURSOR_PLAN_MIN_POLL: Duration = Duration::from_secs(5 * 60);
 /// connections. See [`CURSOR_USAGE_FRESHNESS_NOTE`].
 pub const CURSOR_PLATFORM_MIN_POLL: Duration = Duration::from_secs(5 * 60);
 
+/// Conservative floor for OpenRouter workspace activity reporting.
+pub const OPENROUTER_PLATFORM_MIN_POLL: Duration = Duration::from_secs(5 * 60);
+
 /// Visible Settings note for the Cursor Team Admin API row only. Freshness
 /// guidance does not clamp the poll cadence.
 pub const CURSOR_USAGE_FRESHNESS_NOTE: &str =
@@ -58,48 +70,20 @@ pub const GLOBAL_REFRESH_MIN: Duration = Duration::from_secs(5 * 60);
 /// Global refresh slider upper bound.
 pub const GLOBAL_REFRESH_MAX: Duration = Duration::from_secs(60 * 60);
 
-/// Cadence lookup for one connection.
-pub const fn guidance(connection: ProviderConnectionId) -> Guidance {
-    match (connection.family, connection.kind) {
-        (ProviderFamily::OpenAi, ConnectionKind::Platform) => Guidance {
-            min_interval: OPENAI_PLATFORM_MIN_POLL,
-            freshness_note: None,
-        },
-        (ProviderFamily::OpenAi, ConnectionKind::Plan) => Guidance {
-            min_interval: CODEX_PLAN_MIN_POLL,
-            freshness_note: None,
-        },
-        (ProviderFamily::Anthropic, ConnectionKind::Platform) => Guidance {
-            min_interval: ANTHROPIC_PLATFORM_MIN_POLL,
-            freshness_note: None,
-        },
-        (ProviderFamily::Anthropic, ConnectionKind::Plan) => Guidance {
-            min_interval: CLAUDE_PLAN_MIN_POLL,
-            freshness_note: None,
-        },
-        (ProviderFamily::Cursor, ConnectionKind::Plan) => Guidance {
-            min_interval: CURSOR_PLAN_MIN_POLL,
-            freshness_note: None,
-        },
-        (ProviderFamily::Cursor, ConnectionKind::Platform) => Guidance {
-            min_interval: CURSOR_PLATFORM_MIN_POLL,
-            freshness_note: Some(CURSOR_USAGE_FRESHNESS_NOTE),
-        },
+/// Optional automatic cadence declared by the registered adapter.
+pub const fn guidance(connection: ProviderConnectionId) -> Option<Guidance> {
+    match crate::adapter(connection) {
+        Some(adapter) => adapter.automatic_poll,
+        None => None,
     }
 }
 
-/// `max(user_setting, provider_minimum)` for one connection.
-pub const fn effective_interval(
+/// `max(user_setting, provider_minimum)` for a source with automatic polling.
+pub fn effective_interval(
     user_setting: Duration,
     connection: ProviderConnectionId,
-) -> Duration {
-    let floor = guidance(connection).min_interval;
-    // `Duration` comparison is not const; whole-second floors make this exact.
-    if user_setting.as_secs() > floor.as_secs() {
-        user_setting
-    } else {
-        floor
-    }
+) -> Option<Duration> {
+    Some(user_setting.max(guidance(connection)?.min_interval))
 }
 
 #[cfg(test)]
@@ -109,14 +93,15 @@ mod tests {
     #[test]
     fn documents_per_connection_floors() {
         for (id, seconds) in [
-            (ProviderConnectionId::OPENAI_PLATFORM, 300),
-            (ProviderConnectionId::OPENAI_PLAN, 300),
-            (ProviderConnectionId::ANTHROPIC_PLATFORM, 60),
-            (ProviderConnectionId::ANTHROPIC_PLAN, 300),
-            (ProviderConnectionId::CURSOR_PLAN, 300),
-            (ProviderConnectionId::CURSOR_PLATFORM, 300),
+            (ProviderConnectionId::OpenAiPlatform, 300),
+            (ProviderConnectionId::OpenAiPlan, 300),
+            (ProviderConnectionId::AnthropicPlatform, 60),
+            (ProviderConnectionId::AnthropicPlan, 300),
+            (ProviderConnectionId::CursorPlan, 300),
+            (ProviderConnectionId::CursorPlatform, 300),
+            (ProviderConnectionId::OpenRouterPlatform, 300),
         ] {
-            let guidance = guidance(id);
+            let guidance = guidance(id).unwrap();
             assert_eq!(
                 guidance.min_interval,
                 Duration::from_secs(seconds),
@@ -124,7 +109,7 @@ mod tests {
             );
             assert_eq!(
                 guidance.freshness_note,
-                if id == ProviderConnectionId::CURSOR_PLATFORM {
+                if id == ProviderConnectionId::CursorPlatform {
                     Some(CURSOR_USAGE_FRESHNESS_NOTE)
                 } else {
                     None
@@ -135,11 +120,11 @@ mod tests {
 
     #[test]
     fn surfaces_cursor_admin_freshness_without_clamping() {
-        let plan = guidance(ProviderConnectionId::CURSOR_PLAN);
+        let plan = guidance(ProviderConnectionId::CursorPlan).unwrap();
         assert_eq!(plan.freshness_note, None);
         assert_eq!(plan.min_interval, CURSOR_PLAN_MIN_POLL);
 
-        let platform = guidance(ProviderConnectionId::CURSOR_PLATFORM);
+        let platform = guidance(ProviderConnectionId::CursorPlatform).unwrap();
         assert_eq!(platform.freshness_note, Some(CURSOR_USAGE_FRESHNESS_NOTE));
         assert_eq!(platform.min_interval, CURSOR_PLATFORM_MIN_POLL);
         assert!(platform.min_interval < Duration::from_secs(60 * 60));
@@ -149,28 +134,29 @@ mod tests {
     fn clamps_user_setting_to_connection_floor() {
         let under = Duration::from_secs(60);
         assert_eq!(
-            effective_interval(under, ProviderConnectionId::OPENAI_PLATFORM),
-            OPENAI_PLATFORM_MIN_POLL
+            effective_interval(under, ProviderConnectionId::OpenAiPlatform),
+            Some(OPENAI_PLATFORM_MIN_POLL)
         );
         let over = Duration::from_secs(15 * 60);
         assert_eq!(
-            effective_interval(over, ProviderConnectionId::OPENAI_PLATFORM),
-            over
+            effective_interval(over, ProviderConnectionId::OpenAiPlatform),
+            Some(over)
         );
         assert_eq!(
-            effective_interval(under, ProviderConnectionId::ANTHROPIC_PLATFORM),
-            ANTHROPIC_PLATFORM_MIN_POLL
+            effective_interval(under, ProviderConnectionId::AnthropicPlatform),
+            Some(ANTHROPIC_PLATFORM_MIN_POLL)
         );
     }
 
     #[test]
     fn global_slider_lower_bound_satisfies_every_floor() {
         for connection in ProviderConnectionId::ALL {
-            assert_eq!(
-                effective_interval(GLOBAL_REFRESH_MIN, connection),
-                GLOBAL_REFRESH_MIN,
-                "{connection:?} floor exceeds the global slider minimum"
-            );
+            if let Some(interval) = effective_interval(GLOBAL_REFRESH_MIN, connection) {
+                assert_eq!(
+                    interval, GLOBAL_REFRESH_MIN,
+                    "{connection:?} floor exceeds the global slider minimum"
+                );
+            }
         }
         assert_eq!(GLOBAL_REFRESH_MAX, Duration::from_secs(60 * 60));
     }

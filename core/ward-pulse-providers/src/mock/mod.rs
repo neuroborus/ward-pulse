@@ -9,7 +9,7 @@ pub use demo::{
     product_demo_dashboard_at, product_demo_dashboard_json_at, DebugDemoDashboardError,
 };
 
-use crate::{BucketCapabilities, BudgetSpendCoverage, ProviderCapabilities};
+use crate::{BucketCapabilities, BudgetSpendCoverage, ProviderCapabilities, PurchasedAllowance};
 use serde::Deserialize;
 use ward_pulse_core::budget::calculate_budget_state;
 use ward_pulse_core::model::{
@@ -23,9 +23,16 @@ pub(crate) const CAPABILITIES: ProviderCapabilities = ProviderCapabilities {
     supports_tokens: true,
     supports_requests: true,
     supports_credits: true,
-    usage_buckets: BucketCapabilities::NONE,
-    cost_buckets: BucketCapabilities::NONE,
+    supports_prepaid_wallet: false,
+    phone_daily_count_allowance_id: None,
+    supports_plan_allowances: false,
+    plan_allowance_ids: &[],
+    purchased_allowance_ids: &[],
+    purchased_allowance: PurchasedAllowance::None,
+    usage_buckets: BucketCapabilities::DAILY_AND_HOURLY,
+    cost_buckets: BucketCapabilities::DAILY_AND_HOURLY,
     supports_usage_model_breakdown: true,
+    supports_dated_model_history: false,
     supports_cost_model_breakdown: true,
     supports_workspace_breakdown: false,
     supports_active_agents: false,
@@ -61,8 +68,11 @@ pub fn mock_provider_snapshot(account_id: impl Into<String>) -> ProviderSnapshot
             Some(usd(80_000)),
             Some(usd(74_200)),
         ),
+        api_funds_available: None,
         credits: vec![CreditState {
             remaining: Some(usd(1_875)),
+            remaining_exact: None,
+            wallet_currency: None,
             granted: Some(usd(2_500)),
             expires_at: Some("2026-07-31T00:00:00Z".into()),
             source: CreditSource::Provider,
@@ -79,6 +89,7 @@ pub fn mock_provider_snapshot(account_id: impl Into<String>) -> ProviderSnapshot
         last_successful_sync_at: Some("2026-06-27T18:42:00Z".into()),
         last_error: None,
         budget_coverage_end_exclusive: None,
+        usage_coverage: None,
     }
 }
 
@@ -92,6 +103,7 @@ fn mock_usage_buckets() -> Vec<UsageBucket> {
             output_tokens: Some(9_000),
             cached_tokens: None,
             total_tokens: None,
+            token_total_unavailable: false,
             requests: Some(42),
             model: Some("mock-fast".to_string()),
             project: None,
@@ -105,6 +117,7 @@ fn mock_usage_buckets() -> Vec<UsageBucket> {
             output_tokens: Some(10_000),
             cached_tokens: None,
             total_tokens: None,
+            token_total_unavailable: false,
             requests: Some(48),
             model: Some("mock-fast".to_string()),
             project: None,
@@ -118,6 +131,7 @@ fn mock_usage_buckets() -> Vec<UsageBucket> {
             output_tokens: Some(17_000),
             cached_tokens: None,
             total_tokens: None,
+            token_total_unavailable: false,
             requests: Some(72),
             model: Some("mock-fast".to_string()),
             project: None,
@@ -131,6 +145,7 @@ fn mock_usage_buckets() -> Vec<UsageBucket> {
             output_tokens: Some(6_000),
             cached_tokens: None,
             total_tokens: None,
+            token_total_unavailable: false,
             requests: Some(24),
             model: Some("mock-fast".to_string()),
             project: None,

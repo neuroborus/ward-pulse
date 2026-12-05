@@ -91,7 +91,10 @@ class WardPulseWatchSyncPlugin : FlutterPlugin, MethodChannel.MethodCallHandler 
             superseded(result)
             return
         }
-        val request = SummaryRequest(payload, summary, generation, confirmation, selection, selectionJson, ticket)
+        val retainReadingTime = arguments?.get("retainReadingTime") == true
+        val request = SummaryRequest(
+            payload, summary, generation, confirmation, selection, selectionJson, ticket, retainReadingTime,
+        )
         queueWatchSummary(request, result)
     }
 
@@ -111,6 +114,7 @@ class WardPulseWatchSyncPlugin : FlutterPlugin, MethodChannel.MethodCallHandler 
         val selection: SelectionProof?,
         val selectionJson: String?,
         val ticket: Long,
+        val retainReadingTime: Boolean,
     )
 
     private fun queueWatchSummary(request: SummaryRequest, result: MethodChannel.Result) {
@@ -219,7 +223,9 @@ class WardPulseWatchSyncPlugin : FlutterPlugin, MethodChannel.MethodCallHandler 
             // The lease orders the write against mode commits; the put, once an earlier one
             // settles, takes its own.
             try {
-                WatchPublisher.process.submit(applicationContext, publication) { error ->
+                WatchPublisher.process.submit(
+                    applicationContext, publication, retainReadingTime = request.retainReadingTime,
+                ) { error ->
                     when (error) {
                         null -> result.success(null)
                         is WatchSummarySupersededException -> superseded(result)

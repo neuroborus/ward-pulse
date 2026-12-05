@@ -4,4 +4,15 @@
          to allow setting breakpoints, to provide hot reload, etc.
     -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-permission android:name="com.termux.permission.RUN_COMMAND"/>
+    <!-- Before Android 8, the system chooser does not grant account visibility. -->
+    <uses-permission android:name="android.permission.GET_ACCOUNTS" android:maxSdkVersion="25"/>
+    <queries>
+        <package android:name="com.termux"/>
+    </queries>
+    <application>
+        <receiver
+            android:name="app.wardpulse.AntigravityQuotaReceiver"
+            android:exported="false"/>
+    </application>
 </manifest>

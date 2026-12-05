@@ -10,6 +10,16 @@ The earlier Nov1 approval (`72fb8957809cf9b6d367d10c71e0afd2c1d1e4d57aae36b95620
 retains its historical scope. This revision adopts the Nov3 composition in the existing
 private widget path; it adds no renderer, provider, transport or shared Watch contract.
 
+## Revision 2026-12-03 — Google Plan metric accents
+
+Use Gemini blue `#4086EF` and Antigravity lilac `#9F79D9` on their eligible
+metric rows. Use the registered source and exact window ID to resolve each
+accent and selection. Existing percent, exhaustion, unavailable-state and
+slot rules apply as defined in [Metric rules](#metric-rules-and-optional-reset). The
+[frozen CIE76 desk check](PROVIDER_CANDIDATES.md#provider-and-metric-accents)
+records ΔE 26.2 for the two accents. Native verification on
+`wardpulse_phone_play_api36` is pending.
+
 ## Goal and size/composition rules
 
 Show up to six independent metrics inside a content-sized card centered in the unchanged

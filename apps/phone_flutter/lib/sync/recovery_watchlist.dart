@@ -5,7 +5,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import '../dashboard/dashboard_models.dart';
 import '../dashboard/plan_recoveries.dart';
 import '../providers/connection_lifecycle.dart';
-import 'poll_cadence.dart';
+import '../providers/provider_connection.dart';
 import 'recovery_notifications.dart';
 import 'recovery_wake.dart';
 import 'automatic_poll.dart';
@@ -203,7 +203,7 @@ Map<String, HistoryOwner?> _capturedOwners(
     add(entry.key, entry.value);
   }
   for (final entry
-      in poll?.skipped.entries ?? <MapEntry<String, AutomaticPollSkipped>>[]) {
+      in poll?.skipped.entries ?? <MapEntry<String, ConnectionCacheRead>>[]) {
     add(entry.key, entry.value.version);
   }
   final owners = {
@@ -212,7 +212,7 @@ Map<String, HistoryOwner?> _capturedOwners(
         entry.key: HistoryOwner.fromVersion(entry.key, entry.value),
   };
   for (final account in snapshot.accounts) {
-    final connection = account.connection;
+    final connection = account.lifecycleConnection;
     if (versions[connection]?.isAbsent == true)
       throw const FormatException('Conflicting recovery owner.');
     if (connection == null) {
@@ -421,11 +421,17 @@ Future<void> syncPlanRecoveries(
   DateTime Function() now = DateTime.now,
   bool rethrowFailures = false,
   AutomaticPollContext? poll,
+  Set<ProviderConnectionId>? enabledConnections,
   Future<bool> Function()? isCurrent,
 }) async {
   if (DataModeOperation.current?.allowsLiveWork == false) return;
   try {
     if (isCurrent != null && !await isCurrent()) return;
+    snapshot = snapshot.withAccounts(
+      snapshot.accounts
+          .where((account) => account.hasRecoveryIdentity)
+          .toList(),
+    );
     final owners = _capturedOwners(snapshot, poll);
     final observedOwners = <HistoryOwner?>{
       for (final entry in owners.entries)
@@ -451,14 +457,13 @@ Future<void> syncPlanRecoveries(
     final observedAccounts = {
       for (final account in snapshot.accounts)
         if (poll == null ||
-            (poll.observes(account.connection ?? '') &&
-                !(account.connection == null
+            (poll.observes(account.lifecycleConnection ?? '') &&
+                !(account.lifecycleConnection == null
                     ? poll.retainedAccountIds.values.any(
                       (ids) => ids.contains(account.accountId),
                     )
-                    : poll.retainedAccountIds[account.connection]?.contains(
-                          account.accountId,
-                        ) ==
+                    : poll.retainedAccountIds[account.lifecycleConnection]
+                            ?.contains(account.accountId) ==
                         true)))
           (accountId: account.accountId, historyOwner: account.historyOwner),
     };
@@ -783,11 +788,18 @@ Future<void> syncPlanRecoveries(
               .firstOrNull;
       final connection =
           key.historyOwner?.connection ??
-          account?.connection ??
+          account?.lifecycleConnection ??
           poll?.retainedAccountIds.entries
               .where((entry) => entry.value.contains(key.accountId))
               .firstOrNull
               ?.key;
+      // Only a genuinely connectionless legacy account gets the global floor.
+      if (connection == null && account?.connection != null) continue;
+      final interval = AutomaticPollContext.resetInterval(
+        connection,
+        enabledConnections: enabledConnections,
+      );
+      if (interval == null) continue;
       // An overdue reset can still need a wake if this load did not observe
       // the connection and both its native anchor and last success precede the
       // reset. The anchor can record a start or a clock correction.
@@ -812,14 +824,21 @@ Future<void> syncPlanRecoveries(
           (seen == null || seen.isBefore(reset));
       var due = overdue ? instant : (reset.isAfter(instant) ? reset : null);
       if (due == null) continue;
-      final floor =
-          (connection == null ? null : poll?.resetEligibleAt(connection)) ??
-          instant.add(const Duration(minutes: PollCadence.minRefreshMinutes));
+      final floor = (anchor ?? instant).add(interval);
       if (due.isBefore(floor)) due = floor;
       if (soonest == null || due.isBefore(soonest)) soonest = due;
     }
     if (poll?.origin == AutomaticPollOrigin.resetWake) {
       for (final entry in poll!.skipped.entries) {
+        final eligible = entry.value.nextEligible;
+        if (eligible == null ||
+            AutomaticPollContext.resetInterval(
+                  entry.key,
+                  enabledConnections: enabledConnections,
+                ) ==
+                null) {
+          continue;
+        }
         final ids = poll.retainedAccountIds[entry.key] ?? const <String>{};
         DateTime? reset;
         for (final key in remembered) {
@@ -828,7 +847,7 @@ Future<void> syncPlanRecoveries(
               : !ids.contains(key.accountId) &&
                   !snapshot.accounts.any(
                     (account) =>
-                        account.connection == entry.key &&
+                        account.lifecycleConnection == entry.key &&
                         account.accountId == key.accountId &&
                         account.historyOwner == null,
                   ))
@@ -840,7 +859,6 @@ Future<void> syncPlanRecoveries(
             reset != null ||
             (ids.isEmpty &&
                 protected.any((key) => key.historyOwner == owners[entry.key]));
-        final eligible = entry.value.nextEligible;
         final due = reset != null && reset.isAfter(eligible) ? reset : eligible;
         if (pending && (soonest == null || due.isBefore(soonest)))
           soonest = due;

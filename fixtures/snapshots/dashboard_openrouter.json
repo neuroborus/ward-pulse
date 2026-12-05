@@ -1,0 +1,121 @@
+{
+  "generatedAt": "2024-03-01T00:00:00.123456Z",
+  "overallStatus": "ok",
+  "accounts": [
+    {
+      "accountId": "openrouter-local",
+      "provider": "openrouter",
+      "connection": "openrouter.platform",
+      "status": "ok",
+      "today": {
+        "period": "today",
+        "spent": null,
+        "limit": null,
+        "remaining": null,
+        "usedPercent": null,
+        "projectedTotal": null,
+        "status": "unknown"
+      },
+      "week": {
+        "period": "week",
+        "spent": null,
+        "limit": null,
+        "remaining": null,
+        "usedPercent": null,
+        "projectedTotal": null,
+        "status": "unknown"
+      },
+      "month": {
+        "period": "month",
+        "spent": null,
+        "limit": null,
+        "remaining": null,
+        "usedPercent": null,
+        "projectedTotal": null,
+        "status": "unknown"
+      },
+      "credits": [],
+      "buckets": [
+        {
+          "startAt": "2024-01-31T00:00:00Z",
+          "endAt": "2024-02-01T00:00:00Z",
+          "cost": null,
+          "inputTokens": 200,
+          "outputTokens": 50,
+          "cachedTokens": null,
+          "requests": 5,
+          "model": "example/model-a",
+          "project": null,
+          "user": null,
+          "totalTokens": 250
+        },
+        {
+          "startAt": "2024-02-29T00:00:00Z",
+          "endAt": "2024-03-01T00:00:00Z",
+          "cost": null,
+          "inputTokens": 12,
+          "outputTokens": null,
+          "cachedTokens": null,
+          "tokenTotalUnavailable": true,
+          "requests": null,
+          "model": "example/model-a",
+          "project": null,
+          "user": null
+        },
+        {
+          "startAt": "2024-02-29T00:00:00Z",
+          "endAt": "2024-03-01T00:00:00Z",
+          "cost": null,
+          "inputTokens": 0,
+          "outputTokens": 0,
+          "cachedTokens": null,
+          "requests": 0,
+          "model": "example/model-b",
+          "project": null,
+          "user": null,
+          "totalTokens": 0
+        }
+      ],
+      "modelBreakdown": [],
+      "lastSuccessfulSyncAt": "2024-03-01T00:00:00.123456Z",
+      "lastError": null,
+      "usageCoverage": {
+        "startAt": "2024-01-31T00:00:00Z",
+        "endExclusive": "2024-03-01T00:00:00Z"
+      }
+    }
+  ],
+  "todayTotal": {
+    "period": "today",
+    "spent": null,
+    "limit": null,
+    "remaining": null,
+    "usedPercent": null,
+    "projectedTotal": null,
+    "status": "unknown"
+  },
+  "weekTotal": {
+    "period": "week",
+    "spent": null,
+    "limit": null,
+    "remaining": null,
+    "usedPercent": null,
+    "projectedTotal": null,
+    "status": "unknown"
+  },
+  "monthTotal": {
+    "period": "month",
+    "spent": null,
+    "limit": null,
+    "remaining": null,
+    "usedPercent": null,
+    "projectedTotal": null,
+    "status": "unknown"
+  },
+  "alerts": [],
+  "watchSummary": {
+    "todayUsedPercent": null,
+    "weekUsedPercent": null,
+    "status": "ok"
+  }
+}

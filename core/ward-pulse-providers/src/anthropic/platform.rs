@@ -15,16 +15,23 @@ use ward_pulse_core::model::{
 };
 use ward_pulse_core::time::DateTimeUtc;
 
-use crate::{BucketCapabilities, BudgetSpendCoverage, ProviderCapabilities};
+use crate::{BucketCapabilities, BudgetSpendCoverage, ProviderCapabilities, PurchasedAllowance};
 
 pub(crate) const CAPABILITIES: ProviderCapabilities = ProviderCapabilities {
     supports_cost: true,
     supports_tokens: true,
     supports_requests: false,
     supports_credits: false,
+    supports_prepaid_wallet: false,
+    phone_daily_count_allowance_id: None,
+    supports_plan_allowances: false,
+    plan_allowance_ids: &[],
+    purchased_allowance_ids: &[],
+    purchased_allowance: PurchasedAllowance::None,
     usage_buckets: BucketCapabilities::DAILY_AND_HOURLY,
     cost_buckets: BucketCapabilities::DAILY,
     supports_usage_model_breakdown: true,
+    supports_dated_model_history: false,
     supports_cost_model_breakdown: false,
     supports_workspace_breakdown: true,
     supports_active_agents: false,
@@ -200,13 +207,15 @@ pub fn anthropic_provider_snapshot_from_report_json(
         generated_at: report.generated_at.clone(),
         provider_snapshot: ProviderSnapshot {
             account_id: report.account_id,
-            source: ProviderSource::connection(ProviderConnectionId::ANTHROPIC_PLATFORM),
+            source: ProviderSource::connection(ProviderConnectionId::AnthropicPlatform),
             history_owner: None,
             status: ProviderStatus::Ok,
             today,
             week,
             month,
             budget_coverage_end_exclusive: coverage_end,
+            usage_coverage: None,
+            api_funds_available: None,
             credits: Vec::new(),
             allowances: Vec::new(),
             buckets,
@@ -325,6 +334,7 @@ fn merge_buckets(
                         .saturating_add(value.output_tokens)
                         .saturating_add(value.cached_tokens)
                 }),
+                token_total_unavailable: false,
                 requests: None,
                 model: None,
                 project: None,

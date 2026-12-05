@@ -198,7 +198,10 @@ Future<ProviderSyncWork?> loadProviderSyncWork(
   if (!await owner.isLive()) return null;
   final DashboardSnapshot loaded;
   try {
-    loaded = await poll.run(live.repository.load);
+    loaded = await poll.run(
+      live.repository.load,
+      enabledConnections: live.enabledConnections,
+    );
   } catch (error) {
     // Keep rejected-load absence evidence alongside every admitted credential.
     final failure = DashboardSnapshot.empty()
@@ -297,7 +300,7 @@ Future<ProviderSyncWork?> loadProviderSyncWork(
       // is the owned attempt; a retained report's time may predate the
       // rollback.
       final anchorAt = ManualRefreshWindow.anchorAt(
-        reportAt: owned.isEmpty ? snapshot.generatedAt : null,
+        reportAt: owned.isEmpty ? wearReportAt(snapshot) : null,
         attempts: owned,
       );
       // The ring choice was read after this load began, so a later save that
@@ -333,7 +336,8 @@ Future<ProviderSyncWork?> loadProviderSyncWork(
       // An upgrade, a mode return or a widget still owed a frame publishes
       // the retained input once, even when cadence skipped every provider.
       if (!accepted ||
-          (poll.whollySkipped && await publication.isEstablished())) {
+          (poll.allAutomaticReportsDeferred &&
+              await publication.isEstablished())) {
         return;
       }
       final preferenceStore = widgetStore ?? SecurePhoneWidgetPreferenceStore();
@@ -392,6 +396,7 @@ Future<ProviderSyncWork?> loadProviderSyncWork(
         readWindows: readWindows,
         rethrowFailures: true,
         poll: poll,
+        enabledConnections: live.enabledConnections,
         isCurrent: isCurrent,
       );
     },

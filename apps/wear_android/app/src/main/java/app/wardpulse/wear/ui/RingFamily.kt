@@ -1,5 +1,24 @@
 package app.wardpulse.wear.ui
 
+/** Source-qualified Plan rings carried by the compatible phone projections. */
+internal enum class PlanRingSource(val key: String, val label: String, val colorArgb: Int) {
+    GEMINI_APPS("google.gemini-apps.plan", "Gemini Apps", 0xFF4086EF.toInt()),
+    ANTIGRAVITY("google.antigravity.plan", "Antigravity", 0xFF9F79D9.toInt()),
+}
+
+internal data class PlanRingSelection(val source: PlanRingSource, val windowId: String)
+
+internal fun sourcePlanAllowanceFromRingId(ringId: String): PlanRingSelection? {
+    if (!ringId.startsWith("allowance.")) return null
+    for (source in PlanRingSource.entries) {
+        val prefix = "allowance.${source.key}."
+        if (ringId.startsWith(prefix) && ringId.length > prefix.length) {
+            return PlanRingSelection(source, ringId.substring(prefix.length))
+        }
+    }
+    return null
+}
+
 /**
  * Provider-family stroke colors for watch rings
  * (`docs/product/WATCH_RING_DESIGN.md`).
@@ -26,7 +45,7 @@ object RingFamily {
 
     /** ARGB for WFF [COMPLICATION.RANGED_VALUE_COLORS] / Compose strokes. */
     fun colorArgb(ringId: String): Int =
-        when {
+        sourcePlanAllowanceFromRingId(ringId)?.source?.colorArgb ?: when {
             ringId == "allowance.claude.claude-seven-day-fable" -> CLAUDE_FABLE
             // Before the family branch, or it would never be reached: the limit
             // name sits inside an `allowance.codex.` id.

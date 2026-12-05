@@ -113,7 +113,7 @@
             },
             "provider": {
               "anyOf": [
-                { "$ref": "dashboard_snapshot.schema.json#/$defs/providerKind" },
+                { "$ref": "#/$defs/providerToken" },
                 { "type": "null" }
               ]
             }
@@ -152,7 +152,12 @@
           "usedPercent": { "type": ["number", "null"], "minimum": 0 },
           "remaining": {
             "anyOf": [
-              { "$ref": "dashboard_snapshot.schema.json#/$defs/quantity" },
+              {
+                "allOf": [
+                  { "$ref": "dashboard_snapshot.schema.json#/$defs/quantity" },
+                  { "properties": { "unit": { "enum": ["tokens", "credits"] } } }
+                ]
+              },
               { "type": "null" }
             ]
           },
@@ -169,7 +174,7 @@
         "additionalProperties": false,
         "required": ["provider", "status", "todaySpent"],
         "properties": {
-          "provider": { "$ref": "dashboard_snapshot.schema.json#/$defs/providerKind" },
+          "provider": { "$ref": "#/$defs/providerToken" },
           "status": { "$ref": "dashboard_snapshot.schema.json#/$defs/providerStatus" },
           "todaySpent": {
             "anyOf": [
@@ -193,5 +198,11 @@
       }
     },
     "isStale": { "type": "boolean" }
+  },
+  "$defs": {
+    "providerToken": {
+      "description": "Closed provider tokens supported by installed v9 and v10 Wear readers.",
+      "enum": ["openai", "codex", "claude", "cursor", "mock"]
+    }
   }
 }

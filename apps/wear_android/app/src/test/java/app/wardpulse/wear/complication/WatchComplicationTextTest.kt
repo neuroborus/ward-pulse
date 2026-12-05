@@ -725,6 +725,50 @@ class WatchComplicationTextTest {
     }
 
     @Test
+    fun compatibleReadingsWithoutAProviderLabelKeepTheirStatus() {
+        val live = liveStatusSummary()
+        val empty = live.copy(
+            overallStatus = PulseStatus.WARNING,
+            providers = emptyList(),
+            rings = emptyList(),
+            creditsGlance = null,
+            today = live.today.copy(spent = null),
+            week = live.week.copy(spent = null),
+        )
+        assertEquals("NO DATA · WARN", WatchComplicationText.status(empty, statusNow))
+
+        val ring = RingSummary("allowance.future-provider.weekly", "Weekly", 10.0, PulseStatus.WARNING)
+        val window = AllowanceSummary(
+            source = "plan",
+            label = "Weekly",
+            usedPercent = null,
+            remaining = null,
+            resetsAt = null,
+            status = PulseStatus.WARNING,
+        )
+        val unavailable = empty.copy(allowances = listOf(window))
+        assertEquals("NO DATA · WARN", WatchComplicationText.status(unavailable, statusNow))
+        assertEquals("NO DATA · WARN", WatchComplicationText.compactStatus(unavailable, statusNow))
+
+        for (summary in listOf(
+            empty.copy(rings = listOf(ring)),
+            empty.copy(allowances = listOf(window.copy(usedPercent = 0.0))),
+            empty.copy(allowances = listOf(window.copy(remaining = Quantity("0", "credits")))),
+            empty.copy(allowances = listOf(window.copy(resetsAt = statusNow.plusSeconds(60).toString()))),
+            empty.copy(allowances = listOf(window.copy(unlimited = true))),
+            empty.copy(today = empty.today.copy(spent = Money(0, "USD"))),
+        )) {
+            assertEquals("WARN", WatchComplicationText.status(summary, statusNow))
+            assertEquals("WARN", WatchComplicationText.compactStatus(summary, statusNow))
+            assertEquals("STALE", WatchComplicationText.status(summary, statusNow.plusSeconds(7200)))
+            assertEquals(
+                "MOCK · WARN",
+                WatchComplicationText.status(summary.copy(dataMode = WatchDataMode.MOCK), statusNow),
+            )
+        }
+    }
+
+    @Test
     fun marksStaleData() {
         assertEquals(
             "MOCK · STALE",

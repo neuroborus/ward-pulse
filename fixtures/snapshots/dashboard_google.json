@@ -1,0 +1,90 @@
+{
+  "generatedAt": "2026-06-27T18:42:00Z",
+  "overallStatus": "ok",
+  "accounts": [
+    {
+      "accountId": "google-project-local",
+      "provider": "google",
+      "connection": "google.gemini-api.platform",
+      "status": "ok",
+      "today": {
+        "period": "today",
+        "spent": null,
+        "limit": null,
+        "remaining": null,
+        "usedPercent": null,
+        "projectedTotal": null,
+        "status": "unknown"
+      },
+      "week": {
+        "period": "week",
+        "spent": null,
+        "limit": null,
+        "remaining": null,
+        "usedPercent": null,
+        "projectedTotal": null,
+        "status": "unknown"
+      },
+      "month": {
+        "period": "month",
+        "spent": null,
+        "limit": null,
+        "remaining": null,
+        "usedPercent": null,
+        "projectedTotal": null,
+        "status": "unknown"
+      },
+      "credits": [],
+      "buckets": [
+        {
+          "startAt": "2026-06-26T00:00:00Z",
+          "endAt": "2026-06-27T00:00:00Z",
+          "cost": null,
+          "inputTokens": null,
+          "outputTokens": null,
+          "cachedTokens": null,
+          "requests": 12,
+          "model": null,
+          "project": null,
+          "user": null
+        }
+      ],
+      "modelBreakdown": [],
+      "lastSuccessfulSyncAt": "2026-06-27T18:42:00Z",
+      "lastError": null
+    }
+  ],
+  "todayTotal": {
+    "period": "today",
+    "spent": null,
+    "limit": null,
+    "remaining": null,
+    "usedPercent": null,
+    "projectedTotal": null,
+    "status": "unknown"
+  },
+  "weekTotal": {
+    "period": "week",
+    "spent": null,
+    "limit": null,
+    "remaining": null,
+    "usedPercent": null,
+    "projectedTotal": null,
+    "status": "unknown"
+  },
+  "monthTotal": {
+    "period": "month",
+    "spent": null,
+    "limit": null,
+    "remaining": null,
+    "usedPercent": null,
+    "projectedTotal": null,
+    "status": "unknown"
+  },
+  "alerts": [],
+  "watchSummary": {
+    "todayUsedPercent": null,
+    "weekUsedPercent": null,
+    "status": "ok"
+  }
+}

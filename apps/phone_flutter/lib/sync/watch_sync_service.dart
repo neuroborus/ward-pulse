@@ -24,6 +24,15 @@ const watchSummarySchemaVersion = 10;
 /// The `payload` projection that Wear apps without v10 read.
 const legacyWatchSummarySchemaVersion = 9;
 
+// Both installed Wear readers use this closed wire vocabulary.
+const _watchSummaryProviderTokens = {
+  'openai',
+  'codex',
+  'claude',
+  'cursor',
+  'mock',
+};
+
 /// A newer accepted load, or a settings save after the revision the summary
 /// was built from, retired a [WatchSyncService.sync]; a fresh read answers.
 final class WatchSummarySuperseded implements Exception {
@@ -167,6 +176,7 @@ class MethodChannelWatchSyncService implements WatchSyncService {
             claudePlanPaused: paused,
           ),
           claudePlanPaused: paused,
+          snapshot: snapshot,
         ) !=
         null) {
       // Pending native work still resumes, though this sync replaces nothing.
@@ -189,6 +199,8 @@ class MethodChannelWatchSyncService implements WatchSyncService {
         summary: operation == null ? null : payload.encodeSummary(),
         generation: operation?.generation,
         isCurrent: isCurrent,
+        retainReadingTime:
+            operation?.mode == DataMode.live && !payload._hasReportTime,
         selection:
             operation?.mode == DataMode.live
                 ? snapshotSelectionProof(snapshot)
@@ -251,10 +263,37 @@ class MethodChannelWatchSyncService implements WatchSyncService {
   }
 }
 
+/// The report time Wear can use for display age and as evidence of a refresh.
+/// A merged Dashboard time may describe a newer phone-only report.
+DateTime? wearReportAt(
+  DashboardSnapshot snapshot, {
+  BudgetDeclarations? budgetDeclarations,
+}) {
+  // Only a snapshot with accounts can carry a provider report.
+  if (snapshot.accounts.isEmpty) return null;
+
+  final declarations =
+      budgetDeclarations ?? PhoneLiveBindings.budgetDeclarations;
+  var hasPhoneOnly = false;
+  DateTime? latest;
+  for (final account in snapshot.accounts) {
+    if (declarations.isPhoneOnly(account)) {
+      hasPhoneOnly = true;
+    } else if (account.lastSuccessfulSyncAt case final at?) {
+      if (latest == null || at.isAfter(latest)) latest = at;
+    }
+  }
+  return hasPhoneOnly ? latest : snapshot.generatedAt;
+}
+
 class WatchDashboardSummaryPayload {
-  const WatchDashboardSummaryPayload._(this._value);
+  const WatchDashboardSummaryPayload._(
+    this._value, {
+    required bool hasReportTime,
+  }) : _hasReportTime = hasReportTime;
 
   final Map<String, Object?> _value;
+  final bool _hasReportTime;
 
   factory WatchDashboardSummaryPayload.fromSnapshot(
     DashboardSnapshot source,
@@ -317,6 +356,7 @@ class WatchDashboardSummaryPayload {
       selectionIds,
       claudePlanPaused: claudePlanPaused,
       budgetDeclarations: declarations,
+      snapshot: snapshot,
     );
     if (capacityReason != null) {
       throw StateError(capacityReason);
@@ -329,27 +369,66 @@ class WatchDashboardSummaryPayload {
         budgetDeclarations: declarations,
       ),
       snapshot: snapshot,
+      budgetDeclarations: declarations,
     );
+    final watchProviderAccounts = snapshot.accounts.where(
+      (account) =>
+          !declarations.isPhoneOnly(account) &&
+          _watchSummaryProviderTokens.contains(account.provider),
+    );
+    final watchAllowances = [
+      for (final account in snapshot.accounts)
+        for (final allowance in declarations.allowancesOf(account))
+          if (allowance.source == AllowanceSource.plan ||
+              _watchSummaryProviderTokens.contains(account.provider))
+            (account, allowance),
+    ];
     final creditsGlance =
         ringPreferences.selectedIds?.isEmpty == true
             ? null
-            : resolveWatchCreditsGlance(snapshot);
+            : resolveWatchCreditsGlance(
+              watchProviderAccounts,
+              budgetDeclarations: declarations,
+            );
+    final now = (clock ?? DateTime.now()).toUtc();
+    final reportAt = wearReportAt(snapshot, budgetDeclarations: declarations);
+    // The wire timestamp uses the creation time for empty snapshots and the
+    // publication time for undated readings.
+    final generatedAt =
+        snapshot.accounts.isEmpty ? snapshot.generatedAt : reportAt ?? now;
+    final undatedReadings =
+        reportAt == null &&
+        (rings.isNotEmpty ||
+            creditsGlance != null ||
+            snapshot.todayTotal.spent != null ||
+            snapshot.weekTotal.spent != null ||
+            watchProviderAccounts.any(
+              (account) => account.today.spent != null,
+            ) ||
+            watchAllowances.any((row) {
+              final (_, allowance) = row;
+              return allowance.usedPercent != null ||
+                  wearAllowanceQuantity(allowance.remaining) != null ||
+                  allowance.resetsAt != null ||
+                  allowance.unlimited;
+            }));
     final window = ManualRefreshWindow.fromLastSync(
-      lastSyncAt: manualRefreshAnchorAt ?? snapshot.generatedAt,
-      now: clock,
+      lastSyncAt: manualRefreshAnchorAt ?? reportAt ?? ManualRefreshWindow.open,
+      now: now,
     );
     final isLegacyMockProvider =
         snapshot.accounts.isNotEmpty &&
         snapshot.accounts.every((account) => account.provider == 'mock');
-    return WatchDashboardSummaryPayload._({
+    final surfaceStatus = sharedSurfaceStatus(snapshot, declarations);
+    final value = <String, Object?>{
       'dataMode':
           demoDataMode
               ? 'demo'
               : mockDataMode || isLegacyMockProvider
               ? 'mock'
               : 'live',
-      'generatedAt': snapshot.generatedAt.toUtc().toIso8601String(),
-      'overallStatus': snapshot.overallStatus.wireName,
+      'generatedAt': generatedAt.toUtc().toIso8601String(),
+      'overallStatus': surfaceStatus.wireName,
       'manualRefreshAllowed': window.allowed,
       'manualRefreshAvailableAt': window.availableAt?.toUtc().toIso8601String(),
       'rings': [
@@ -374,21 +453,21 @@ class WatchDashboardSummaryPayload {
       'today': _budgetToJson(snapshot.todayTotal),
       'week': _budgetToJson(snapshot.weekTotal),
       'allowances': [
-        for (final account in snapshot.accounts)
-          for (final allowance in account.allowances)
-            {
-              'source': allowance.source.name,
-              // Disambiguate multi-provider Usage rows on Wear (no schema bump).
-              'label': '${account.providerLabel} · ${allowance.label}',
-              'usedPercent': allowance.usedPercent,
-              'remaining': _quantityToJson(allowance.remaining),
-              if (allowance.unlimited) 'unlimited': true,
-              'resetsAt': allowance.resetsAt?.toUtc().toIso8601String(),
-              'status': allowance.status.wireName,
-            },
+        for (final (account, allowance) in watchAllowances)
+          {
+            'source': allowance.source.name,
+            // Disambiguate sibling sources in the existing Plan windows field.
+            'label':
+                '${account.source?.planProductLabel ?? account.providerLabel} · ${allowance.label}',
+            'usedPercent': allowance.usedPercent,
+            'remaining': wearAllowanceQuantity(allowance.remaining)?.toJson(),
+            if (allowance.unlimited) 'unlimited': true,
+            'resetsAt': allowance.resetsAt?.toUtc().toIso8601String(),
+            'status': allowance.status.wireName,
+          },
       ],
       'providers': [
-        for (final account in snapshot.accounts)
+        for (final account in watchProviderAccounts)
           {
             'provider': account.provider,
             'status': account.status.wireName,
@@ -399,17 +478,27 @@ class WatchDashboardSummaryPayload {
         for (final alert in alerts)
           {'severity': alert.severity, 'message': alert.message},
       ],
-      'isStale': selectedDataIsStale(snapshot, [
-        for (final ring in rings) ...[
-          if (ring.contributor case final contributor?) contributor,
-          if (providerFromRingId(ring.id) case final provider?)
-            if (watchRingCreditContributor(snapshot, provider)
-                case final contributor?)
-              contributor,
-        ],
-        if (rings.isEmpty) ...?creditsGlance?.contributors,
-      ]),
-    });
+      'isStale':
+          undatedReadings ||
+          selectedDataIsStale(surfaceStatus, [
+            for (final ring in rings) ...[
+              if (ring.contributor case final contributor?) contributor,
+              if (providerFromRingId(ring.id) case final provider?)
+                if (watchRingCreditContributor(
+                      watchProviderAccounts,
+                      provider,
+                      budgetDeclarations: declarations,
+                    )
+                    case final contributor?)
+                  contributor,
+            ],
+            if (rings.isEmpty) ...?creditsGlance?.contributors,
+          ]),
+    };
+    return WatchDashboardSummaryPayload._(
+      value,
+      hasReportTime: reportAt != null,
+    );
   }
 
   /// The v9 `payload` projection. v9 has no product Demo, so Demo projects
@@ -477,7 +566,10 @@ double _watchUsedPercent(double used) {
 }
 
 String _ringLabel(WatchRingMetric ring) {
-  return ring.id.startsWith('budget.') ? ring.catalogTitle : ring.label;
+  return ring.id.startsWith('budget.') ||
+          sourcePlanAllowanceFromRingId(ring.id) != null
+      ? ring.catalogTitle
+      : ring.label;
 }
 
 Map<String, Object?> _budgetToJson(BudgetState budget) {
@@ -498,12 +590,4 @@ Map<String, Object?>? _moneyToJson(Money? money) {
   }
 
   return {'minorUnits': money.minorUnits, 'currency': money.currency};
-}
-
-Map<String, Object?>? _quantityToJson(Quantity? quantity) {
-  if (quantity == null) {
-    return null;
-  }
-
-  return {'value': quantity.value, 'unit': quantity.unit};
 }

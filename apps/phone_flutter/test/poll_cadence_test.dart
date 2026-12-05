@@ -1,11 +1,18 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ward_pulse_phone/dashboard/phone_live_bindings.dart';
+import 'package:ward_pulse_phone/providers/budget_declarations.dart';
+import 'package:ward_pulse_phone/providers/connection_lifecycle.dart';
+import 'package:ward_pulse_phone/providers/provider_connection.dart';
 import 'package:ward_pulse_phone/sync/automatic_poll.dart';
 import 'package:ward_pulse_phone/sync/poll_cadence.dart';
 
+import 'budget_declarations_test_support.dart';
+
 /// Rust owns the cadence, so these tests read the constants from its source.
 void main() {
+  setUp(injectBudgetDeclarations);
   test(
     'automatic origins use provider floors and reset ignores the hourly preference',
     () async {
@@ -40,6 +47,112 @@ void main() {
       expect(await reset.interval('cursor.plan'), const Duration(minutes: 5));
     },
   );
+  test(
+    'automatic cadence requires a registered phone route and a floor',
+    () async {
+      BudgetDeclarations.debugOverride = budgetDeclarationsWith({
+        'openai.platform': BudgetDeclaration(
+          periods: const ['month'],
+          spendCoverage: BudgetSpendCoverage.currentDay,
+        ),
+      });
+      final poll = AutomaticPollContext(
+        readInterval: () async => const Duration(minutes: 15),
+        enabledConnections: livePhoneConnections(debugMode: false),
+      );
+      expect(await poll.interval('openrouter.platform'), isNull);
+      expect(await poll.interval('openai.platform'), isNull);
+      expect(AutomaticPollContext.resetInterval('openai.platform'), isNull);
+      expect(
+        AutomaticPollContext.resetInterval(
+          'openrouter.platform',
+          enabledConnections: livePhoneConnections(debugMode: false),
+        ),
+        isNull,
+      );
+      expect(
+        await poll.interval('cursor.platform'),
+        const Duration(minutes: 15),
+      );
+    },
+  );
+
+  test(
+    'registered workspace activity uses its floor and respects foreground-only routes',
+    () async {
+      const openRouter = ProviderConnections.openRouterPlatform;
+      const foreground = ProviderConnectionId.googleGeminiApiPlatform;
+      const reserved = ProviderConnectionId.deepSeekPlan;
+      final live = PhoneLiveBindings.create();
+      expect(live.enabledConnections, contains(openRouter));
+      expect(live.enabledConnections, isNot(contains(foreground)));
+      final admittedRoutes = {...live.enabledConnections, foreground};
+      final poll = AutomaticPollContext(
+        readInterval: () async => const Duration(minutes: 1),
+        enabledConnections: admittedRoutes,
+      );
+      expect(
+        await poll.interval(openRouter.storageKey),
+        const Duration(minutes: 5),
+      );
+      for (final source in [foreground, reserved]) {
+        expect(await poll.interval(source.storageKey), isNull);
+        expect(
+          AutomaticPollContext.resetInterval(
+            source.storageKey,
+            enabledConnections: admittedRoutes,
+          ),
+          isNull,
+        );
+      }
+    },
+  );
+
+  test(
+    'an effectively paused route keeps its row without admission or reset cadence',
+    () async {
+      final live = PhoneLiveBindings.create(claudePlanPaused: true);
+      final source = ProviderConnections.claudePlan;
+      final key = source.storageKey;
+      final poll = AutomaticPollContext(
+        readInterval: () async => const Duration(minutes: 15),
+      );
+      expect(
+        providerConnectionCatalog().map((entry) => entry.id),
+        contains(source),
+      );
+      expect(live.enabledConnections, isNot(contains(source)));
+      expect(
+        live.enabledConnections,
+        contains(ProviderConnections.anthropicPlatform),
+      );
+
+      final storage = ConnectionCredentialStorage(
+        connection: key,
+        legacyKey: 'synthetic-unused-key',
+        principal: (value) => value,
+        platform: _NoClaimPlatform(),
+      );
+      await poll.run(() async {
+        await expectLater(
+          storage.admitAutomatic(CredentialVersion({})),
+          throwsA(isA<AutomaticPollSkipped>()),
+        );
+        poll.automaticAt[key] = DateTime.utc(2026, 12, 3);
+        expect(poll.resetEligibleAt(key), isNull);
+      }, enabledConnections: live.enabledConnections);
+      expect(poll.attempted, isEmpty);
+      expect(poll.skipped[key]?.nextEligible, isNull);
+      expect(
+        AutomaticPollContext.resetInterval(
+          key,
+          enabledConnections: live.enabledConnections,
+        ),
+        isNull,
+      );
+    },
+  );
+
   final rust =
       File('../../core/ward-pulse-providers/src/poll.rs').readAsStringSync();
 
@@ -152,4 +265,10 @@ String _rustFreshnessNote(String source) {
   ).firstMatch(source);
   expect(match, isNotNull, reason: 'freshness note not found in Rust');
   return match!.group(1)!;
+}
+
+final class _NoClaimPlatform implements ConnectionCachePlatform {
+  @override
+  Future<Object?> invoke(String method, Map<String, Object?> arguments) async =>
+      fail('A paused route must not reach native admission: $method');
 }

@@ -8,6 +8,7 @@ use std::fmt;
 
 use serde::Deserialize;
 use serde_json::Value;
+use ward_pulse_core::alerts::AllowanceId;
 use ward_pulse_core::budget::calculate_budget_state;
 use ward_pulse_core::model::{
     AllowanceSource, AllowanceState, BudgetPeriod, ProviderConnectionId, ProviderSnapshot,
@@ -16,18 +17,37 @@ use ward_pulse_core::model::{
 use ward_pulse_core::time::DateTimeUtc;
 
 use crate::allowance::{credits_from_cents, percent_status, worst_status};
-use crate::{BucketCapabilities, BudgetSpendCoverage, ProviderCapabilities};
+use crate::{BucketCapabilities, BudgetSpendCoverage, ProviderCapabilities, PurchasedAllowance};
 
 pub const PROVIDER_NAME: &str = "Claude";
+
+const EXTRA_USAGE_ID: &str = "claude-extra-usage";
+const EXTRA_USAGE_LABEL: &str = "Extra usage";
 
 pub(crate) const CAPABILITIES: ProviderCapabilities = ProviderCapabilities {
     supports_cost: false,
     supports_tokens: false,
     supports_requests: false,
     supports_credits: true,
+    supports_prepaid_wallet: false,
+    phone_daily_count_allowance_id: None,
+    supports_plan_allowances: true,
+    plan_allowance_ids: &[
+        AllowanceId::Exact("claude-five-hour"),
+        AllowanceId::Exact("claude-seven-day"),
+        AllowanceId::Exact("claude-seven-day-opus"),
+        AllowanceId::Exact("claude-seven-day-sonnet"),
+        AllowanceId::Exact("claude-seven-day-fable"),
+    ],
+    purchased_allowance_ids: &[AllowanceId::Exact(EXTRA_USAGE_ID)],
+    purchased_allowance: PurchasedAllowance::MonthlyUsage {
+        id: EXTRA_USAGE_ID,
+        label: EXTRA_USAGE_LABEL,
+    },
     usage_buckets: BucketCapabilities::NONE,
     cost_buckets: BucketCapabilities::NONE,
     supports_usage_model_breakdown: false,
+    supports_dated_model_history: false,
     supports_cost_model_breakdown: false,
     supports_workspace_breakdown: false,
     supports_active_agents: false,
@@ -131,9 +151,9 @@ pub fn claude_provider_snapshot_from_report_json(
         };
         allowances.push(AllowanceState {
             recovery_requirements: None,
-            id: "claude-extra-usage".to_string(),
+            id: EXTRA_USAGE_ID.to_string(),
             source: AllowanceSource::Purchased,
-            label: "Extra usage".to_string(),
+            label: EXTRA_USAGE_LABEL.to_string(),
             used_percent: extra.utilization,
             used,
             limit,
@@ -177,12 +197,13 @@ pub fn claude_provider_snapshot_from_report_json(
             account_id: report
                 .account_id
                 .unwrap_or_else(|| "claude-local".to_string()),
-            source: ProviderSource::connection(ProviderConnectionId::ANTHROPIC_PLAN),
+            source: ProviderSource::connection(ProviderConnectionId::AnthropicPlan),
             history_owner: None,
             status,
             today: unknown_budget(BudgetPeriod::Today),
             week: unknown_budget(BudgetPeriod::Week),
             month: unknown_budget(BudgetPeriod::Month),
+            api_funds_available: None,
             credits: Vec::new(),
             allowances,
             buckets: Vec::new(),
@@ -190,6 +211,7 @@ pub fn claude_provider_snapshot_from_report_json(
             last_successful_sync_at: Some(report.generated_at),
             last_error: None,
             budget_coverage_end_exclusive: None,
+            usage_coverage: None,
         },
     })
 }
@@ -205,7 +227,7 @@ fn plan_window(
         id: id.to_string(),
         source: AllowanceSource::Plan,
         label: label.to_string(),
-        used_percent: Some(window.utilization),
+        used_percent: window.utilization,
         used: None,
         limit: None,
         remaining: None,
@@ -216,7 +238,7 @@ fn plan_window(
             .as_deref()
             .map(parse_timestamp)
             .transpose()?,
-        status: percent_status(Some(window.utilization)),
+        status: percent_status(window.utilization),
     })
 }
 
@@ -414,7 +436,7 @@ struct RawReport {
 
 #[derive(Debug, Deserialize)]
 struct RawWindow {
-    utilization: f64,
+    utilization: Option<f64>,
     #[serde(default)]
     resets_at: Option<String>,
 }
@@ -1151,13 +1173,29 @@ mod tests {
     }
 
     #[test]
+    fn keeps_an_account_window_when_its_utilization_is_missing() {
+        let report = json!({
+            "generated_at": "2026-12-03T00:00:00Z",
+            "five_hour": null,
+            "seven_day": {"utilization": null},
+        });
+        let normalized = claude_provider_snapshot_from_report_json(&report.to_string()).unwrap();
+        let windows = &normalized.provider_snapshot.allowances;
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].id, "claude-seven-day");
+        assert_eq!(windows[0].label, "Weekly plan");
+        assert_eq!(windows[0].used_percent, None);
+        assert_eq!(windows[0].status, ProviderStatus::Unknown);
+    }
+
+    #[test]
     fn propagates_reset_errors_without_exposing_the_input() {
         let error = plan_window(
             "claude-five-hour",
             "5-hour session",
             300,
             RawWindow {
-                utilization: 42.5,
+                utilization: Some(42.5),
                 resets_at: Some("invalid-reset".to_string()),
             },
         )

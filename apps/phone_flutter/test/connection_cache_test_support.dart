@@ -138,6 +138,8 @@ final class _NativePlatform implements ConnectionCachePlatform {
 final class FakeSecureStorage extends FlutterSecureStorage {
   final values = <String, String>{};
   final deleted = <String>[];
+  bool serializeOperations = false;
+  Future<void> _tail = Future<void>.value();
   String? failDeleteKey;
   String? failReadKey;
   bool failRead = false;
@@ -145,7 +147,16 @@ final class FakeSecureStorage extends FlutterSecureStorage {
   Future<void> Function(String)? beforeWrite;
   Future<void> Function(String)? beforeRead;
   Future<void> Function(String)? beforeDelete;
+  void Function(String)? onDeleteQueued;
   void Function(String, Future<String?>)? onRead;
+
+  Future<T> _run<T>(FutureOr<T> Function() effect) {
+    if (!serializeOperations) return Future<T>.sync(effect);
+    final result = _tail.then<T>((_) => effect());
+    _tail = result.then<void>((_) {}, onError: (Object _) {});
+    return result;
+  }
+
   @override
   Future<Map<String, String>> readAll({
     AppleOptions? iOptions,
@@ -154,10 +165,10 @@ final class FakeSecureStorage extends FlutterSecureStorage {
     WebOptions? webOptions,
     AppleOptions? mOptions,
     WindowsOptions? wOptions,
-  }) async {
+  }) => _run(() {
     if (failRead) throw StateError('Sanitized storage read failure.');
     return Map.of(values);
-  }
+  });
 
   @override
   Future<String?> read({
@@ -175,16 +186,17 @@ final class FakeSecureStorage extends FlutterSecureStorage {
       return values[key];
     }
 
-    // A held read returns what was stored when it started.
-    final hold = beforeRead;
-    final read = Future<String?>.sync(stored);
-    final result =
-        hold == null
-            ? read
-            : read.then((value) async {
-              await hold(key);
-              return value;
-            });
+    // A held read returns what was stored when it reached the worker.
+    final result = _run<String?>(() {
+      final hold = beforeRead;
+      final read = Future<String?>.sync(stored);
+      return hold == null
+          ? read
+          : read.then((value) async {
+            await hold(key);
+            return value;
+          });
+    });
     onRead?.call(key, result);
     return result;
   }
@@ -199,7 +211,7 @@ final class FakeSecureStorage extends FlutterSecureStorage {
     WebOptions? webOptions,
     AppleOptions? mOptions,
     WindowsOptions? wOptions,
-  }) async {
+  }) => _run(() async {
     if (beforeWrite != null) await beforeWrite!(key);
     if (failWrite) throw StateError('Sanitized storage write failure.');
     if (value == null) {
@@ -207,7 +219,7 @@ final class FakeSecureStorage extends FlutterSecureStorage {
     } else {
       values[key] = value;
     }
-  }
+  });
 
   @override
   Future<void> delete({
@@ -218,12 +230,15 @@ final class FakeSecureStorage extends FlutterSecureStorage {
     WebOptions? webOptions,
     AppleOptions? mOptions,
     WindowsOptions? wOptions,
-  }) async {
-    await beforeDelete?.call(key);
-    deleted.add(key);
-    if (key == failDeleteKey)
-      throw StateError('Sanitized storage delete failure.');
-    values.remove(key);
+  }) {
+    onDeleteQueued?.call(key);
+    return _run(() async {
+      await beforeDelete?.call(key);
+      deleted.add(key);
+      if (key == failDeleteKey)
+        throw StateError('Sanitized storage delete failure.');
+      values.remove(key);
+    });
   }
 }
 

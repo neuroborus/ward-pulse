@@ -137,7 +137,7 @@ void main() {
                       const NullProviderSyncLogger(),
                     ),
                 loadCredentialReport:
-                    (_) async => throw ProviderReportingException(failure),
+                    (_, _) async => throw ProviderReportingException(failure),
               );
           final loaded = await repository().load();
           expect(

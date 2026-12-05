@@ -69,6 +69,26 @@ final class _WardPulseBindings {
           .lookupFunction<_NativeJsonTransform, _DartJsonTransform>(
             'ward_pulse_cursor_platform_dashboard_snapshot_result_json',
           ),
+      _openRouterPlanDashboardSnapshotResultJson = library
+          .lookupFunction<_NativeJsonTransform, _DartJsonTransform>(
+            'ward_pulse_openrouter_plan_dashboard_snapshot_result_json',
+          ),
+      _openRouterPlatformDashboardSnapshotResultJson = library
+          .lookupFunction<_NativeJsonTransform, _DartJsonTransform>(
+            'ward_pulse_openrouter_platform_dashboard_snapshot_result_json',
+          ),
+      _geminiApiPlatformDashboardSnapshotResultJson = library
+          .lookupFunction<_NativeJsonTransform, _DartJsonTransform>(
+            'ward_pulse_gemini_api_platform_dashboard_snapshot_result_json',
+          ),
+      _deepSeekPlatformDashboardSnapshotResultJson = library
+          .lookupFunction<_NativeJsonTransform, _DartJsonTransform>(
+            'ward_pulse_deepseek_platform_dashboard_snapshot_result_json',
+          ),
+      _googlePlanDashboardSnapshotResultJson = library
+          .lookupFunction<_NativeJsonTransform, _DartJsonTransform>(
+            'ward_pulse_google_plan_dashboard_snapshot_result_json',
+          ),
       _mergeDashboardSnapshotsResultJson = library
           .lookupFunction<_NativeJsonTransform, _DartJsonTransform>(
             'ward_pulse_merge_dashboard_snapshots_result_json',
@@ -111,6 +131,11 @@ final class _WardPulseBindings {
   final _DartJsonTransform _claudeDashboardSnapshotResultJson;
   final _DartJsonTransform _cursorPlanDashboardSnapshotResultJson;
   final _DartJsonTransform _cursorPlatformDashboardSnapshotResultJson;
+  final _DartJsonTransform _openRouterPlanDashboardSnapshotResultJson;
+  final _DartJsonTransform _openRouterPlatformDashboardSnapshotResultJson;
+  final _DartJsonTransform _geminiApiPlatformDashboardSnapshotResultJson;
+  final _DartJsonTransform _deepSeekPlatformDashboardSnapshotResultJson;
+  final _DartJsonTransform _googlePlanDashboardSnapshotResultJson;
   final _DartJsonTransform _mergeDashboardSnapshotsResultJson;
   final _DartJsonTransform _applyAlertSettingsResultJson;
   final _DartJsonTransform _exhaustedWindowsResultJson;
@@ -193,6 +218,41 @@ final class _WardPulseBindings {
     );
   }
 
+  String normalizeOpenRouterPlanReportJson(String reportJson) {
+    return _normalizeReportJson(
+      reportJson,
+      _openRouterPlanDashboardSnapshotResultJson,
+    );
+  }
+
+  String normalizeOpenRouterPlatformReportJson(String reportJson) {
+    return _normalizeReportJson(
+      reportJson,
+      _openRouterPlatformDashboardSnapshotResultJson,
+    );
+  }
+
+  String normalizeGeminiApiPlatformReportJson(String reportJson) {
+    return _normalizeReportJson(
+      reportJson,
+      _geminiApiPlatformDashboardSnapshotResultJson,
+    );
+  }
+
+  String normalizeDeepSeekPlatformReportJson(String reportJson) {
+    return _normalizeReportJson(
+      reportJson,
+      _deepSeekPlatformDashboardSnapshotResultJson,
+    );
+  }
+
+  String normalizeGooglePlanReportJson(String reportJson) {
+    return _normalizeReportJson(
+      reportJson,
+      _googlePlanDashboardSnapshotResultJson,
+    );
+  }
+
   String mergeDashboardSnapshotsJson(Iterable<String> snapshotsJson) {
     final request = jsonEncode([
       for (final snapshotJson in snapshotsJson) jsonDecode(snapshotJson),
@@ -241,7 +301,7 @@ final class _WardPulseBindings {
     );
   }
 
-  /// Budget periods and spend coverage each source declares, by connection.
+  /// Budget periods, spend coverage and optional automatic floor by connection.
   String loadBudgetDeclarationsJson() {
     return _decodeResultJson(
       _budgetDeclarationsResultJson(),
@@ -337,6 +397,26 @@ String normalizeCursorPlatformReportJson(String reportJson) {
   return _bindings.normalizeCursorPlatformReportJson(reportJson);
 }
 
+String normalizeOpenRouterPlanReportJson(String reportJson) {
+  return _bindings.normalizeOpenRouterPlanReportJson(reportJson);
+}
+
+String normalizeOpenRouterPlatformReportJson(String reportJson) {
+  return _bindings.normalizeOpenRouterPlatformReportJson(reportJson);
+}
+
+String normalizeGeminiApiPlatformReportJson(String reportJson) {
+  return _bindings.normalizeGeminiApiPlatformReportJson(reportJson);
+}
+
+String normalizeDeepSeekPlatformReportJson(String reportJson) {
+  return _bindings.normalizeDeepSeekPlatformReportJson(reportJson);
+}
+
+String normalizeGooglePlanReportJson(String reportJson) {
+  return _bindings.normalizeGooglePlanReportJson(reportJson);
+}
+
 String mergeDashboardSnapshotsJson(Iterable<String> snapshotsJson) {
   return _bindings.mergeDashboardSnapshotsJson(snapshotsJson);
 }
@@ -357,8 +437,7 @@ String reconcilePlanRecoveriesJson(String snapshotJson, String pendingJson) {
   return _bindings.reconcilePlanRecoveriesJson(snapshotJson, pendingJson);
 }
 
-/// Each source's declared budget periods and spend coverage, keyed by
-/// connection storage key.
+/// Source capabilities, budget periods and automatic polling by connection.
 String loadBudgetDeclarationsJson() {
   return _bindings.loadBudgetDeclarationsJson();
 }

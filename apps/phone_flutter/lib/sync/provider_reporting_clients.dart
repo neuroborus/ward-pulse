@@ -4,8 +4,120 @@ import 'dart:math';
 import '../dashboard/dashboard_models.dart';
 import '../providers/cursor_session_token.dart';
 import '../providers/provider_connection.dart';
+import '../providers/scoped_reporting_credential.dart';
+import 'data_mode.dart';
 import 'provider_reporting.dart';
 import 'report_period.dart';
+
+final class DeepSeekWalletClient {
+  DeepSeekWalletClient({ProviderReportingHttp? http})
+    : _http = http ?? ProviderReportingHttp();
+
+  final ProviderReportingHttp _http;
+
+  Future<String> fetchBalance({
+    required String apiKey,
+    required Future<void> Function() confirmCurrent,
+  }) => _fetchForegroundKeyReport(
+    _http,
+    Uri.https('api.deepseek.com', '/user/balance'),
+    label: 'DeepSeek balance',
+    apiKey: apiKey,
+    confirmCurrent: confirmCurrent,
+  );
+}
+
+final class OpenRouterPlanClient {
+  OpenRouterPlanClient({ProviderReportingHttp? http})
+    : _http = http ?? ProviderReportingHttp();
+
+  final ProviderReportingHttp _http;
+
+  Future<String> fetchCurrentKey({
+    required String apiKey,
+    required Future<void> Function() confirmCurrent,
+  }) => _fetchForegroundKeyReport(
+    _http,
+    Uri.https('openrouter.ai', '/api/v1/key'),
+    label: 'OpenRouter Plan',
+    apiKey: apiKey,
+    confirmCurrent: confirmCurrent,
+  );
+}
+
+Future<String> _fetchForegroundKeyReport(
+  ProviderReportingHttp http,
+  Uri uri, {
+  required String label,
+  required String apiKey,
+  required Future<void> Function() confirmCurrent,
+}) async {
+  final operation = DataModeOperation.current;
+  if (operation == null ||
+      !operation.allowsLiveWork ||
+      !await operation.isCurrent()) {
+    throw DataModeRetired();
+  }
+  final stopwatch = Stopwatch()..start();
+  final read = await http.getBounded(
+    uri,
+    headers: {'Authorization': 'Bearer $apiKey'},
+    label: label,
+    maxBytes: 64 * 1024,
+    elapsed: () => stopwatch.elapsed,
+    deadline: const Duration(seconds: 30),
+    beforeOpen: confirmCurrent,
+    beforeDispatch: confirmCurrent,
+    retryRateLimits: true,
+    statusOnlyErrors: true,
+  );
+  if (read is BoundedReportingResponse) return read.response.body;
+  throw ProviderReportingException(
+    ProviderReportingFailure.unavailable,
+    details:
+        read == ReportingReadLimit.bytes
+            ? '$label · Response too large'
+            : '$label · Request timed out',
+  );
+}
+
+final class OpenRouterReportingClient {
+  OpenRouterReportingClient({ProviderReportingHttp? http})
+    : _http = http ?? ProviderReportingHttp();
+
+  static const _activityDeadline = Duration(seconds: 30);
+  static const _maxActivityBytes = 8 * 1024 * 1024;
+  final ProviderReportingHttp _http;
+
+  Future<String> fetchActivity(
+    ScopedReportingCredential credential, {
+    required Future<void> Function() confirmCurrent,
+  }) async {
+    final stopwatch = Stopwatch()..start();
+    final read = await _http.getBounded(
+      Uri.https('openrouter.ai', '/api/v1/activity', {
+        'workspace_id': credential.scope,
+        'group_by': 'workspace',
+      }),
+      headers: {'Authorization': 'Bearer ${credential.secret}'},
+      label: 'OpenRouter activity',
+      maxBytes: _maxActivityBytes,
+      elapsed: () => stopwatch.elapsed,
+      deadline: _activityDeadline,
+      beforeDispatch: confirmCurrent,
+      retryRateLimits: true,
+      statusOnlyErrors: true,
+    );
+    if (read is BoundedReportingResponse) return read.response.body;
+    throw ProviderReportingException(
+      ProviderReportingFailure.unavailable,
+      details:
+          read == ReportingReadLimit.bytes
+              ? 'OpenRouter activity · Response too large'
+              : 'OpenRouter activity · Request timed out',
+    );
+  }
+}
 
 final class AnthropicReportingClient {
   AnthropicReportingClient({ProviderReportingHttp? http, Uri? baseUri})

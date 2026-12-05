@@ -70,6 +70,83 @@ class ArrayConstraintTests(unittest.TestCase):
         )
 
 
+class QuantityUnitTests(unittest.TestCase):
+    def test_dashboard_and_both_wear_versions_keep_distinct_quantity_units(self):
+        schemas = validator.load_schemas()
+        dashboard_schema = "dashboard_snapshot.schema.json"
+        dashboard = validator.load_json(SOURCE / "fixtures/snapshots/dashboard_today.json")
+        legacy = validator.load_json(SOURCE / "fixtures" / SUMMARY)
+        ordered = validator.load_json(SOURCE / "fixtures" / ORDERED)
+
+        for unit in ("tokens", "credits", "requests"):
+            quantity = {"unit": unit, "value": "0"}
+            wear_allowance = {
+                "source": "plan",
+                "label": "Daily count",
+                "usedPercent": None,
+                "remaining": quantity,
+                "resetsAt": None,
+                "status": "ok",
+            }
+            dashboard["accounts"][0]["allowances"] = [{
+                **wear_allowance,
+                "id": "test-count",
+                "used": quantity,
+                "limit": quantity,
+                "windowMinutes": None,
+            }]
+            with self.subTest(schema=dashboard_schema, unit=unit):
+                self.assertEqual(
+                    validator.check(
+                        dashboard, schemas[dashboard_schema], schemas,
+                        dashboard_schema, "dashboard",
+                    ),
+                    [],
+                )
+            for name, summary in ((SCHEMA, legacy), (ORDERED_SCHEMA, ordered)):
+                with self.subTest(schema=name, unit=unit):
+                    payload = {**summary, "allowances": [wear_allowance]}
+                    errors = validator.check(payload, schemas[name], schemas, name, "wear")
+                    if unit == "requests":
+                        self.assertEqual(len(errors), 1, errors)
+                        self.assertTrue(
+                            errors[0].startswith("wear.allowances[0].remaining:"),
+                            errors,
+                        )
+                        self.assertIn(
+                            "unit: 'requests' is not one of",
+                            errors[0],
+                        )
+                    else:
+                        self.assertEqual(errors, [])
+
+
+class WalletConstraintTests(unittest.TestCase):
+    def test_wallet_minor_units_match_signed_i64(self):
+        owner = "dashboard_snapshot.schema.json"
+        schemas = {owner: validator.load_json(SOURCE / "schemas" / owner)}
+        schema = schemas[owner]["$defs"]["creditState"]
+        for currency in ("USD", "CNY"):
+            for amount, valid in (
+                (-2**63 - 1, False),
+                (-2**63, True),
+                (2**63 - 1, True),
+                (2**63, False),
+            ):
+                with self.subTest(currency=currency, amount=amount):
+                    credit = {
+                        "walletCurrency": currency,
+                        "remaining": {"currency": currency, "minorUnits": amount},
+                        "granted": None,
+                        "expiresAt": None,
+                        "source": "provider",
+                    }
+                    self.assertEqual(
+                        not validator.check(credit, schema, schemas, owner, "credit"),
+                        valid,
+                    )
+
+
 class ScratchValidatorCase(unittest.TestCase):
     """Owned external inputs for the actual validator; see FixtureValidatorTests."""
 
@@ -319,7 +396,7 @@ class FixtureValidatorTests(ScratchValidatorCase):
         (self.root / "fixtures/snapshots/unmapped.json").unlink()
 
         schema = json.loads(self.schema_sample)
-        schema["$defs"] = {"unused": {"unsupportedRule": True}}
+        schema["$defs"]["unused"] = {"unsupportedRule": True}
         self.schema_path.write_text(json.dumps(schema), encoding="utf-8")
         self.assert_invalid("unused schema keyword", f"{SCHEMA}/$defs/unused", "unsupported keywords")
         self.schema_path.write_bytes(self.schema_sample)

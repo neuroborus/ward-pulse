@@ -1,13 +1,18 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:ward_pulse_bindings/ward_pulse_bindings.dart'
+    show normalizeGeminiApiPlatformReportJson;
+import 'package:ward_pulse_phone/dashboard/connection_snapshot_cache.dart';
 import 'package:ward_pulse_phone/dashboard/phone_live_bindings.dart';
 import 'package:ward_pulse_phone/providers/provider_connection.dart';
 import 'package:ward_pulse_phone/providers/provider_credential_store.dart';
+import 'package:ward_pulse_phone/providers/scoped_reporting_credential.dart';
 import 'package:ward_pulse_phone/providers/claude_account_store.dart';
 import 'package:ward_pulse_phone/providers/codex_account_store.dart';
 import 'package:ward_pulse_phone/providers/connection_rejection_notice.dart';
@@ -41,6 +46,8 @@ import 'package:ward_pulse_phone/widget/phone_widget_sync.dart';
 
 import 'budget_declarations_test_support.dart';
 import 'connection_cache_test_support.dart';
+import 'cursor_billing_test_support.dart';
+import 'selected_data_freshness_test_support.dart';
 
 void main() {
   setUp(injectBudgetDeclarations);
@@ -127,6 +134,123 @@ void main() {
       await bridge.reset();
       await bridge.invoke('mode-authority', 'initializeMode', {});
     });
+    test(
+      'periodic headless sync reads the saved Gemini report without HTTP',
+      () async {
+        const source = ProviderConnectionId.googleGeminiApiPlatform;
+        final secure = FakeSecureStorage();
+        final platform = ObservingCachePlatform(bridge.platform('headless'));
+        final credentials = SecureProviderCredentialStore(
+          storage: secure,
+          platform: platform,
+        );
+        await credentials.writeSecret(
+          source,
+          jsonEncode({
+            'accountId': 'gemini-fixture@example.invalid',
+            'projectId': 'project-example',
+            'subject': 'synthetic-google-subject',
+          }),
+        );
+        final version = (await credentials.readVersion(source))!;
+        final cache = ConnectionSnapshotCache(
+          connection: source.storageKey,
+          platform: platform,
+          readCredentialVersion: () => credentials.readVersion(source),
+        );
+        final retrievedAt = DateTime.utc(2024, 3, 1, 0, 4);
+        const fixtures = '../../fixtures/providers/google';
+        final seeded = DashboardSnapshot.fromJsonString(
+          normalizeGeminiApiPlatformReportJson(
+            jsonEncode({
+              'accountId': 'google-project-local',
+              'projectId': 'project-example',
+              'requestedAtMicros': retrievedAt.microsecondsSinceEpoch,
+              'retrievedAtMicros': retrievedAt.microsecondsSinceEpoch,
+              'pages': [
+                {
+                  'responseJson':
+                      File(
+                        '$fixtures/gemini_monitoring_page_1.json',
+                      ).readAsStringSync(),
+                },
+                {
+                  'pageToken': 'synthetic-page-2',
+                  'responseJson':
+                      File(
+                        '$fixtures/gemini_monitoring_page_2.json',
+                      ).readAsStringSync(),
+                },
+              ],
+            }),
+          ),
+        );
+        expect(await cache.store(seeded, version), isTrue);
+
+        final sourceCalls = <String>[];
+        String? selectedCache;
+        platform.beforeInvoke = (method, arguments) {
+          if (arguments['connection'] == source.storageKey) {
+            sourceCalls.add(method);
+          }
+        };
+        platform.onComplete = (method, arguments, result) {
+          if (method == 'readSnapshot' &&
+              arguments['connection'] == source.storageKey &&
+              result is Map &&
+              result['valid'] == true) {
+            selectedCache = result['snapshot'] as String? ?? selectedCache;
+          }
+        };
+        final requests = <Uri>[];
+        var clients = 0;
+        final output = _SurfaceCapture();
+        _bindSurfaces(
+          capture: output,
+          replies: {'watchSummaryEstablished': false},
+        );
+        final succeeded = await HttpOverrides.runZoned(
+          () => runHeadlessProviderTask(
+            HeadlessProviderSync.taskName,
+            sync:
+                () => providerSyncOnce(
+                  load:
+                      (owner) => loadProviderSyncWork(
+                        owner,
+                        createLive:
+                            () => PhoneLiveBindings.create(
+                              secureStorage: secure,
+                              cachePlatform: platform,
+                            ),
+                        readWindows: (_) => const [],
+                      ),
+                ),
+          ),
+          createHttpClient: (_) {
+            clients++;
+            return _RecordingOfflineClient(requests);
+          },
+        );
+
+        expect(succeeded, isTrue);
+        expect(clients, greaterThan(0));
+        expect(sourceCalls, contains('readSnapshot'));
+        expect(sourceCalls, isNot(contains('acquireFetch')));
+        expect(sourceCalls, isNot(contains('writeSnapshot')));
+        expect(requests, isEmpty);
+        final report = DashboardSnapshot.fromJsonString(
+          selectedCache!,
+        ).accounts.singleWhere((account) => account.source == source);
+        expect(report.lastSuccessfulSyncAt, retrievedAt);
+        expect(report.buckets.first.requests, 11);
+        final proof = output.watchSelections.single!;
+        expect(
+          proof['versions'],
+          containsPair(source.storageKey, version.values),
+        );
+        expect(proof['payloadOrders'], contains(source.storageKey));
+      },
+    );
     for (final boundary in [
       'cache capture',
       'paired cache read',
@@ -2218,7 +2342,157 @@ void main() {
         expect(headless.staleWrites, change == 'kept' ? 1 : 0);
       });
     }
-    final catalogue = providerConnectionCatalog();
+    test('a workspace replacement retires a waiting automatic retry', () async {
+      const source = ProviderConnections.openRouterPlatform;
+      const original = ScopedReportingCredential(
+        scope: 'workspace-original',
+        secret: 'synthetic-original',
+      );
+      const replacement = ScopedReportingCredential(
+        scope: 'workspace-replacement',
+        secret: 'synthetic-replacement',
+      );
+      final retryWaiting = Completer<void>();
+      final resumeRetry = Completer<void>();
+      final transport =
+          _StubReportingTransport()
+            ..response = const ProviderHttpResponse(
+              statusCode: HttpStatus.tooManyRequests,
+              headers: {'retry-after': '0'},
+              body: '',
+            );
+      final platform = ObservingCachePlatform(
+        bridge.platform('workspace-poll'),
+      );
+      var claims = 0;
+      platform.beforeInvoke = (method, arguments) {
+        if (method == 'claimAutomatic' &&
+            arguments['connection'] == source.storageKey) {
+          claims++;
+        }
+      };
+      final storage = FakeSecureStorage();
+      final settings = SecureProviderCredentialStore(
+        platform: bridge.platform('workspace-settings'),
+        storage: storage,
+      );
+      await settings.writeSecret(source, original.encode());
+      final live = PhoneLiveBindings.create(
+        cachePlatform: platform,
+        secureStorage: storage,
+        openRouterClient: OpenRouterReportingClient(
+          http: ProviderReportingHttp(
+            transport: transport,
+            delay: (_) {
+              if (!retryWaiting.isCompleted) retryWaiting.complete();
+              return resumeRetry.future;
+            },
+          ),
+        ),
+      );
+      final operation =
+          await MethodChannelDataModeAuthority(platform: platform).begin();
+      final poll = AutomaticPollContext(
+        readInterval: () async => const Duration(minutes: 5),
+      );
+      final load = operation.run(
+        () => poll.run(
+          live.repository.load,
+          enabledConnections: live.enabledConnections,
+        ),
+      );
+      final retired = expectLater(load, throwsA(isA<DashboardLoadException>()));
+      try {
+        await Future.any([retryWaiting.future, retired]);
+        expect(retryWaiting.isCompleted, isTrue);
+        expect(transport.calls, 1);
+        await settings.writeSecret(source, replacement.encode());
+      } finally {
+        resumeRetry.complete();
+        await retired;
+      }
+      expect(await settings.readSecret(source), replacement.encode());
+      expect(transport.calls, 1);
+      expect(claims, 1);
+    });
+
+    test(
+      'workspace polling retains the original report on access failure',
+      () async {
+        const source = ProviderConnections.openRouterPlatform;
+        final transport =
+            _StubReportingTransport()
+              ..response = ProviderHttpResponse(
+                statusCode: HttpStatus.ok,
+                headers: const {},
+                body:
+                    File(
+                      '../../fixtures/providers/openrouter/activity.json',
+                    ).readAsStringSync(),
+              );
+        final storage = FakeSecureStorage();
+        var now = DateTime.utc(2024, 3, 1, 1);
+        PhoneLiveBindings createLive(String owner) => PhoneLiveBindings.create(
+          secureStorage: storage,
+          cachePlatform: bridge.platform(owner),
+          clock: () => now,
+          openRouterClient: OpenRouterReportingClient(
+            http: ProviderReportingHttp(transport: transport),
+          ),
+        );
+        final live = createLive('workspace-initial');
+        await live.credentialStore.writeSecret(
+          source,
+          const ScopedReportingCredential(
+            scope: 'workspace-example',
+            secret: 'synthetic-management-key',
+          ).encode(),
+        );
+        final poll = AutomaticPollContext(
+          readInterval: () async => const Duration(minutes: 5),
+        );
+        final first = await poll.run(
+          live.repository.load,
+          enabledConnections: live.enabledConnections,
+        );
+        final account = first.accounts.single;
+        expect(poll.attempted, {source.storageKey});
+        expect(account.lastSuccessfulSyncAt, now);
+        expect(account.buckets.map((bucket) => bucket.requests), [5, null, 0]);
+
+        now = now.add(const Duration(days: 1));
+        transport.response = const ProviderHttpResponse(
+          statusCode: HttpStatus.forbidden,
+          headers: {},
+          body: '{}',
+        );
+        final freshEngine = createLive('workspace-recovery');
+        final retained = await freshEngine.repository.load();
+        expect(retained.syncIssue, DashboardSyncIssue.permissionDenied);
+        expect(retained.accounts.single.status, ProviderStatus.stale);
+        expect(
+          retained.accounts.single.lastSuccessfulSyncAt,
+          account.lastSuccessfulSyncAt,
+        );
+        expect(
+          retained.accounts.single.usageCoverage?.toJson(),
+          account.usageCoverage?.toJson(),
+        );
+        expect(
+          retained.accounts.single.buckets.map((bucket) => bucket.requests),
+          [5, null, 0],
+        );
+        expect(transport.calls, 2);
+      },
+    );
+
+    final routes = livePhoneConnections();
+    final catalogue = providerConnectionCatalog().where(
+      (row) =>
+          routes.contains(row.id) &&
+          shippedBudgetDeclarations.automaticPollMinimumOf(row.id.storageKey) !=
+              null,
+    );
     for (final (row, credential) in [
       for (final row in catalogue)
         (row, 'synthetic-saved-credential-000000000000000000'),
@@ -2263,9 +2537,17 @@ void main() {
             await SecureProviderCredentialStore(
               storage: secure,
               platform: platform,
-            ).writeSecret(row.id, credential);
+            ).writeSecret(
+              row.id,
+              row.credentialScopeLabel == null
+                  ? credential
+                  : ScopedReportingCredential(
+                    scope: 'workspace-example',
+                    secret: credential,
+                  ).encode(),
+            );
           }
-          final reporting = _RejectedReportingTransport();
+          final reporting = _StubReportingTransport();
           PhoneLiveBindings createLive() {
             final http = ProviderReportingHttp(transport: reporting);
             return PhoneLiveBindings.create(
@@ -2283,6 +2565,7 @@ void main() {
               anthropicClient: AnthropicReportingClient(http: http),
               cursorClient: CursorPlanClient(http: http),
               cursorReportingClient: CursorPlatformClient(http: http),
+              openRouterClient: OpenRouterReportingClient(http: http),
             );
           }
 
@@ -2346,6 +2629,115 @@ void main() {
         },
       );
     }
+
+    test(
+      'headless retains the wallet cache and replaces a retired widget reading',
+      () async {
+        const source = ProviderConnections.deepSeekPlatform;
+        const cursor = ProviderConnections.cursorPlan;
+        final platform = bridge.platform('wallet-cache');
+        final transport = _StubReportingTransport();
+        var cursorRequests = 0;
+        final live = PhoneLiveBindings.create(
+          secureStorage: FakeSecureStorage(),
+          cachePlatform: platform,
+          cursorClient: CursorPlanClient(
+            http: ProviderReportingHttp(
+              transport: _CursorPlanTransport(
+                40,
+                onRequest: () => cursorRequests++,
+              ),
+            ),
+          ),
+          deepSeekWalletClient: DeepSeekWalletClient(
+            http: ProviderReportingHttp(transport: transport),
+          ),
+        );
+        final store = live.credentialStore as SecureProviderCredentialStore;
+        await store.writeSecret(source, 'synthetic-wallet-key');
+        final version = (await store.readVersion(source))!;
+        final snapshot = DashboardSnapshot.fromJsonString(
+          File(
+            '../../fixtures/snapshots/dashboard_deepseek.json',
+          ).readAsStringSync(),
+        );
+        final cache = ConnectionSnapshotCache(
+          connection: source.storageKey,
+          platform: platform,
+          readCredentialVersion: () => store.readVersion(source),
+        );
+        expect(await cache.store(snapshot, version), isTrue);
+
+        await store.writeSecret(cursor, 'synthetic-cursor-session');
+        await SecurePhoneWidgetPreferenceStore().write(
+          const PhoneWidgetPreferences(selectedIds: [cursorOwnPoolId]),
+        );
+        final capture = _SurfaceCapture();
+        final replies = <String, Object?>{
+          'beginLoad': {
+            'load': 1,
+            'settingsRevision': 0,
+            'observed': 0,
+            'established': false,
+          },
+          'accept': true,
+          'established': false,
+          'issue': 1,
+        };
+        _bindSurfaces(capture: capture, replies: replies);
+        final failures = <String>[];
+        late AutomaticPollContext poll;
+        Future<void> run() => providerSyncOnce(
+          load: (owner) {
+            poll = AutomaticPollContext.current!;
+            return loadProviderSyncWork(
+              owner,
+              createLive: () => live,
+              readWindows: (_) => const [],
+            );
+          },
+          markWidgetStale: ({required isCurrent}) async {},
+          logFailure: (step, _, _) => failures.add(step),
+        );
+        await run();
+        expect(failures, isEmpty);
+        expect(cursorRequests, 1);
+        expect(capture.widgetData['row_count'], 1);
+        expect(capture.widgetData['row_0_percent'], '60% left');
+        expect(capture.redraws, hasLength(1));
+
+        await store.deleteSecret(cursor);
+        replies.addAll({
+          'beginLoad': {
+            'load': 2,
+            'settingsRevision': 0,
+            'observed': 1,
+            'established': true,
+          },
+          'established': true,
+          'issue': 2,
+        });
+        await run();
+        expect(failures, isEmpty);
+        expect(cursorRequests, 1);
+        expect(capture.redraws, hasLength(2));
+        expect(capture.widgetData['ticket'], 2);
+        expect(capture.widgetData['row_count'], 0);
+        expect(capture.widgetData['empty'], '1');
+        expect(capture.widgetData['row_0_percent'], isEmpty);
+        expect(
+          poll.skipped[source.storageKey],
+          isA<ForegroundReportNotRequested>(),
+        );
+        expect(poll.retainedAccountIds[source.storageKey], {
+          snapshot.accounts.single.accountId,
+        });
+        expect(transport.calls, 0);
+        expect(await live.rejectionNotices.read(), isEmpty);
+        expect((await store.readVersion(source))!.sameCache(version), isTrue);
+      },
+    );
+
     test(
       'paused bindings omit Claude plan during offline fallback and recovery',
       () async {
@@ -3050,6 +3442,33 @@ void main() {
       },
     );
 
+    test('headless Wear cooldown ignores a newer wallet report', () async {
+      final walletAt = DateTime.now().toUtc().subtract(
+        const Duration(seconds: 30),
+      );
+      final planAt = walletAt.subtract(const Duration(hours: 3));
+      final plan = freshnessSnapshot([
+        freshnessAccount(
+          'cursor',
+          'cursor.plan',
+          at: planAt,
+          allowances: [freshnessAllowance('cursor-plan-models')],
+        ),
+      ], at: planAt);
+      final capture = _SurfaceCapture();
+      _bindSurfaces(capture: capture);
+      final live = _LiveFixture(snapshot: withWalletReport(plan, walletAt));
+      live.release.complete();
+      final headless = _HeadlessRun();
+      await headless.sync(live.create);
+
+      expect(headless.failures, isNot(contains('watch')));
+      final published = capture.watchSummaries.single;
+      expect(published['generatedAt'], plan.generatedAt.toIso8601String());
+      expect(published['manualRefreshAllowed'], isTrue);
+      expect(published['manualRefreshAvailableAt'], isNull);
+    });
+
     for (final crossed in [false, true]) {
       test(
         'headless Wear cooldown follows the claim, not a report dated before a clock rollback${crossed ? ' once the clock passes it' : ''}',
@@ -3620,6 +4039,24 @@ void main() {
 
 typedef _RecordedFailure = ({String step, Object error, StackTrace stackTrace});
 
+final class _RecordingOfflineClient extends Fake implements HttpClient {
+  _RecordingOfflineClient(this.requests);
+
+  final List<Uri> requests;
+
+  @override
+  Duration? connectionTimeout;
+
+  @override
+  Future<HttpClientRequest> getUrl(Uri url) async {
+    requests.add(url);
+    throw const SocketException('Unexpected headless HTTP request.');
+  }
+
+  @override
+  Future<HttpClientRequest> postUrl(Uri url) => getUrl(url);
+}
+
 final class _OpenAiReportingTransport implements ProviderHttpTransport {
   const _OpenAiReportingTransport({
     required this.providerFails,
@@ -3694,15 +4131,20 @@ final class _CursorPlanTransport implements ProviderHttpTransport {
   }) async => throw StateError('Unexpected synthetic Cursor request.');
 }
 
-final class _RejectedReportingTransport implements ProviderHttpTransport {
+final class _StubReportingTransport with BufferedReportingTestTransport {
   int calls = 0;
+  ProviderHttpResponse response = const ProviderHttpResponse(
+    statusCode: 401,
+    headers: {},
+    body: '{}',
+  );
   @override
   Future<ProviderHttpResponse> get(
     Uri uri, {
     required Map<String, String> headers,
   }) async {
     calls++;
-    return const ProviderHttpResponse(statusCode: 401, headers: {}, body: '{}');
+    return response;
   }
 
   @override

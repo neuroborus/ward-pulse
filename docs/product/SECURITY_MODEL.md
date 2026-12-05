@@ -55,10 +55,15 @@ warning. Android Clear storage removes the event with the other local records. F
 and snapshot writes retain confirmed data without fencing valid credentials. Failed in-memory
 preference commits must not leak notice fields into subsequent whole-map writes.
 
-Credential changes commit a generation barrier and discard the matching cache before awaiting
-secure-storage writes/deletes. Immutable key references keep abandoned older SDK operations
-from clobbering a newer login. Cancelled reconnect restores the prior immutable credential
-under a fresh generation; first-time cancellation stays unconnected. Pending/unknown operations
+Credentials, reporting scope, generations, cache, history, refresh and rejection status
+belong to the exact source key. A scoped route commits its selected scope and credential
+together in the same encrypted value and derives its local owner from the accepted scope
+and principal. A scope change uses the reconnect generation barrier. The barrier discards
+that source's cache before secure-storage writes or deletes, so late results under the old
+scope cannot replace it or update a sibling's history, status or alerts. Immutable key
+references keep abandoned older SDK operations from clobbering a newer login. Cancelled
+reconnect restores the prior immutable credential under a fresh generation. First-time
+cancellation stays unconnected. Pending/unknown operations
 fail closed. Explicit reconnect can recover them without selecting an uncertain candidate.
 After a failed activation, whole-map writes for healthy sibling connections preserve the
 confirmed prior lifecycle state, so restart cannot select the unconfirmed credential slot.
@@ -200,6 +205,137 @@ transaction over network waits.
 - Treat the adapter as experimental, keep failures isolated, and do not extend it to prompts,
   agent execution, or arbitrary Cursor dashboard scraping.
 
+## OpenRouter Workspace Reporting
+
+- Debug builds expose Workspace reporting. Use an expiring workspace-scoped **Read only**
+  management key from the workspace's **Keys → Management keys**. The app commits the
+  selected workspace ID and key in one encrypted value behind the existing reconnect
+  and cache fence. Replacing the scope requires saving the credential pair again.
+- The phone sends the key as a Bearer credential only to
+  `GET https://openrouter.ai/api/v1/activity` with that `workspace_id` and
+  `group_by=workspace`. The client disables redirects and bounds reads and retries.
+  Each dispatch checks the captured credential generation.
+  The workspace and response reach the Rust adapter for row validation. The key stays
+  in the phone shell. The normalized snapshot carries usage and UTC coverage.
+- A read-only management key can read other authorized metadata within its scope.
+  Keep secure credential values, workspace IDs, headers and raw responses out of logs
+  and watch output. Verify workspace access before public activation. Any claim about
+  the key's read-only policy requires separate evidence. If that policy remains
+  unverified, require [explicit publication acceptance](PROVIDER_REPORTING.md#pending-acceptance).
+
+### OpenRouter Plan probe
+
+- Android Debug stores a separately entered standard API key for Plan. The key can
+  make billable inference calls. WardPulse sends it only as a Bearer credential to
+  `GET https://openrouter.ai/api/v1/key`. The client bounds reads and short rate-limit
+  retries, disables redirects and uses HTTP status for errors. The redacted key label
+  serves as display metadata. Keep credentials, headers and raw responses out of
+  diagnostics, fixtures and Wear output.
+- An explicit save or refresh in Live mode starts a Plan check. The current Activity
+  ticket, Live generation and exact credential ownership gate dispatch, retries,
+  cache publication and Providers feedback. Recheck all three before persisting a
+  queued rejection notice. Plan and Workspace use separate credentials and cache
+  scopes. Refresh and deletion reconcile sibling sources from cache only.
+- Separately authorized verification uses existing keys and activity. Check access
+  for a workspace-scoped **Read only** management key independently. Successful
+  reads establish access. Provider permission evidence establishes key policy.
+  Retain sanitized observations and follow the
+  [counter and access checks](PROVIDER_REPORTING.md#openrouter-plan-gate) before public
+  Android release.
+
+## Gemini API Monitoring
+
+- Android Debug requires a one-use receipt from an explicit Providers action in Live
+  mode. Connect and Reconnect use the Android account chooser restricted to Google
+  accounts. Check the returned type and name before asking the user to confirm the
+  account and project together. Refresh uses the saved confirmed pair. Bind
+  authorization to the selected account with `setAccount(Account)`.
+  [Android authorization](https://developer.android.com/identity/authorization)
+- Match the action, stage, Activity ticket, Live generation and exact credential stamp
+  before authorization and before launching consent. Only its matching chooser or
+  consent result survives an expected Activity pause. Require fresh Activity proof
+  after resume. Denial, supersession, Activity destruction and leaving Live cancel the
+  action. Current ownership governs report dispatch, cache publication and Providers
+  feedback.
+- Require the effective scopes `https://www.googleapis.com/auth/monitoring.read`,
+  `openid` and `email`, allowing documented aliases. Send the exact grant bearer to
+  `GET https://openidconnect.googleapis.com/v1/userinfo`. Require a verified email
+  matching the selected account and a nonempty `sub`.
+  Refresh also requires the saved `sub`. Keep the bearer in memory and send it only to
+  UserInfo and the selected-project Monitoring GETs. Bound both reads and disable
+  redirects. Check action, Live mode, Activity and selection ownership before sending
+  and after each response.
+  [Google UserInfo](https://developers.google.com/identity/openid-connect/openid-connect#obtainuserinfo)
+- Store only the verified account, subject and project in the encrypted selection.
+  A canceled replacement preserves the previous binding and report. Commit a verified
+  replacement and retire its predecessor before the first Monitoring GET. Disconnect
+  cancels pending work and retires the binding and report. Cache only normalized
+  readings. Startup, automatic, headless and Wear loads read the cache. Explicit
+  actions reconcile sibling sources from cache. Keep credentials, account identifiers,
+  project IDs and raw replies out of logs and Wear output. See the
+  [Debug setup, live verification and public activation gates](PROVIDER_REPORTING.md#android-authorization-gate).
+
+## Google Plan handoffs
+
+- An explicit Firefox extension action uses temporary `activeTab` access and isolated
+  `scripting` on the visible top-level `https://gemini.google.com/usage` page. The
+  extension checks the document ID, visible account and window evidence. Keep sign-in,
+  cookies, the raw account marker and page contents in the browser. Preserve browser
+  frame and content security restrictions.
+- The private preview issues a `WPG1` receipt of at most 1,024 UTF-8 bytes for up to
+  two minutes from capture. The receipt carries the temporary action code and a
+  SHA-256 digest of the UTF-8 source key, a newline and the visible account identifier.
+  Keep receipts, codes and raw account markers out of logs, artifacts and remote URLs.
+- In Android Debug Live, an explicit Paste reads one bounded plain-text clipboard item.
+  Check the code, receipt age and scope before preview. The extension verifies its
+  browser document. Treat pasted data as untrusted. Android approval consumes the
+  current action once and authorizes import of the previewed windows and fingerprint.
+  Refresh requires the bound fingerprint. Reconnect can establish a replacement scope
+  after approval. A canceled or invalid reading preserves the previous good report.
+- Staging and publication use existing foreground, Live mode and source-generation
+  checks. Success requires a stored current report. Reconnect and Disconnect retire
+  the old source generation. Only compatible normalized metrics travel through the
+  existing widget and Wear paths. Keep codes, receipts and account identifiers off
+  those surfaces.
+- The Debug Antigravity prototype targets the unmodified Android ARM64 CLI through
+  the Termux foreground-action bridge for the fixed `agy usage --json` command. The
+  CLI owns sign-in. The bridge gives the explicit one-shot PendingIntent only to
+  a Termux installation whose sole current signing certificate matches a separately
+  qualified SHA-256 digest. The callback delivers to a non-exported receiver. The
+  bridge checks the active Activity and selected account and passes only normalized
+  readings to its caller. The signed-in decoder remains gated.
+  Keep CLI credentials, raw output and account identifiers out of diagnostics and
+  Wear payloads.
+- Gemini Apps collection starts with an explicit foreground import in Debug Live.
+  Ordinary loads use the cache. Antigravity's phone route remains closed.
+  See the [pending Android and account gates](PROVIDER_REPORTING.md#google-plan-allowances).
+
+## DeepSeek Prepaid Wallet
+
+- Android Debug stores a user-entered, revocable Platform key in Android secure storage.
+  A standard key retains billable inference authority. WardPulse sends it only as a
+  Bearer credential to `GET https://api.deepseek.com/user/balance`, with bounded reads
+  and redirects disabled. Keep keys, headers and raw responses out of diagnostics,
+  fixtures and Wear output. Normalized wallet amounts stay on the phone.
+- Live checks begin on an explicit save or refresh in Providers. Demo and Mock saves
+  make no live check. Current Activity, Live mode and credential ownership are required
+  for dispatch, retries, cache publication and Providers feedback. Recheck ownership
+  when a queued authentication rejection would persist its notice. Refresh and
+  deletion reconcile sibling sources from cache. See the
+  [wallet setup gate](PROVIDER_REPORTING.md#wallet-setup-gate) for separate live
+  verification and public Android clearance.
+
+### DeepSeek Chat Plan observation
+
+- Limit separately authorized observation to the first-party signed-in Chat UI.
+  Sign-in and session credentials stay with the first-party client. Keep prompts,
+  account identifiers and raw responses out of diagnostics and Wear output.
+- Manual observation does not authorize automated collection. Establish a
+  provider-permitted path before adding collection. Do not copy session secrets,
+  call undocumented Chat endpoints or bypass access controls. Platform wallet or
+  Harness credentials do not authorize Chat reporting. Keep the route unpublished
+  pending the [Chat Plan gate](PROVIDER_REPORTING.md#deepseek-chat-plan-gate).
+
 ## Phone-to-Watch Sync
 
 - The Data Layer payload follows `schemas/watch_dashboard_summary.schema.json`, which owns its
@@ -226,6 +362,11 @@ transaction over network waits.
   from a retired generation, resends the current summary without provider work. An empty body
   is the v9 legacy tap: in generation 0 it still requests a provider refresh under the cadence
   rules, and in a later generation it only resends.
+- Both Wear projections use the same closed provider vocabulary: `openai`, `codex`,
+  `claude`, `cursor`, and `mock`. The phone omits `providers` entries and purchased credits
+  for other tokens, including their contributions to `creditsGlance`. Compatible Plan windows
+  and percent rings still travel in their existing fields. The projection preserves both
+  schema versions, the neutral v9 Demo summary, and the existing watch-face slot capacity.
 - Mock payloads are produced only by debug builds after the user explicitly enables mock data.
   Debug Mock data is a seeded multi-provider demo (OpenAI, Codex, Claude, Cursor), not the
   legacy single `provider: mock` golden fixture. Release Wear builds reject mock payloads.

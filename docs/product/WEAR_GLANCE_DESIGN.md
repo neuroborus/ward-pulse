@@ -5,6 +5,46 @@
 watch-face baseline in [`WATCH_RING_DESIGN.md`](WATCH_RING_DESIGN.md): this screen is a
 **text legend** for face ring colors, not a face clone.
 
+## Revision 2026-12-03 — summary evidence and empty states
+
+Before the first summary, keep the existing onboarding. Once a summary arrives, render
+known rings through the existing legend. For an empty legend, give
+`selectedRingDataUnavailable` precedence and show `Ring data unavailable`. With no rings
+selected and compatible account or allowance evidence, keep `Choose percent rings` /
+`in the phone app`. With neither kind of evidence, show `No watch data`. A known exhausted
+ring keeps its row and grey track.
+
+When compatible readings are present and the provider list is empty, the status
+complication shows the normal status without a provider label. Keep the existing Demo and
+Mock precedence and the established refresh and status styling.
+
+Native verification remains **Pending** on `wardpulse_wear_round_api36_1`. During HOST
+acceptance, compare a newer phone paired with an older watch and an older phone paired
+with upgraded Wear. Exercise mixed and new-provider-only projections where available
+with known rings, unavailable rings and explicit empty selections. An older watch can
+render compatible new rings with its neutral fallback and may show its connect prompt
+or `NO DATA` when it relies on the legacy provider list.
+
+## Revision 2026-12-03 — Gemini Apps and Antigravity accents
+
+Gemini Apps uses Google blue `#4086EF` and Antigravity uses lilac `#9F79D9`. Resolve the
+accent and reading through the exact source and window. Existing IDs keep their decoding.
+Both Wear projections carry `Gemini Apps · <window>` and `Antigravity · <window>` in
+the existing Plan windows label field. Keep both sources independently selectable when
+eligible. Use the same metric accent for the Glance arc and the complication ColorRamp.
+The [owner's palette selection and CIE76 desk comparison](PROVIDER_CANDIDATES.md#provider-and-metric-accents)
+record Google and Antigravity at ΔE 26.2.
+
+Keep the existing selection defaults and explicit empty state, three bands, two pairs and
+eight WFF slots. True zero keeps its grey track and pale-red `0%` token. An unavailable
+reading stays absent and can recover under its saved selection. Preserve status styling.
+
+Native rendering remains **Pending** on `wardpulse_wear_round_api36_1`. Compare same-named
+Gemini Apps and Antigravity windows together and confirm each keeps its own reading,
+label and accent. Compare an initially unavailable selection with its recovered reading
+under the same saved ID. Include true zero and both mixed-version pairings in HOST
+verification.
+
 ## Revision 2026-11-27 — Demo data detail
 
 A summary with product Demo provenance shows **Demo data** in the existing detail line,
@@ -746,8 +786,9 @@ Rules:
 
 | Empty state | Copy |
 |-------------|------|
-| No rings selected | `Choose percent rings` / `in the phone app` |
+| No rings selected, with compatible account or allowance evidence | `Choose percent rings` / `in the phone app` |
 | Selected ring entries, but no known usable percentages | `Ring data unavailable` |
+| No rings selected and no compatible account or allowance evidence | `No watch data` |
 | All selected known metrics exhausted | Keep every selected row, grey tracks and pale-red `0%` tokens |
 
 ## Refresh status control

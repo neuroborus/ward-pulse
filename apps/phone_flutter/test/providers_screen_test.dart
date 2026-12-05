@@ -15,6 +15,7 @@ import 'package:ward_pulse_phone/providers/alert_threshold_dialogs.dart';
 import 'package:ward_pulse_phone/providers/budget_declarations.dart';
 import 'package:ward_pulse_phone/providers/codex_account_service.dart';
 import 'package:ward_pulse_phone/providers/credential_dialog.dart';
+import 'package:ward_pulse_phone/providers/gemini_monitoring_row.dart';
 import 'package:ward_pulse_phone/providers/provider_connection.dart';
 import 'package:ward_pulse_phone/providers/connection_lifecycle.dart';
 import 'package:ward_pulse_phone/providers/provider_connection_row.dart';
@@ -28,6 +29,235 @@ import 'budget_declarations_test_support.dart';
 
 void main() {
   setUp(injectBudgetDeclarations);
+
+  testWidgets(
+    'Gemini setup feedback and binding survive disposal of the initiating row',
+    (tester) async {
+      const source = ProviderConnectionId.googleGeminiApiPlatform;
+      final requests = <GeminiMonitoringTap>[];
+      var binding = GeminiMonitoringBinding.unbound;
+      final bindingChanges = ValueNotifier(0);
+      addTearDown(bindingChanges.dispose);
+      final write = Completer<void>();
+      final remove = Completer<void>();
+      final retained = DashboardSnapshot.empty(
+        generatedAt: DateTime.utc(2024, 3, 1),
+      ).withAccounts([_windowAccount('google', source.storageKey, [])]);
+      final page = ValueNotifier(true);
+      addTearDown(page.dispose);
+      void publish(GeminiMonitoringBinding value) {
+        binding = value;
+        bindingChanges.value++;
+      }
+
+      var changed = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ValueListenableBuilder<bool>(
+              valueListenable: page,
+              builder:
+                  (context, visible, _) =>
+                      visible
+                          ? GeminiMonitoringRow(
+                            connection: providerConnectionCatalog().singleWhere(
+                              (row) => row.id == source,
+                            ),
+                            readBinding: () async => binding,
+                            bindingChanges: bindingChanges,
+                            onAction: (
+                              intent, {
+                              onSelectionCommitted,
+                              onReport,
+                              onFailure,
+                            }) async {
+                              final attempt =
+                                  intent.consume(allowTestReceipt: false)!;
+                              expect(
+                                intent.consume(allowTestReceipt: false),
+                                isNull,
+                              );
+                              requests.add(attempt);
+                              final project = attempt.projectId;
+                              if (project != null) {
+                                final confirmed = await attempt.confirmAccount(
+                                  'selected@example.invalid',
+                                  project,
+                                );
+                                if (!confirmed)
+                                  throw const GeminiMonitoringCancelled();
+                                await write.future;
+                                publish(GeminiMonitoringBinding.verified);
+                                onSelectionCommitted!();
+                                const error = GeminiMonitoringUnavailable();
+                                onFailure!(error);
+                                throw error;
+                              }
+                              onReport!(retained, updated: false);
+                              return retained;
+                            },
+                            onDisconnect: (onRetired) async {
+                              await remove.future;
+                              publish(GeminiMonitoringBinding.unbound);
+                              onRetired();
+                            },
+                            onReportChanged: () => changed++,
+                          )
+                          : const SizedBox(),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Refresh'), findsNothing);
+      expect(find.text('Reconnect'), findsNothing);
+
+      Future<void> enterProject({bool checkInvalid = false}) async {
+        await tester.tap(find.text('Connect'));
+        await tester.pumpAndSettle();
+        final field = find.byType(TextFormField);
+        if (checkInvalid) {
+          for (final invalid in [
+            '',
+            'Project-Example',
+            ' project-example',
+            'project-example ',
+          ]) {
+            await tester.enterText(field, invalid);
+            await tester.tap(find.text('Choose Google account'));
+            await tester.pumpAndSettle();
+            expect(
+              find.text('Enter a valid Google Cloud project ID.'),
+              findsOneWidget,
+            );
+            expect(requests, isEmpty);
+          }
+        }
+        await tester.enterText(field, 'project-example');
+        await tester.tap(find.text('Choose Google account'));
+        // The progress indicator keeps ticking behind the confirmation route.
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.textContaining('selected@example.invalid'), findsOneWidget);
+        expect(find.textContaining('project-example'), findsOneWidget);
+      }
+
+      await enterProject(checkInvalid: true);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(requests, hasLength(1));
+      expect(changed, 0);
+      expect(find.text('Connect'), findsOneWidget);
+      expect(find.text('Refresh'), findsNothing);
+      expect(find.byType(SnackBar), findsNothing);
+
+      await enterProject();
+      Future<void> reopenProviders() async {
+        page.value = false;
+        await tester.pumpAndSettle();
+        expect(find.byType(GeminiMonitoringRow), findsNothing);
+        page.value = true;
+        await tester.pumpAndSettle();
+      }
+
+      await tester.tap(find.text('Confirm'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await reopenProviders();
+      expect(find.text('Connect'), findsOneWidget);
+      expect(find.text('Refresh'), findsNothing);
+
+      write.complete();
+      await tester.pumpAndSettle();
+      expect(changed, 1);
+      final feedback = find.widgetWithText(
+        SnackBar,
+        'Gemini API monitoring unavailable',
+      );
+      expect(feedback, findsOneWidget);
+      expect(find.text('Gemini API report updated'), findsNothing);
+      expect(find.text('Google account verified'), findsOneWidget);
+      expect(find.text('Reconnect'), findsOneWidget);
+      expect(find.text('Refresh'), findsOneWidget);
+
+      ScaffoldMessenger.of(tester.element(feedback)).removeCurrentSnackBar();
+      await tester.tap(find.text('Refresh'));
+      await tester.pumpAndSettle();
+      expect(requests, hasLength(3));
+      expect(requests.last.projectId, isNull);
+      expect(find.text('Gemini API report updated'), findsNothing);
+      expect(find.text('Gemini API monitoring unavailable'), findsNothing);
+
+      await tester.tap(find.text('Disconnect'));
+      await reopenProviders();
+      expect(find.text('Refresh'), findsOneWidget);
+      remove.complete();
+      await tester.pumpAndSettle();
+      expect(changed, 3);
+      expect(find.text('Connect'), findsOneWidget);
+      expect(find.text('Refresh'), findsNothing);
+    },
+  );
+
+  for (final reportsFailure in [false, true]) {
+    testWidgets(
+      reportsFailure
+          ? 'Gemini failure callback and rethrow show feedback once'
+          : 'Gemini refresh shows a current admission denial',
+      (tester) async {
+        await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+          SystemChannels.lifecycle.name,
+          SystemChannels.lifecycle.codec.encodeMessage(
+            'AppLifecycleState.resumed',
+          ),
+          (_) {},
+        );
+        final connection = providerConnectionCatalog().singleWhere(
+          (row) => row.id == ProviderConnectionId.googleGeminiApiPlatform,
+        );
+        final bindingChanges = ValueNotifier(0);
+        addTearDown(bindingChanges.dispose);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: GeminiMonitoringRow(
+                connection: connection,
+                readBinding: () async => GeminiMonitoringBinding.verified,
+                bindingChanges: bindingChanges,
+                onAction: (
+                  _, {
+                  onSelectionCommitted,
+                  onReport,
+                  onFailure,
+                }) async {
+                  const error = GeminiMonitoringUnavailable();
+                  if (reportsFailure) onFailure!(error);
+                  throw error;
+                },
+                onDisconnect: (_) async => fail('Unexpected disconnect'),
+                onReportChanged: () => fail('Unexpected report change'),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final refresh = find.widgetWithText(TextButton, 'Refresh');
+        await tester.tap(refresh);
+        await tester.pumpAndSettle();
+        final feedback = find.widgetWithText(
+          SnackBar,
+          GeminiMonitoringUnavailable.defaultMessage,
+        );
+        expect(feedback, findsOneWidget);
+        expect(tester.widget<TextButton>(refresh).onPressed, isNotNull);
+
+        ScaffoldMessenger.of(tester.element(feedback)).removeCurrentSnackBar();
+        await tester.pumpAndSettle();
+        expect(find.byType(SnackBar), findsNothing);
+      },
+    );
+  }
 
   testWidgets(
     'paused Claude Connect explains the policy without opening sign-in',
@@ -584,14 +814,28 @@ void main() {
     'Plan catalogue uses owning connection and only absent-ID fallback',
     (tester) async {
       final snapshot = _windowSnapshot([
-        _windowAccount('cursor', 'cursor.plan', ['Models', 'Other Models']),
+        _windowAccount(
+          'cursor',
+          'cursor.plan',
+          ['Models', 'Other Models', 'Undeclared'],
+          ids: [
+            'cursor-plan-models',
+            'cursor-plan-other',
+            'unsupported-window',
+          ],
+        ),
         _windowAccount('cursor', 'cursor.platform', ['Sibling only']),
         _windowAccount('cursor', 'unrecognized', ['Unknown owner']),
-        _windowAccount('codex', null, ['Legacy dynamic']),
+        _windowAccount(
+          'codex',
+          null,
+          ['Legacy dynamic'],
+          ids: ['reported-primary'],
+        ),
         _windowAccount('claude', null, ['Legacy weekly']),
         _windowAccount('openai', null, ['Legacy reporting']),
       ]);
-      await tester.pumpWidget(
+      Future<void> show(DashboardSnapshot? displayed) => tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
             body: ProvidersScreen(
@@ -602,11 +846,12 @@ void main() {
               onCredentialsChanged: () {},
               alertThresholds: const AlertThresholdPreferences(),
               onAlertThresholdsChanged: (_) async => fail('Unexpected save'),
-              snapshot: snapshot,
+              snapshot: displayed,
             ),
           ),
         ),
       );
+      await show(snapshot);
       await tester.pumpAndSettle();
       for (final (row, labels) in [
         ('Claude plan', ['Legacy weekly']),
@@ -622,11 +867,20 @@ void main() {
           dialog.planWindows.every((value) => value.usedPercent == null),
           isTrue,
         );
+        expect(find.text('Undeclared'), findsNothing);
         expect(find.text('Sibling only'), findsNothing);
         expect(find.text('Unknown owner'), findsNothing);
         expect(find.text('Legacy reporting'), findsNothing);
         for (final label in labels) {
           expect(find.text(label), findsOneWidget);
+        }
+        if (row == 'Claude plan') {
+          await show(null);
+          await tester.pumpAndSettle();
+          expect(find.text('Legacy weekly'), findsOneWidget);
+          expect(find.textContaining('Unavailable window'), findsOneWidget);
+          await show(snapshot);
+          await tester.pumpAndSettle();
         }
         await tester.tap(find.text('Cancel'));
         await tester.pumpAndSettle();
@@ -641,7 +895,7 @@ void main() {
     var preferences = const AlertThresholdPreferences().withConnection(
       ProviderConnections.cursorPlan,
       const ConnectionAlertThresholds(
-        planWindows: {'saved': AlertPercentThreshold()},
+        planWindows: {'cursor-plan-models': AlertPercentThreshold()},
       ),
     );
     DashboardSnapshot? snapshot;
@@ -684,7 +938,12 @@ void main() {
     expect(saves, 0);
     refresh(() {
       snapshot = _windowSnapshot([
-        _windowAccount('cursor', 'cursor.plan', ['Initial'], ids: ['saved']),
+        _windowAccount(
+          'cursor',
+          'cursor.plan',
+          ['Initial'],
+          ids: ['cursor-plan-models'],
+        ),
       ]);
     });
     await tester.pumpAndSettle();
@@ -706,7 +965,7 @@ void main() {
           'cursor',
           'cursor.plan',
           ['New pool', 'Renamed'],
-          ids: ['new', 'saved'],
+          ids: ['cursor-plan-other', 'cursor-plan-models'],
         ),
       ]);
     });
@@ -721,7 +980,7 @@ void main() {
     expect(
       preferences
           .forConnection(ProviderConnections.cursorPlan)
-          .planWindows['saved']!
+          .planWindows['cursor-plan-models']!
           .at,
       83,
     );
@@ -743,10 +1002,83 @@ void main() {
     await _openRowAlerts(tester, 'Cursor plan');
     expect(find.text('Plan'), findsOneWidget);
     expect(find.text('Purchased'), findsOneWidget);
-    expect(find.text('Plan window · saved'), findsOneWidget);
+    expect(find.text('Plan window · cursor-plan-models'), findsOneWidget);
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('inactive Plan overrides survive Save and become active again', (
+    tester,
+  ) async {
+    const source = ProviderConnections.cursorPlan;
+    const window = 'cursor-plan-other';
+    final restricted = budgetDeclarationsWith({
+      source.storageKey: BudgetDeclaration(
+        periods: const [],
+        spendCoverage: BudgetSpendCoverage.currentDay,
+        planAllowanceIds: const [AllowanceId.exact('cursor-plan-models')],
+        purchasedAllowanceIds: cursorPurchasedIds,
+      ),
+    });
+    injectBudgetDeclarations(restricted);
+    var preferences = const AlertThresholdPreferences().withConnection(
+      source,
+      const ConnectionAlertThresholds(
+        planWindows: {window: AlertPercentThreshold(at: 83)},
+      ),
+    );
+    final snapshot = _windowSnapshot([
+      _windowAccount(
+        'cursor',
+        source.storageKey,
+        ['Models', 'Other Models'],
+        ids: ['cursor-plan-models', window],
+      ),
+    ]);
+    Future<void> show() async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ProvidersScreen(
+              onRefresh: _noRefresh,
+              credentialStore: const EmptyProviderCredentialStore(),
+              codexAccountService: const EmptyCodexAccountService(),
+              claudeAccountService: const EmptyClaudeAccountService(),
+              onCredentialsChanged: () {},
+              alertThresholds: preferences,
+              onAlertThresholdsChanged: (edit) async {
+                preferences = edit(preferences);
+              },
+              snapshot: snapshot,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    await show();
+    await _openRowAlerts(tester, 'Cursor plan');
+    expect(find.text('Models'), findsOneWidget);
+    expect(find.text('Plan window · reading unavailable.'), findsOneWidget);
+    expect(find.text('Other Models'), findsNothing);
+    expect(find.text('Plan window · $window'), findsNothing);
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(preferences.forConnection(source).planWindows[window]!.at, 83);
+    expect(find.byIcon(Icons.notifications_active_outlined), findsNothing);
+
+    BudgetDeclarations.debugOverride = shippedBudgetDeclarations;
+    await show();
+    expect(find.byIcon(Icons.notifications_active_outlined), findsOneWidget);
+    await _openRowAlerts(tester, 'Cursor plan');
+    final editor = tester.widget<AlertPercentThresholdEditor>(
+      find.widgetWithText(AlertPercentThresholdEditor, 'Other Models'),
+    );
+    expect(editor.value.at, 83);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
   });
 
   group('reporting proof', () {
@@ -2452,6 +2784,8 @@ void main() {
       ProviderConnections.cursorPlan.storageKey: BudgetDeclaration(
         periods: const ['week'],
         spendCoverage: BudgetSpendCoverage.currentDay,
+        planAllowanceIds: cursorPlanIds,
+        purchasedAllowanceIds: cursorPurchasedIds,
       ),
     });
     injectBudgetDeclarations(declarations);

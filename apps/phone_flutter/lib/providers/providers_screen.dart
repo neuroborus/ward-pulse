@@ -4,6 +4,8 @@ import 'package:flutter/rendering.dart';
 import '../app/pull_to_refresh_list.dart';
 import '../app/surface_order.dart';
 import '../dashboard/dashboard_models.dart';
+import '../dashboard/gemini_apps_import.dart';
+import '../dashboard/gemini_monitoring_connection.dart';
 import '../dashboard/phone_live_bindings.dart';
 import '../settings/alert_threshold_preferences.dart';
 import 'alert_threshold_dialogs.dart';
@@ -14,9 +16,14 @@ import 'codex_account_row.dart';
 import 'codex_account_service.dart';
 import 'credential_dialog.dart';
 import 'cursor_plan_row.dart';
+import 'gemini_apps_plan_row.dart';
+import 'gemini_monitoring_row.dart';
 import 'provider_connection.dart';
 import 'provider_connection_row.dart';
 import 'provider_credential_store.dart';
+
+typedef _PlanWindowCatalogue =
+    ({List<AllowanceState> windows, Set<String> legacyIds});
 
 /// Connection hub: plan/platform catalog, credentials, and auth flows.
 class ProvidersScreen extends StatefulWidget {
@@ -31,6 +38,12 @@ class ProvidersScreen extends StatefulWidget {
     required this.onAlertThresholdsChanged,
     this.cursorPlanSignIn,
     this.onSaveReportingCredential,
+    this.foregroundReportingConnections = const {},
+    this.onRefreshReportingConnection,
+    this.geminiMonitoringAction,
+    this.geminiAppsImport,
+    this.onGeminiAppsChanged,
+    this.onGeminiMonitoringChanged,
     this.reportingUpdates = const {},
     this.isSnapshotCurrent,
     this.savingConnections = const {},
@@ -47,8 +60,15 @@ class ProvidersScreen extends StatefulWidget {
   });
 
   final ProviderCredentialStore credentialStore;
+  final GeminiMonitoringAction? geminiMonitoringAction;
+  final GeminiAppsImport? geminiAppsImport;
+  final Future<void> Function()? onGeminiAppsChanged;
+  final VoidCallback? onGeminiMonitoringChanged;
   final Future<void> Function(ProviderConnectionId, CredentialChange)?
   onSaveReportingCredential;
+  final Set<ProviderConnectionId> foregroundReportingConnections;
+  final Future<void> Function(ProviderConnectionId)?
+  onRefreshReportingConnection;
   final Map<ProviderConnectionId, ConnectionReportingUpdate> reportingUpdates;
 
   /// The repository's complete publication gate, including native atomic proof.
@@ -255,7 +275,7 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
   ProviderConnectionId? _openingConnection;
   final _saving = <ProviderConnectionId>{};
   ProviderConnectionId? _alertConnection;
-  ValueNotifier<List<AllowanceState>>? _alertWindows;
+  ValueNotifier<_PlanWindowCatalogue>? _alertWindows;
 
   /// Connections authorized by a pasted secret, in catalog order.
   static final _secretConnections = providerConnectionCatalog()
@@ -384,41 +404,27 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
       final connection = providerConnectionCatalog(
         platformLabels: _labels,
       ).firstWhere((entry) => entry.id == id);
-      _editSecret(
-        id,
-        allowLabel: true,
-        title: '${providerFamilyLabel(id.provider)} · ${connection.title}',
-        hint: connection.secretHint!,
-      );
+      _editSecret(connection);
     });
   }
 
-  Future<void> _editSecret(
-    ProviderConnectionId id, {
-    required bool allowLabel,
-    required String title,
-    required String hint,
-  }) async {
+  Future<void> _editSecret(ProviderConnection connection) async {
+    final id = connection.id;
+    final allowLabel = id.kind == ConnectionKind.platform;
     final key = id.storageKey;
     final change = await showDialog<CredentialChange>(
       context: context,
       builder:
           (context) => CredentialDialog(
-            title: title,
-            hint: hint,
+            title: '${providerFamilyLabel(id.provider)} · ${connection.title}',
+            hint: connection.secretHint!,
             allowLabel: allowLabel,
             hasCredential:
                 (_hasSecret[key] ?? false) || _readFailures.contains(key),
             initialLabel: _labels[key],
-            guidance:
-                id == ProviderConnections.anthropicPlatform
-                    ? '$anthropicReportingKeyGuidance '
-                        'The key is encrypted on this phone and sent only to Anthropic.'
-                    : null,
-            valueValidator:
-                id == ProviderConnections.anthropicPlatform
-                    ? validateAnthropicReportingKey
-                    : null,
+            guidance: connection.credentialGuidance,
+            valueValidator: connection.secretValidator,
+            scopeLabel: connection.credentialScopeLabel,
           ),
     );
     if (change == null) {
@@ -480,7 +486,11 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
       _showMessage('Could not update alert thresholds');
       return;
     }
-    final periods = _budgetPeriods(connection.id);
+    final declaration = PhoneLiveBindings.budgetDeclarations.forSource(
+      connection.id.storageKey,
+    );
+    if (declaration == null) return;
+    final periods = declaration.periods;
     final windows = ValueNotifier(_planWindows(connection.id));
     _alertConnection = connection.id;
     _alertWindows = windows;
@@ -489,15 +499,16 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
       saved = await showDialog<ConnectionAlertThresholds>(
         context: context,
         builder:
-            (context) => ValueListenableBuilder<List<AllowanceState>>(
+            (context) => ValueListenableBuilder<_PlanWindowCatalogue>(
               valueListenable: windows,
               builder:
                   (_, catalogue, _) => ConnectionAlertsDialog(
                     connectionTitle: connection.sourceTitle,
                     connection: connection.id,
                     thresholds: thresholds,
-                    budgetPeriods: periods,
-                    planWindows: catalogue,
+                    declaration: declaration,
+                    planWindows: catalogue.windows,
+                    legacyPlanWindowIds: catalogue.legacyIds,
                   ),
             ),
       );
@@ -531,14 +542,21 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
       }
       final latest = current.forConnection(connection.id);
       var next = latest;
-      if (connection.id.kind == ConnectionKind.plan) {
+      if (declaration.supportsPlanAllowances ||
+          declaration.supportsPurchasedAllowances) {
         if (!latest.samePlanAlerts(thresholds)) {
           throw StateError('Plan alerts changed during editing');
         }
         next = next.copyWith(
-          plan: result.plan,
-          planWindows: result.planWindows,
-          purchased: result.purchased,
+          plan: declaration.supportsPlanAllowances ? result.plan : latest.plan,
+          planWindows:
+              declaration.supportsPlanAllowances
+                  ? result.planWindows
+                  : latest.planWindows,
+          purchased:
+              declaration.supportsPurchasedAllowances
+                  ? result.purchased
+                  : latest.purchased,
         );
       }
       // Only declared periods take edits; hidden thresholds keep their rules.
@@ -552,27 +570,30 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
     });
   }
 
-  List<AllowanceState> _planWindows(ProviderConnectionId connection) => [
-    for (final account in widget.snapshot?.accounts ?? <ProviderSnapshot>[])
-      if (_connectionKey(account) == connection.storageKey)
-        for (final allowance in account.allowances)
-          if (allowance.source == AllowanceSource.plan) allowance,
-  ];
+  _PlanWindowCatalogue _planWindows(ProviderConnectionId connection) {
+    final declarations = PhoneLiveBindings.budgetDeclarations;
+    final windows = <AllowanceState>[];
+    final legacyIds = <String>{};
+    for (final account in widget.snapshot?.accounts ?? <ProviderSnapshot>[]) {
+      if (_connectionKey(account) != connection.storageKey) continue;
+      for (final allowance in declarations.allowancesOf(account)) {
+        if (allowance.source != AllowanceSource.plan) continue;
+        windows.add(allowance);
+        if (declarations.displaysLegacyReadings(account)) {
+          legacyIds.add(allowance.id);
+        }
+      }
+    }
+    return (windows: windows, legacyIds: legacyIds);
+  }
 
   /// The budget periods [connection]'s source declares.
   List<String> _budgetPeriods(ProviderConnectionId connection) =>
       PhoneLiveBindings.budgetDeclarations.periodsOf(connection.storageKey);
 
-  // Match core alerts::connection_key: fallback only when identity is absent.
+  // Keep the historical alert route for legacy snapshots.
   String? _connectionKey(ProviderSnapshot account) =>
-      account.connection ??
-      switch (account.provider) {
-        'codex' => ProviderConnections.codexPlan.storageKey,
-        'openai' => ProviderConnections.openAiPlatform.storageKey,
-        'claude' => ProviderConnections.claudePlan.storageKey,
-        'cursor' => ProviderConnections.cursorPlan.storageKey,
-        _ => null,
-      };
+      ProviderConnectionId.alertKey(account.provider, account.connection);
 
   Future<void> _editConnectionBudget(ProviderConnection connection) async {
     final revision = widget.alertContextRevision;
@@ -634,15 +655,41 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
     required Widget status,
     List<Widget> leading = const [],
   }) {
-    final periods = _budgetPeriods(connection.id);
+    final declaration = PhoneLiveBindings.budgetDeclarations.forSource(
+      connection.id.storageKey,
+    );
+    final periods = declaration?.periods ?? const [];
+    final offersPlan = declaration?.supportsPlanAllowances ?? false;
+    final offersPurchased = declaration?.supportsPurchasedAllowances ?? false;
     final saved = widget.alertThresholds?.forConnection(connection.id);
-    // Undeclared periods keep their saved rules but mark nothing.
-    final settings = saved == null ? null : declaredBudgetRules(saved, periods);
+    final legacyIds =
+        offersPlan && saved?.planWindows.isNotEmpty == true
+            ? _planWindows(connection.id).legacyIds
+            : const <String>{};
+    final settings =
+        saved == null
+            ? null
+            : declaredBudgetRules(saved, periods).copyWith(
+              plan: offersPlan ? saved.plan : const AlertPercentThreshold(),
+              planWindows: {
+                if (offersPlan)
+                  for (final entry in saved.planWindows.entries)
+                    if (declaration?.supportsAllowance(
+                              AllowanceSource.plan,
+                              entry.key,
+                            ) ==
+                            true ||
+                        legacyIds.contains(entry.key))
+                      entry.key: entry.value,
+              },
+              purchased:
+                  offersPurchased
+                      ? saved.purchased
+                      : const AlertPercentThreshold(),
+            );
     // Only a source that declares budget periods can be held to a limit.
     final offersBudget = periods.isNotEmpty;
-    // Alerts need a Plan or a declared period; otherwise nothing is editable.
-    final offersAlerts =
-        offersBudget || connection.id.kind == ConnectionKind.plan;
+    final offersAlerts = offersBudget || offersPlan || offersPurchased;
 
     return (
       actions: [
@@ -720,8 +767,16 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
     final update = _currentUpdates[connection.id];
     final outcome = update?.outcome;
     final readFailed = _readFailures.contains(connection.id.storageKey);
-    final checking = update?.checking == true;
     final synthetic = widget.mockDataEnabled || widget.demoDataEnabled;
+    final foreground = widget.foregroundReportingConnections.contains(
+      connection.id,
+    );
+    final saving =
+        _saving.contains(connection.id) ||
+        widget.savingConnections.contains(connection.id);
+    final checking =
+        update?.checking == true || (foreground && saving && !synthetic);
+    final refresh = widget.onRefreshReportingConnection;
     final syntheticMode = widget.demoDataEnabled ? 'Demo mode' : 'Mock data';
     final status =
         readFailed
@@ -752,6 +807,14 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
             : null;
     final controls = _rowControls(
       connection: connection,
+      leading: [
+        if (foreground && refresh != null && hasSecret == true && !synthetic)
+          IconButton(
+            tooltip: 'Refresh',
+            onPressed: checking ? null : () => refresh(connection.id),
+            icon: const Icon(Icons.refresh),
+          ),
+      ],
       status:
           hasSecret == null
               ? const RowProgress()
@@ -777,19 +840,9 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
       status: controls.status,
       actions: controls.actions,
       onTap:
-          hasSecret == null ||
-                  checking ||
-                  _saving.contains(connection.id) ||
-                  widget.savingConnections.contains(connection.id)
+          hasSecret == null || checking || saving
               ? null
-              : () => _editSecret(
-                connection.id,
-                allowLabel: connection.id.kind == ConnectionKind.platform,
-                title:
-                    '${providerFamilyLabel(connection.id.provider)} · '
-                    '${connection.title}',
-                hint: hint,
-              ),
+              : () => _editSecret(connection),
     );
   }
 
@@ -834,8 +887,39 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final catalog = providerConnectionCatalog(platformLabels: _labels);
-    final families = ProviderFamily.values.toList()..sort(_compareFamilies);
+    final actionRows =
+        <ProviderConnectionId, Widget Function(ProviderConnection)>{
+          if ((widget.geminiAppsImport, widget.onGeminiAppsChanged) case (
+            final action?,
+            final onChanged?,
+          ))
+            ProviderConnectionId.googleGeminiAppsPlan:
+                (connection) => GeminiAppsPlanRow(
+                  connection: connection,
+                  action: action,
+                  buildControls: _controlsBuilderFor(connection),
+                  onChanged: onChanged,
+                  onInitialRead: _registerInitialRowRead,
+                ),
+          if ((widget.geminiMonitoringAction, widget.onGeminiMonitoringChanged)
+              case (final action?, final onChanged?))
+            GeminiMonitoringConnection.source:
+                (connection) => GeminiMonitoringRow(
+                  connection: connection,
+                  readBinding: action.readBinding,
+                  bindingChanges: action.bindingChanges,
+                  onAction: action.invoke,
+                  onDisconnect: action.disconnect,
+                  onReportChanged: onChanged,
+                  onInitialRead: _registerInitialRowRead,
+                ),
+        };
+    final catalog = providerConnectionCatalog(
+      platformLabels: _labels,
+    ).where((row) => !row.requiresAction || actionRows.containsKey(row.id));
+    final families =
+        catalog.map((entry) => entry.id.provider).toSet().toList()
+          ..sort(_compareFamilies);
 
     return PullToRefreshList(
       onRefresh: widget.onRefresh,
@@ -853,18 +937,29 @@ class _ProvidersScreenState extends State<ProvidersScreen> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 _ProviderSectionHeader(title: providerFamilyLabel(provider)),
-                for (final connection in catalog.where(
-                  (entry) => entry.id.provider == provider,
-                )) ...[
-                  if (connection.id.kind == ConnectionKind.platform)
-                    const Divider(height: 1),
+                for (final (index, connection)
+                    in (catalog
+                            .where((entry) => entry.id.provider == provider)
+                            .toList()
+                          ..sort((left, right) {
+                            final kind = left.id.kind.index.compareTo(
+                              right.id.kind.index,
+                            );
+                            return kind != 0
+                                ? kind
+                                : left.id.index.compareTo(right.id.index);
+                          }))
+                        .indexed) ...[
+                  if (index != 0) const Divider(height: 1),
                   Focus(
                     key: _rowKeys.putIfAbsent(connection.id, GlobalKey.new),
                     focusNode: _rowFocus.putIfAbsent(
                       connection.id,
                       FocusNode.new,
                     ),
-                    child: _connectionRow(connection),
+                    child:
+                        actionRows[connection.id]?.call(connection) ??
+                        _connectionRow(connection),
                   ),
                 ],
               ],

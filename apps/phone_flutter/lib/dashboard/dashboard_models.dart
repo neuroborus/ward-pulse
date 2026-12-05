@@ -161,21 +161,16 @@ final class ConnectionReportingOutcome {
       'Edit or remove the saved key to try again.',
   };
 
-  String get connectionLabel => switch ((
-    connection.provider,
-    connection.kind,
-  )) {
-    (ProviderFamily.openai, ConnectionKind.platform) =>
-      'OpenAI · Platform reporting',
-    (ProviderFamily.anthropic, ConnectionKind.platform) =>
-      'Anthropic · Organization reporting',
-    (ProviderFamily.cursor, ConnectionKind.platform) =>
-      'Cursor · Team Admin API',
-    (ProviderFamily.openai, ConnectionKind.plan) => 'OpenAI · Codex plan',
-    (ProviderFamily.anthropic, ConnectionKind.plan) =>
-      'Anthropic · Claude plan',
-    (ProviderFamily.cursor, ConnectionKind.plan) => 'Cursor · Cursor plan',
-  };
+  String get connectionLabel {
+    for (final entry in providerConnectionCatalog()) {
+      if (entry.id == connection) {
+        return connection.kind == ConnectionKind.plan
+            ? '${providerFamilyLabel(connection.provider)} · ${entry.title}'
+            : entry.sourceTitle;
+      }
+    }
+    return '${providerFamilyLabel(connection.provider)} ${connectionKindLabel(connection.kind)}';
+  }
 }
 
 enum ProviderStatus {
@@ -563,6 +558,38 @@ final class HistoryOwner {
   int get hashCode => Object.hash(connection, identity);
 }
 
+/// The report's UTC interval. A day within it can still have unknown readings.
+class UsageCoverage {
+  const UsageCoverage({required this.startAt, required this.endExclusive});
+
+  final DateTime startAt;
+  final DateTime endExclusive;
+
+  Iterable<DateTime> get utcDays sync* {
+    for (
+      var day = startAt.toUtc();
+      day.isBefore(endExclusive);
+      day = day.add(const Duration(days: 1))
+    ) {
+      yield day;
+    }
+  }
+
+  factory UsageCoverage.fromJson(Map<String, dynamic> json) {
+    final startAt = DateTime.parse(json['startAt'] as String).toUtc();
+    final endExclusive = DateTime.parse(json['endExclusive'] as String).toUtc();
+    if (!startAt.isBefore(endExclusive)) {
+      throw const FormatException('Invalid usage coverage interval.');
+    }
+    return UsageCoverage(startAt: startAt, endExclusive: endExclusive);
+  }
+
+  Map<String, dynamic> toJson() => {
+    'startAt': startAt.toUtc().toIso8601String(),
+    'endExclusive': endExclusive.toUtc().toIso8601String(),
+  };
+}
+
 class ProviderSnapshot {
   const ProviderSnapshot({
     required this.accountId,
@@ -574,6 +601,8 @@ class ProviderSnapshot {
     required this.week,
     required this.month,
     this.budgetCoverageEndExclusive,
+    this.usageCoverage,
+    this.apiFundsAvailable,
     required this.credits,
     required this.allowances,
     required this.buckets,
@@ -599,6 +628,8 @@ class ProviderSnapshot {
   /// Exclusive UTC end of reported spend for a source that counts only
   /// completed days; null when spend includes the current day.
   final DateTime? budgetCoverageEndExclusive;
+  final UsageCoverage? usageCoverage;
+  final bool? apiFundsAvailable;
   final List<CreditState> credits;
   final List<AllowanceState> allowances;
   final List<UsageBucket> buckets;
@@ -622,6 +653,11 @@ class ProviderSnapshot {
       budgetCoverageEndExclusive: _optionalDateTime(
         json['budgetCoverageEndExclusive'],
       ),
+      usageCoverage:
+          json['usageCoverage'] == null
+              ? null
+              : UsageCoverage.fromJson(_jsonMap(json['usageCoverage'])),
+      apiFundsAvailable: json['apiFundsAvailable'] as bool?,
       credits: _jsonList(json['credits'], CreditState.fromJson),
       allowances:
           json['allowances'] == null
@@ -649,6 +685,8 @@ class ProviderSnapshot {
     if (budgetCoverageEndExclusive != null)
       'budgetCoverageEndExclusive':
           budgetCoverageEndExclusive!.toUtc().toIso8601String(),
+    if (usageCoverage != null) 'usageCoverage': usageCoverage!.toJson(),
+    if (apiFundsAvailable != null) 'apiFundsAvailable': apiFundsAvailable,
     'credits': credits.map((credit) => credit.toJson()).toList(),
     'allowances': allowances.map((allowance) => allowance.toJson()).toList(),
     'buckets': buckets.map((bucket) => bucket.toJson()).toList(),
@@ -658,6 +696,26 @@ class ProviderSnapshot {
   };
 
   String get providerLabel => providerDisplayLabel(provider);
+
+  ProviderConnectionId? get source =>
+      ProviderConnectionId.fromSnapshot(provider, connection);
+
+  /// Native ownership requires an explicit, matching source key.
+  String? get lifecycleConnection =>
+      connection == null ? null : source?.storageKey;
+
+  /// New sources need a source-bound history owner to observe plan recovery.
+  bool get hasRecoveryIdentity {
+    if (ProviderConnectionId.usesLegacyIdentity(provider)) {
+      return ProviderConnectionId.alertKey(provider, connection) != null;
+    }
+    final key = lifecycleConnection;
+    final owner = historyOwner;
+    return key != null &&
+        owner != null &&
+        owner.connection == key &&
+        owner.identity.trim().isNotEmpty;
+  }
 
   ProviderSnapshot _withStatus(ProviderStatus value) {
     return ProviderSnapshot(
@@ -670,6 +728,8 @@ class ProviderSnapshot {
       week: week,
       month: month,
       budgetCoverageEndExclusive: budgetCoverageEndExclusive,
+      usageCoverage: usageCoverage,
+      apiFundsAvailable: apiFundsAvailable,
       credits: credits,
       allowances: allowances,
       buckets: buckets,
@@ -705,6 +765,7 @@ class UsageBucket {
     required this.outputTokens,
     required this.cachedTokens,
     this.reportedTotalTokens,
+    this.tokenTotalUnavailable = false,
     required this.requests,
     required this.model,
     this.project,
@@ -718,6 +779,7 @@ class UsageBucket {
   final int? outputTokens;
   final int? cachedTokens;
   final int? reportedTotalTokens;
+  final bool tokenTotalUnavailable;
   final int? requests;
   final String? model;
   final String? project;
@@ -732,6 +794,7 @@ class UsageBucket {
       outputTokens: (json['outputTokens'] as num?)?.toInt(),
       cachedTokens: (json['cachedTokens'] as num?)?.toInt(),
       reportedTotalTokens: (json['totalTokens'] as num?)?.toInt(),
+      tokenTotalUnavailable: json['tokenTotalUnavailable'] as bool? ?? false,
       requests: (json['requests'] as num?)?.toInt(),
       model: json['model'] as String?,
       project: json['project'] as String?,
@@ -747,6 +810,7 @@ class UsageBucket {
     'outputTokens': outputTokens,
     'cachedTokens': cachedTokens,
     'totalTokens': reportedTotalTokens,
+    if (tokenTotalUnavailable) 'tokenTotalUnavailable': true,
     'requests': requests,
     'model': model,
     'project': project,
@@ -758,7 +822,8 @@ class UsageBucket {
       return reportedTotalTokens;
     }
 
-    if (inputTokens == null && outputTokens == null) {
+    if (tokenTotalUnavailable ||
+        (inputTokens == null && outputTokens == null)) {
       return null;
     }
 
@@ -1072,14 +1137,15 @@ class Money {
     'currency': currency,
   };
 
-  String get label {
-    final sign = minorUnits < 0 ? '-' : '';
-    final absolute = minorUnits.abs();
-    final major = absolute ~/ 100;
-    final minor = (absolute % 100).toString().padLeft(2, '0');
+  String get _sign => minorUnits < 0 ? '-' : '';
 
-    return '$sign$currency $major.$minor';
+  String get _absoluteAmount {
+    final major = (minorUnits ~/ 100).abs();
+    final minor = minorUnits.remainder(100).abs().toString().padLeft(2, '0');
+    return '$major.$minor';
   }
+
+  String get label => '$_sign$currency $_absoluteAmount';
 }
 
 class CreditState {
@@ -1088,16 +1154,51 @@ class CreditState {
     required this.granted,
     required this.expiresAt,
     required this.source,
+  }) : walletCurrency = null,
+       remainingExact = null;
+
+  const CreditState._({
+    required this.remaining,
+    required this.granted,
+    required this.expiresAt,
+    required this.source,
+    this.walletCurrency,
+    this.remainingExact,
   });
 
+  static final _subMinorAmount = RegExp(
+    r'^-?[0-9]+\.[0-9]{2}[0-9]*[1-9][0-9]*(?![\s\S])',
+  );
+
   final Money? remaining;
+  final String? remainingExact;
+  final String? walletCurrency;
   final Money? granted;
   final DateTime? expiresAt;
   final String source;
 
   factory CreditState.fromJson(Map<String, dynamic> json) {
-    return CreditState(
-      remaining: Money.maybeFromJson(json['remaining']),
+    final walletCurrency = json['walletCurrency'] as String?;
+    final exact = json['remainingExact'] as String?;
+    final remaining = json['remaining'];
+    if (walletCurrency != null &&
+        (!const {'USD', 'CNY'}.contains(walletCurrency) ||
+            (remaining != null &&
+                (remaining is! Map ||
+                    remaining['currency'] != walletCurrency ||
+                    remaining['minorUnits'] is! int)))) {
+      throw const FormatException('Invalid wallet balance.');
+    }
+    if (exact != null &&
+        (walletCurrency == null ||
+            remaining != null ||
+            !_subMinorAmount.hasMatch(exact))) {
+      throw const FormatException('Invalid exact wallet balance.');
+    }
+    return CreditState._(
+      remaining: Money.maybeFromJson(remaining),
+      remainingExact: exact,
+      walletCurrency: walletCurrency,
       granted: Money.maybeFromJson(json['granted']),
       expiresAt: _optionalDateTime(json['expiresAt']),
       source: json['source'] as String,
@@ -1106,10 +1207,24 @@ class CreditState {
 
   Map<String, dynamic> toJson() => {
     'remaining': remaining?.toJson(),
+    if (remainingExact != null) 'remainingExact': remainingExact,
+    if (walletCurrency != null) 'walletCurrency': walletCurrency,
     'granted': granted?.toJson(),
     'expiresAt': expiresAt?.toUtc().toIso8601String(),
     'source': source,
   };
+
+  String? get walletBalanceLabel {
+    final currency = walletCurrency;
+    if (currency == null) return null;
+    final money = remaining;
+    final amount =
+        remainingExact ??
+        (money == null ? null : '${money._sign}${money._absoluteAmount}');
+    return amount == null
+        ? '$currency · Balance unavailable'
+        : '$currency ${_groupDigits(amount)}';
+  }
 }
 
 class ModelUsage {
@@ -1362,6 +1477,9 @@ String providerDisplayLabel(String provider) => switch (provider) {
   'claude' => 'Claude',
   'cursor' => 'Cursor',
   'mock' => 'Mock',
+  'openrouter' ||
+  'google' ||
+  'deepseek' => providerFamilyLabel(providerFamilyOf(provider)!),
   _ => provider,
 };
 
@@ -1377,6 +1495,9 @@ String formatUtc(DateTime value) {
   final date = utc.toIso8601String().split('.').first.replaceFirst('T', ' ');
   return '$date UTC';
 }
+
+String formatUtcDay(DateTime value) =>
+    value.toUtc().toIso8601String().split('T').first;
 
 /// A reported count, grouped exactly as a balance is — one rule, one
 /// implementation (`_groupDigits`).

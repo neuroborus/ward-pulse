@@ -26,26 +26,30 @@ final class PhoneWidgetPreferences {
   List<String> get storedIds =>
       _normalizePhoneWidgetIds(selectedIds ?? const <String>[]);
 
-  List<String> get clampedIds =>
-      _clampedIds(PhoneLiveBindings.budgetDeclarations);
+  List<String> get clampedIds => slotIds();
 
   /// Clamped selection; Claude windows stay expanded (no Watchface collapse).
   List<String> get migratedIds => slotIds();
 
-  /// Saved ids that use a slot: undeclared budget periods are skipped before
-  /// the selection is clamped to [phoneWidgetSlotCount].
-  List<String> slotIds({BudgetDeclarations? budgetDeclarations}) {
+  /// Saved IDs that use a slot. Unsupported choices stay in [storedIds].
+  List<String> slotIds({
+    DashboardSnapshot? snapshot,
+    BudgetDeclarations? budgetDeclarations,
+  }) {
     final declarations =
         budgetDeclarations ?? PhoneLiveBindings.budgetDeclarations;
-    return migratePhoneWidgetSelectedIds(_clampedIds(declarations));
-  }
-
-  List<String> _clampedIds(BudgetDeclarations declarations) {
-    final slotted = [
-      for (final id in selectedIds ?? const <String>[])
-        if (!isUndeclaredBudgetRing(id, budgetDeclarations: declarations)) id,
-    ];
-    return slotted.take(phoneWidgetSlotCount).toList(growable: false);
+    return storedIds
+        .where(
+          (id) =>
+              !isUndeclaredBudgetRing(id, budgetDeclarations: declarations) &&
+              !isUnsupportedAllowanceSelection(
+                id,
+                snapshot: snapshot,
+                declarations: declarations,
+              ),
+        )
+        .take(phoneWidgetSlotCount)
+        .toList(growable: false);
   }
 }
 
@@ -215,7 +219,10 @@ List<WatchRingMetric> resolvePhoneWidgetMetrics(
       metric.id: metric,
   };
   return [
-    for (final id in preferences.slotIds(budgetDeclarations: declarations))
+    for (final id in preferences.slotIds(
+      snapshot: snapshot,
+      budgetDeclarations: declarations,
+    ))
       if (catalog[id] case final metric?
           when phoneWidgetMetricIsAvailable(metric) ||
               _savedUnknownBudget(metric, declarations))
@@ -228,7 +235,6 @@ List<WatchRingMetric> _defaultPhoneWidgetMetrics(
   DashboardSnapshot snapshot,
   BudgetDeclarations declarations,
 ) {
-  final purchasedIds = _purchasedAllowanceRingIds(snapshot);
   final plans = <WatchRingMetric>[];
   final purchased = <WatchRingMetric>[];
   final budgets = <WatchRingMetric>[];
@@ -239,7 +245,7 @@ List<WatchRingMetric> _defaultPhoneWidgetMetrics(
     }
     if (metric.id.startsWith('budget.')) {
       budgets.add(metric);
-    } else if (purchasedIds.contains(metric.id)) {
+    } else if (metric.allowance?.source == AllowanceSource.purchased) {
       purchased.add(metric);
     } else {
       plans.add(metric);
@@ -250,15 +256,6 @@ List<WatchRingMetric> _defaultPhoneWidgetMetrics(
     ...purchased,
     ...budgets,
   ].take(phoneWidgetSlotCount).toList(growable: false);
-}
-
-Set<String> _purchasedAllowanceRingIds(DashboardSnapshot snapshot) {
-  return {
-    for (final account in snapshot.accounts)
-      for (final allowance in account.allowances)
-        if (allowance.source == AllowanceSource.purchased)
-          'allowance.${account.provider}.${allowance.id}',
-  };
 }
 
 /// Display order for the launcher: tightest remaining first; keep 0% left rows.
@@ -292,7 +289,10 @@ String phoneWidgetPayloadSubtitle(
       budgetDeclarations: declarations,
     ),
   );
-  final slotIds = preferences.slotIds(budgetDeclarations: declarations);
+  final slotIds = preferences.slotIds(
+    snapshot: snapshot,
+    budgetDeclarations: declarations,
+  );
   if (metrics.isEmpty) {
     if (preferences.usesDefaults) return 'No default metrics available';
     return slotIds.isEmpty

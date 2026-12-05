@@ -10,6 +10,8 @@ plugins {
 // The fixture is a separate debug application, paired with its inert Dart root.
 val widgetPublicationTest = providers.gradleProperty("wardpulseWidgetPublicationTest")
     .map { it.toBooleanStrict() }.getOrElse(false)
+val providerConnectionTest = providers.gradleProperty("wardpulseProviderConnectionTest")
+    .map { it.toBooleanStrict() }.getOrElse(false)
 val flutterSourceRoot = project.file("../..").canonicalFile
 val targetPath = providers.gradleProperty("target").getOrElse("lib/main.dart")
 val targetFile = File(targetPath).let {
@@ -19,7 +21,11 @@ val fixtureTarget = flutterSourceRoot.resolve("test_driver/phone_widget_publicat
 require(widgetPublicationTest == (targetFile == fixtureTarget)) {
     "The widget publication fixture target and wardpulseWidgetPublicationTest=true must be used together."
 }
-if (widgetPublicationTest) {
+val providerTarget = flutterSourceRoot.resolve("integration_test/provider_connections_test.dart").canonicalFile
+require(providerConnectionTest == (targetFile == providerTarget)) {
+    "The provider connections target and wardpulseProviderConnectionTest=true must be used together."
+}
+if (widgetPublicationTest || providerConnectionTest) {
     androidComponents.beforeVariants { variantBuilder ->
         if (variantBuilder.buildType != "debug") {
             variantBuilder.enable = false
@@ -81,7 +87,11 @@ android {
     }
 
     defaultConfig {
-        applicationId = if (widgetPublicationTest) "app.wardpulse.widgetpublicationtest" else "app.wardpulse"
+        applicationId = when {
+            widgetPublicationTest -> "app.wardpulse.widgetpublicationtest"
+            providerConnectionTest -> "app.wardpulse.providerconnectiontest"
+            else -> "app.wardpulse"
+        }
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
@@ -118,6 +128,15 @@ android {
                 }
         }
     }
+
+    sourceSets.named("debug") {
+        if (providerConnectionTest) {
+            java.srcDir("src/providerConnectionTest/kotlin")
+            manifest.srcFile("src/providerConnectionTest/AndroidManifest.xml")
+        } else {
+            java.srcDir("src/ordinaryDebug/kotlin")
+        }
+    }
 }
 
 kotlin {
@@ -132,6 +151,7 @@ flutter {
 
 dependencies {
     implementation("com.google.android.gms:play-services-wearable:20.0.1")
+    debugImplementation("com.google.android.gms:play-services-auth:22.0.0")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
     // Test-only platform facilities; no downloaded test framework or runtime app dependency.
     val sdkTestLibraries = androidComponents.sdkComponents.sdkDirectory.get().asFile

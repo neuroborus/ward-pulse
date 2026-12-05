@@ -51,7 +51,10 @@ class _WidgetScreenState extends State<WidgetScreen> {
     BudgetDeclarations declarations,
   ) {
     if (!preferences.usesDefaults || snapshot == null) {
-      return preferences.slotIds(budgetDeclarations: declarations);
+      return preferences.slotIds(
+        snapshot: snapshot,
+        budgetDeclarations: declarations,
+      );
     }
     return [
       for (final metric in resolvePhoneWidgetMetrics(
@@ -65,9 +68,10 @@ class _WidgetScreenState extends State<WidgetScreen> {
 
   Future<void> _toggleMetric(
     WidgetScreen picker,
-    WatchRingMetric metric,
-    bool selected,
-  ) async {
+    String id, {
+    required bool selected,
+    bool available = false,
+  }) async {
     final messenger = ScaffoldMessenger.of(context);
     final declarations =
         picker.budgetDeclarations ?? PhoneLiveBindings.budgetDeclarations;
@@ -78,13 +82,13 @@ class _WidgetScreenState extends State<WidgetScreen> {
         final ids =
             current.usesDefaults ? [...offered] : [...current.storedIds];
         if (selected) {
-          if (!phoneWidgetMetricIsAvailable(metric) ||
-              offered.contains(metric.id) ||
+          if (!available ||
+              offered.contains(id) ||
               offered.length >= phoneWidgetSlotCount) {
             return current;
           }
-          ids.add(metric.id);
-        } else if (!ids.remove(metric.id)) {
+          ids.add(id);
+        } else if (!ids.remove(id)) {
           return current;
         }
         return PhoneWidgetPreferences(selectedIds: ids);
@@ -116,6 +120,10 @@ class _WidgetScreenState extends State<WidgetScreen> {
       budgetDeclarations: declarations,
     );
     final reportedIds = reported.map((metric) => metric.id).toSet();
+    final inactiveIds = [
+      for (final id in preferences?.storedIds ?? const <String>[])
+        if (!selectedIds.contains(id)) id,
+    ];
     final catalog = [
       ...reported,
       for (final id in selectedIds)
@@ -129,9 +137,7 @@ class _WidgetScreenState extends State<WidgetScreen> {
                 'This saved metric is not currently reported. Deselect it to remove the choice.',
           ),
     ];
-    // Ticked rows, not stored ids — same reason as Watchface.
-    final usedSlots =
-        catalog.where((metric) => selectedIds.contains(metric.id)).length;
+    final usedSlots = selectedIds.length;
 
     return PullToRefreshList(
       onRefresh: widget.onRefresh,
@@ -176,12 +182,36 @@ class _WidgetScreenState extends State<WidgetScreen> {
                         atCapacity: selectedIds.length >= phoneWidgetSlotCount,
                         localCapsAvailable: picker.localCapsAvailable,
                         onChanged:
-                            (value) => _toggleMetric(picker, metric, value),
+                            (value) => _toggleMetric(
+                              picker,
+                              metric.id,
+                              selected: value,
+                              available: phoneWidgetMetricIsAvailable(metric),
+                            ),
                       ),
                 ),
             ],
           ),
         ),
+        if (inactiveIds.isNotEmpty) ...[
+          const SizedBox(height: 16),
+          const _SectionHeader(title: 'Saved choices outside slots'),
+          Card(
+            child: Column(
+              children: [
+                for (final id in inactiveIds)
+                  ListTile(
+                    title: Text('Saved metric: $id'),
+                    trailing: TextButton(
+                      onPressed:
+                          () => _toggleMetric(picker, id, selected: false),
+                      child: const Text('Remove'),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
         if (snapshot != null) ...[
           const SizedBox(height: 16),
           const _SectionHeader(title: 'Preview'),

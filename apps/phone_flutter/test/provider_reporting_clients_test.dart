@@ -7,7 +7,9 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ward_pulse_phone/dashboard/dashboard_models.dart';
 import 'package:ward_pulse_phone/providers/provider_connection.dart';
+import 'package:ward_pulse_phone/providers/scoped_reporting_credential.dart';
 import 'package:ward_pulse_phone/sync/data_mode.dart';
+import 'package:ward_pulse_phone/sync/gemini_monitoring.dart';
 import 'package:ward_pulse_phone/sync/provider_reporting.dart';
 import 'package:ward_pulse_phone/sync/provider_reporting_clients.dart';
 import 'package:ward_pulse_phone/sync/report_period.dart';
@@ -15,6 +17,265 @@ import 'package:ward_pulse_phone/sync/report_period.dart';
 import 'cursor_billing_test_support.dart';
 
 void main() {
+  const monitoringPath = '/v3/projects/project-example/timeSeries';
+  test(
+    'UserInfo verifies the selected account with the exact grant bearer',
+    () async {
+      const path = '/v1/userinfo';
+      final transport = _FakeTransport({
+        path: [
+          _response(
+            '{"email":"selected@example.invalid","email_verified":true,"sub":"subject"}',
+          ),
+        ],
+      });
+      final client = GeminiMonitoringClient(
+        http: ProviderReportingHttp(transport: transport),
+      );
+      var confirmedAfterSend = false;
+      final subject = await client.verifyAccount(
+        accountId: 'Selected@example.invalid',
+        accessToken: 'synthetic-grant',
+        confirmCurrent: () async {
+          confirmedAfterSend |= transport.requests.isNotEmpty;
+        },
+      );
+
+      expect(subject, 'subject');
+      expect(confirmedAfterSend, isTrue);
+      final request = transport.requests.single;
+      expect(request.method, 'GET');
+      expect(
+        request.uri,
+        Uri.parse('https://openidconnect.googleapis.com/v1/userinfo'),
+      );
+      expect(request.headers, {'Authorization': 'Bearer synthetic-grant'});
+    },
+  );
+
+  test(
+    'UserInfo rejects missing or mismatched identity and redirect responses',
+    () async {
+      const path = '/v1/userinfo';
+      for (final reply in [
+        _response(
+          '{"email":"other@example.invalid","email_verified":true,"sub":"subject"}',
+        ),
+        _response(
+          '{"email":"selected@example.invalid","email_verified":false,"sub":"subject"}',
+        ),
+        _response(
+          '{"email":"selected@example.invalid","email_verified":"true","sub":"subject"}',
+        ),
+        _response(
+          '{"email":"selected@example.invalid","email_verified":true,"sub":""}',
+        ),
+        const ProviderHttpResponse(
+          statusCode: HttpStatus.found,
+          headers: {'location': 'https://other.example.invalid/userinfo'},
+          body: '',
+        ),
+      ]) {
+        final transport = _FakeTransport({
+          path: [reply],
+        });
+        final client = GeminiMonitoringClient(
+          http: ProviderReportingHttp(transport: transport),
+        );
+        await expectLater(
+          client.verifyAccount(
+            accountId: 'selected@example.invalid',
+            accessToken: 'synthetic-grant',
+            confirmCurrent: () async {},
+          ),
+          throwsA(isA<ProviderReportingException>()),
+        );
+        expect(transport.requests, hasLength(1));
+      }
+    },
+  );
+
+  test('Monitoring scopes each page to the same completed UTC range', () async {
+    final transport = _FakeTransport({
+      monitoringPath: [
+        _response('{"nextPageToken":"next&cursor"}'),
+        _response('{}'),
+      ],
+    });
+    final requestedAt = DateTime.parse('2024-03-01T04:30:00+05:00');
+    final retrievedAt = requestedAt.add(const Duration(hours: 1));
+    final clock = [requestedAt, retrievedAt].iterator;
+    final report = await GeminiMonitoringClient(
+      http: ProviderReportingHttp(transport: transport),
+      clock: () {
+        clock.moveNext();
+        return clock.current;
+      },
+    ).fetchReport(
+      projectId: 'project-example',
+      accessToken: 'synthetic-grant',
+      confirmCurrent: () async {},
+    );
+    final requests = transport.requests;
+    expect(requests, hasLength(2));
+    for (final request in requests) {
+      expect(request.method, 'GET');
+      expect(request.uri.scheme, 'https');
+      expect(request.uri.host, 'monitoring.googleapis.com');
+      expect(request.uri.path, monitoringPath);
+      expect(request.headers, {'Authorization': 'Bearer synthetic-grant'});
+      expect(
+        request.uri.queryParameters,
+        containsPair('interval.startTime', '2024-01-30T00:00:00.000Z'),
+      );
+      expect(
+        request.uri.queryParameters,
+        containsPair('interval.endTime', '2024-02-29T00:00:00.000Z'),
+      );
+      expect(
+        request.uri.queryParameters,
+        containsPair('aggregation.alignmentPeriod', '86400s'),
+      );
+      expect(
+        request.uri.queryParameters,
+        containsPair('aggregation.perSeriesAligner', 'ALIGN_SUM'),
+      );
+      expect(
+        request.uri.queryParameters['filter'],
+        'project = "project-example" AND '
+        'resource.type = "consumed_api" AND '
+        'resource.labels.service = "generativelanguage.googleapis.com" AND '
+        'metric.type = "serviceruntime.googleapis.com/api/request_count"',
+      );
+    }
+    expect(requests.first.uri.queryParameters, isNot(contains('pageToken')));
+    expect(requests.last.uri.queryParameters['pageToken'], 'next&cursor');
+    final envelope = jsonDecode(report) as Map<String, dynamic>;
+    expect(envelope['requestedAtMicros'], requestedAt.microsecondsSinceEpoch);
+    expect(envelope['retrievedAtMicros'], retrievedAt.microsecondsSinceEpoch);
+    expect(envelope['pages'], [
+      {'responseJson': '{"nextPageToken":"next&cursor"}'},
+      {'pageToken': 'next&cursor', 'responseJson': '{}'},
+    ]);
+  });
+
+  test(
+    'Monitoring rejects repeated cursors and bounds retries across pages',
+    () async {
+      const limited = ProviderHttpResponse(
+        statusCode: HttpStatus.tooManyRequests,
+        headers: {'retry-after': '0'},
+        body: '',
+      );
+      for (final (pages, expectedSends) in [
+        (
+          [
+            _response('{"nextPageToken":"repeated"}'),
+            _response('{"nextPageToken":"repeated"}'),
+          ],
+          2,
+        ),
+        (
+          [
+            for (var index = 0; index < 19; index++)
+              _response(jsonEncode({'nextPageToken': 'page-$index'})),
+            limited,
+            _response('{}'),
+          ],
+          20,
+        ),
+      ]) {
+        final transport = _FakeTransport({monitoringPath: pages});
+        final client = GeminiMonitoringClient(
+          http: ProviderReportingHttp(
+            transport: transport,
+            delay: (_) async {},
+          ),
+        );
+        await expectLater(
+          client.fetchReport(
+            projectId: 'project-example',
+            accessToken: 'synthetic-grant',
+            confirmCurrent: () async {},
+          ),
+          throwsA(isA<ProviderReportingException>()),
+        );
+        expect(transport.requests, hasLength(expectedSends));
+      }
+    },
+  );
+
+  test(
+    'workspace activity retries only the scoped GET with bounded waits',
+    () async {
+      const limited = ProviderHttpResponse(
+        statusCode: HttpStatus.tooManyRequests,
+        headers: {
+          'retry-after': '1',
+          'x-request-id': 'synthetic-management-key',
+        },
+        body: '',
+      );
+      final transport = _FakeTransport({
+        '/api/v1/activity': [
+          limited,
+          limited,
+          limited,
+          _response('{"data":[]}'),
+        ],
+      });
+      final waits = <Duration>[];
+      var confirmations = 0;
+      final client = OpenRouterReportingClient(
+        http: ProviderReportingHttp(
+          transport: transport,
+          delay: (wait) async => waits.add(wait),
+        ),
+      );
+      const credential = ScopedReportingCredential(
+        scope: 'workspace&example',
+        secret: 'synthetic-management-key',
+      );
+      await expectLater(
+        client.fetchActivity(
+          credential,
+          confirmCurrent: () async {
+            confirmations++;
+          },
+        ),
+        throwsA(
+          isA<ProviderReportingException>()
+              .having(
+                (error) => error.failure,
+                'failure',
+                ProviderReportingFailure.rateLimited,
+              )
+              .having(
+                (error) => error.details,
+                'details',
+                'OpenRouter activity · HTTP 429',
+              ),
+        ),
+      );
+      expect(waits, [const Duration(seconds: 1), const Duration(seconds: 1)]);
+      expect(transport.requests, hasLength(3));
+      expect(confirmations, transport.requests.length);
+      for (final request in transport.requests) {
+        expect(request.method, 'GET');
+        expect(request.uri.scheme, 'https');
+        expect(request.uri.host, 'openrouter.ai');
+        expect(request.uri.path, '/api/v1/activity');
+        expect(request.uri.queryParameters, {
+          'workspace_id': 'workspace&example',
+          'group_by': 'workspace',
+        });
+        expect(request.headers, {
+          'Authorization': 'Bearer synthetic-management-key',
+        });
+      }
+    },
+  );
+
   group('AnthropicReportingClient', () {
     test(
       'Admin marker rejection is local and sends no HTTP requests',
@@ -481,6 +742,69 @@ void main() {
         expect(admission.exits, held == 'admission' ? ['test-lease'] : []);
       });
     }
+
+    testWidgets('deadline releases the mode lease with a held pre-send check', (
+      tester,
+    ) async {
+      final clock = tester.binding.clock;
+      final started = clock.now();
+      const setupTime = Duration(seconds: 4);
+      final open = Completer<void>();
+      final check = Completer<void>();
+      var checking = false;
+      final authority = MemoryDataModeAuthority();
+      final operation = await authority.begin();
+      final transport = _StreamingTransport(
+        (_) async => throw StateError('Unexpected send.'),
+        beforeOpen: () => open.future,
+      );
+      final pending = operation.run(
+        () => ProviderReportingHttp(transport: transport).getBounded(
+          uri,
+          headers: const {},
+          label: 'Synthetic activity',
+          maxBytes: 64,
+          elapsed: () => clock.now().difference(started),
+          deadline: deadline,
+          beforeDispatch: () {
+            checking = true;
+            return check.future;
+          },
+        ),
+      );
+      final finished = expectLater(
+        pending,
+        completion(ReportingReadLimit.deadline),
+      );
+      Future<DataModeSwitch>? switching;
+      try {
+        await tester.pump(setupTime);
+        open.complete();
+        await tester.pump();
+        expect(checking, isTrue);
+        expect(authority.openLeases, 1);
+        switching = authority.switchTo(DataMode.demo);
+        await tester.pump();
+        expect(authority.state.mode, DataMode.live);
+
+        await tester.pump(deadline - setupTime);
+        await finished;
+        expect(authority.openLeases, 0);
+        expect(authority.state.mode, DataMode.demo);
+        expect((await switching).state.mode, DataMode.demo);
+        expect(check.isCompleted, isFalse);
+      } finally {
+        final remaining = deadline - clock.now().difference(started);
+        if (remaining > Duration.zero) await tester.pump(remaining);
+        if (!open.isCompleted) open.complete();
+        check.complete();
+        await tester.pump();
+        await switching;
+        await finished;
+      }
+      expect(transport.aborts, 1);
+      expect(transport.sends, 0);
+    });
 
     for (final (seconds, status, expected) in [
       (10, HttpStatus.ok, ReportingReadLimit.deadline),

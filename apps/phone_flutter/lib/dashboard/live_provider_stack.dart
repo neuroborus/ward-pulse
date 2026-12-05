@@ -6,6 +6,7 @@ import '../providers/claude_account_service.dart';
 import '../providers/connection_lifecycle.dart';
 import '../providers/provider_connection.dart';
 import '../providers/provider_credential_store.dart';
+import '../providers/scoped_reporting_credential.dart';
 import '../sync/provider_reporting.dart';
 import '../sync/provider_reporting_clients.dart';
 import '../sync/provider_sync_logger.dart';
@@ -14,6 +15,7 @@ import 'claude_dashboard_repository.dart';
 import 'dashboard_load.dart';
 import 'dashboard_models.dart';
 import 'dashboard_repository.dart';
+import 'foreground_reporting_check.dart';
 import 'merging_connection_repository.dart';
 import 'connection_snapshot_cache.dart';
 
@@ -27,16 +29,24 @@ DashboardRepository buildLiveProviderStack({
   required ClaudeAccountService? claudeAccountService,
   required DashboardRepository openAiAndCodex,
   Map<String, ConnectionSnapshotCache> caches = const {},
+  Set<ProviderConnectionId>? enabledConnections,
   ProviderSyncLogger logger = const DeveloperProviderSyncLogger(),
   DateTime Function()? clock,
   AnthropicReportingClient? anthropicReportingClient,
   CursorPlatformClient? cursorReportingClient,
   CursorPlanClient? cursorSessionClient,
+  OpenRouterReportingClient? openRouterReportingClient,
+  OpenRouterPlanClient? openRouterPlanClient,
+  DeepSeekWalletClient? deepSeekWalletClient,
+  void Function(ForegroundReportingCheck)? registerForegroundCheck,
   ReportNormalizer normalizeAnthropicReport = normalizeAnthropicReportJson,
   ReportNormalizer normalizeCursorPlatformReport =
       normalizeCursorPlatformReportJson,
   DashboardSnapshotMerger mergeSnapshots = mergeDashboardSnapshotsJson,
 }) {
+  final routes =
+      enabledConnections ??
+      livePhoneConnections(claudePlanPaused: claudeAccountService == null);
   final now = clock ?? DateTime.now;
   final anthropicClient =
       anthropicReportingClient ?? AnthropicReportingClient();
@@ -44,15 +54,16 @@ DashboardRepository buildLiveProviderStack({
   final cursorPlatformClient = cursorReportingClient ?? CursorPlatformClient();
 
   DashboardRepository connect({
-    required String connection,
+    required ProviderConnectionId connection,
     required DashboardRepository fallback,
     required ReportNormalizer normalizeReport,
     ConnectionReportLoader? loadReport,
-    Future<String> Function(String credential)? loadCredentialReport,
+    CredentialReportLoader? loadCredentialReport,
   }) {
+    if (!routes.contains(connection)) return fallback;
     return MergingConnectionRepository(
-      cache: caches[connection],
-      connection: ProviderConnectionId.fromStorageKey(connection),
+      cache: caches[connection.storageKey],
+      connection: connection,
       credentialStore: credentialStore,
       loadCredentialReport: loadCredentialReport,
       mergeSnapshots: mergeSnapshots,
@@ -129,10 +140,10 @@ DashboardRepository buildLiveProviderStack({
   }
 
   final anthropic = connect(
-    connection: ProviderConnections.anthropicPlatform.storageKey,
+    connection: ProviderConnections.anthropicPlatform,
     fallback: openAiAndCodex,
     normalizeReport: normalizeAnthropicReport,
-    loadCredentialReport: (key) async {
+    loadCredentialReport: (key, _) async {
       final period = ReportPeriodBounds.utc(now());
       final reports = await anthropicClient.fetchDailyReports(
         apiKey: key,
@@ -153,7 +164,8 @@ DashboardRepository buildLiveProviderStack({
   );
 
   final claude =
-      claudeAccountService == null
+      claudeAccountService == null ||
+              !routes.contains(ProviderConnections.claudePlan)
           ? anthropic
           : claudeDashboardRepository(
             accountService: claudeAccountService,
@@ -164,10 +176,10 @@ DashboardRepository buildLiveProviderStack({
           );
 
   final cursorTeam = connect(
-    connection: ProviderConnections.cursorPlatform.storageKey,
+    connection: ProviderConnections.cursorPlatform,
     fallback: claude,
     normalizeReport: normalizeCursorPlatformReport,
-    loadCredentialReport: (key) async {
+    loadCredentialReport: (key, _) async {
       final period = ReportPeriodBounds.utc(now());
       final reports = await cursorPlatformClient.fetchReports(
         adminApiKey: key,
@@ -188,8 +200,8 @@ DashboardRepository buildLiveProviderStack({
     },
   );
 
-  return connect(
-    connection: ProviderConnections.cursorPlan.storageKey,
+  final cursor = connect(
+    connection: ProviderConnections.cursorPlan,
     fallback: cursorTeam,
     normalizeReport: normalizeCursorPlanReportJson,
     loadReport: planReport(
@@ -197,5 +209,90 @@ DashboardRepository buildLiveProviderStack({
       accountId: 'cursor-local',
       fetch: (token) => cursorPlanClient.fetchUsageSummary(sessionToken: token),
     ),
+  );
+
+  late final openRouterClient =
+      openRouterReportingClient ?? OpenRouterReportingClient();
+  final openRouter = connect(
+    connection: ProviderConnections.openRouterPlatform,
+    fallback: cursor,
+    normalizeReport: normalizeOpenRouterPlatformReportJson,
+    loadCredentialReport: (value, confirmCurrent) async {
+      final credential = ScopedReportingCredential.decode(value);
+      final requestedAt = now();
+      final activity = await openRouterClient.fetchActivity(
+        credential,
+        confirmCurrent: confirmCurrent,
+      );
+      return jsonEncode({
+        'accountId': 'openrouter-local',
+        'workspaceId': credential.scope,
+        'requestedAtMicros': requestedAt.microsecondsSinceEpoch,
+        'retrievedAtMicros': now().microsecondsSinceEpoch,
+        'activityJson': activity,
+      });
+    },
+  );
+
+  DashboardRepository connectForeground({
+    required ProviderConnectionId source,
+    required DashboardRepository fallback,
+    required ReportNormalizer normalizeReport,
+    required CredentialReportLoader loadReport,
+  }) {
+    final cache = caches[source.storageKey];
+    if (!routes.contains(source) ||
+        cache == null ||
+        credentialStore is! SecureProviderCredentialStore) {
+      return fallback;
+    }
+    final check = ForegroundReportingCheck(
+      source: source,
+      credentialStore: credentialStore,
+      cache: cache,
+      normalizeReport: normalizeReport,
+      logger: logger,
+      loadReport: loadReport,
+    );
+    registerForegroundCheck?.call(check);
+    return check.cachedRepository(fallback, mergeSnapshots: mergeSnapshots);
+  }
+
+  late final planClient = openRouterPlanClient ?? OpenRouterPlanClient();
+  final plan = connectForeground(
+    source: ProviderConnections.openRouterPlan,
+    fallback: openRouter,
+    normalizeReport: normalizeOpenRouterPlanReportJson,
+    loadReport: (key, confirmCurrent) async {
+      final requestedAt = now();
+      final response = await planClient.fetchCurrentKey(
+        apiKey: key,
+        confirmCurrent: confirmCurrent,
+      );
+      return jsonEncode({
+        'accountId': 'openrouter-plan-local',
+        'requestedAtMicros': requestedAt.microsecondsSinceEpoch,
+        'retrievedAtMicros': now().microsecondsSinceEpoch,
+        'keyJson': response,
+      });
+    },
+  );
+
+  late final walletClient = deepSeekWalletClient ?? DeepSeekWalletClient();
+  return connectForeground(
+    source: ProviderConnections.deepSeekPlatform,
+    fallback: plan,
+    normalizeReport: normalizeDeepSeekPlatformReportJson,
+    loadReport: (key, confirmCurrent) async {
+      final balance = await walletClient.fetchBalance(
+        apiKey: key,
+        confirmCurrent: confirmCurrent,
+      );
+      return jsonEncode({
+        'accountId': 'deepseek-local',
+        'retrievedAtMicros': now().microsecondsSinceEpoch,
+        'balanceJson': balance,
+      });
+    },
   );
 }

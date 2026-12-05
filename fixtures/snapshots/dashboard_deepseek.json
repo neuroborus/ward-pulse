@@ -1,0 +1,94 @@
+{
+  "generatedAt": "2024-03-01T00:00:00.123456Z",
+  "overallStatus": "ok",
+  "accounts": [
+    {
+      "accountId": "deepseek-local",
+      "provider": "deepseek",
+      "connection": "deepseek.platform",
+      "status": "ok",
+      "today": {
+        "period": "today",
+        "spent": null,
+        "limit": null,
+        "remaining": null,
+        "usedPercent": null,
+        "projectedTotal": null,
+        "status": "unknown"
+      },
+      "week": {
+        "period": "week",
+        "spent": null,
+        "limit": null,
+        "remaining": null,
+        "usedPercent": null,
+        "projectedTotal": null,
+        "status": "unknown"
+      },
+      "month": {
+        "period": "month",
+        "spent": null,
+        "limit": null,
+        "remaining": null,
+        "usedPercent": null,
+        "projectedTotal": null,
+        "status": "unknown"
+      },
+      "credits": [
+        {
+          "walletCurrency": "USD",
+          "remaining": null,
+          "granted": null,
+          "expiresAt": null,
+          "source": "provider"
+        },
+        {
+          "walletCurrency": "CNY",
+          "remaining": null,
+          "remainingExact": "0.000123450",
+          "granted": null,
+          "expiresAt": null,
+          "source": "provider"
+        }
+      ],
+      "buckets": [],
+      "modelBreakdown": [],
+      "lastSuccessfulSyncAt": "2024-03-01T00:00:00.123456Z",
+      "lastError": null,
+      "apiFundsAvailable": false
+    }
+  ],
+  "todayTotal": {
+    "period": "today",
+    "spent": null,
+    "limit": null,
+    "remaining": null,
+    "usedPercent": null,
+    "projectedTotal": null,
+    "status": "unknown"
+  },
+  "weekTotal": {
+    "period": "week",
+    "spent": null,
+    "limit": null,
+    "remaining": null,
+    "usedPercent": null,
+    "projectedTotal": null,
+    "status": "unknown"
+  },
+  "monthTotal": {
+    "period": "month",
+    "spent": null,
+    "limit": null,
+    "remaining": null,
+    "usedPercent": null,
+    "projectedTotal": null,
+    "status": "unknown"
+  },
+  "alerts": [],
+  "watchSummary": {
+    "todayUsedPercent": null,
+    "weekUsedPercent": null,
+    "status": "ok"
+  }
+}

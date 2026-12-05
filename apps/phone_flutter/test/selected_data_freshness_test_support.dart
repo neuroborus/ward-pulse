@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:ward_pulse_phone/dashboard/dashboard_models.dart';
 
 final freshnessSuccessAt = DateTime.utc(2026, 11, 8, 9);
@@ -12,6 +14,24 @@ DashboardSnapshot freshnessSnapshot(
   'overallStatus': overall.name,
   'accounts': [for (final account in accounts) account.toJson()],
 });
+
+DashboardSnapshot withWalletReport(DashboardSnapshot snapshot, DateTime at) {
+  final wallet =
+      DashboardSnapshot.fromJsonString(
+        File(
+          '../../fixtures/snapshots/dashboard_deepseek.json',
+        ).readAsStringSync(),
+      ).accounts.single;
+  final timestamp = at.toUtc().toIso8601String();
+  return DashboardSnapshot.fromJson({
+    ...snapshot.toJson(),
+    'generatedAt': timestamp,
+    'accounts': [
+      for (final account in snapshot.accounts) account.toJson(),
+      {...wallet.toJson(), 'lastSuccessfulSyncAt': timestamp},
+    ],
+  });
+}
 
 ProviderSnapshot freshnessAccount(
   String provider,

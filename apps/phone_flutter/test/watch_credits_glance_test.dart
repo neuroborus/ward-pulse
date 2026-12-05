@@ -2,7 +2,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:ward_pulse_phone/dashboard/dashboard_models.dart';
 import 'package:ward_pulse_phone/sync/watch_credits_glance.dart';
 
+import 'budget_declarations_test_support.dart';
+
 void main() {
+  setUp(injectBudgetDeclarations);
+
   test('compacts credit counts without a TOK suffix', () {
     expect(compactCreditCount(500), '500');
     expect(compactCreditCount(12.5), '12.5');
@@ -12,7 +16,7 @@ void main() {
 
   test('resolves remaining purchased credits', () {
     final snapshot = _snapshotWithPurchased(remaining: '500');
-    final glance = resolveWatchCreditsGlance(snapshot);
+    final glance = resolveWatchCreditsGlance(snapshot.accounts);
     expect(glance, isNotNull);
     expect(glance!.text, '500');
     expect(glance.label, 'Credits left');
@@ -21,7 +25,7 @@ void main() {
 
   test('shows infinity for unlimited purchased credits', () {
     final snapshot = _snapshotWithPurchased(remaining: null, unlimited: true);
-    final glance = resolveWatchCreditsGlance(snapshot);
+    final glance = resolveWatchCreditsGlance(snapshot.accounts);
     expect(glance?.text, '∞');
   });
 }
@@ -44,7 +48,7 @@ DashboardSnapshot _snapshotWithPurchased({
         'credits': <Object>[],
         'allowances': [
           {
-            'id': 'purchased',
+            'id': 'codex-purchased-credits',
             'source': 'purchased',
             'label': 'Purchased credits',
             'usedPercent': null,

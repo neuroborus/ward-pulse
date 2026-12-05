@@ -3,13 +3,14 @@ use std::ffi::{c_char, CStr, CString};
 use std::fmt;
 use std::ptr;
 
+use ward_pulse_core::alerts::{apply_alert_settings_with_eligibility, ThresholdEligibility};
 use ward_pulse_core::model::{
-    connection, DashboardSnapshot, ProviderConnectionId, ProviderSnapshot,
+    connection, DashboardSnapshot, ProviderConnectionId, ProviderSnapshot, SourceOrigin,
 };
 use ward_pulse_core::time::DateTimeUtc;
 use ward_pulse_core::{
-    apply_alert_settings, build_dashboard_snapshot, exhausted_windows, plan_recoveries,
-    reconcile_plan_recoveries, AlertSettings, PendingRecovery, WindowKey,
+    build_dashboard_snapshot, exhausted_windows, plan_recoveries, reconcile_plan_recoveries,
+    AlertSettings, PendingRecovery, WindowKey,
 };
 use ward_pulse_providers::anthropic::{
     anthropic_provider_snapshot_from_report_json, claude_provider_snapshot_from_report_json,
@@ -18,6 +19,15 @@ use ward_pulse_providers::anthropic::{
 use ward_pulse_providers::cursor::{
     cursor_plan_snapshot_from_report_json, cursor_platform_snapshot_from_report_json,
     CursorPlanReportError, CursorPlatformReportError,
+};
+use ward_pulse_providers::deepseek::platform::{
+    deepseek_platform_snapshot_from_report_json, DeepSeekReportError,
+};
+use ward_pulse_providers::google::plan::{
+    google_plan_snapshot_from_report_json, GooglePlanReportError,
+};
+use ward_pulse_providers::google::platform::{
+    gemini_api_platform_snapshot_from_report_json, GeminiApiReportError,
 };
 use ward_pulse_providers::mock::{
     debug_multi_provider_dashboard_json, debug_multi_provider_dashboard_json_at,
@@ -28,7 +38,13 @@ use ward_pulse_providers::openai::plan::{
     codex_provider_snapshot_from_report_json, CodexReportError,
 };
 use ward_pulse_providers::openai::{openai_provider_snapshot_from_report_json, OpenAiReportError};
-use ward_pulse_providers::{connection_capabilities, mock_capabilities, ProviderCapabilities};
+use ward_pulse_providers::openrouter::plan::{
+    openrouter_plan_snapshot_from_report_json, OpenRouterPlanError,
+};
+use ward_pulse_providers::openrouter::platform::{
+    openrouter_platform_snapshot_from_report_json, OpenRouterReportError,
+};
+use ward_pulse_providers::{connection_capabilities, mock_capabilities};
 
 const MOCK_USAGE_TODAY_FIXTURE: &str =
     include_str!("../../../fixtures/providers/mock/usage_today.json");
@@ -41,8 +57,13 @@ enum DashboardSnapshotJsonError {
     CursorPlan(CursorPlanReportError),
     CursorPlatform(CursorPlatformReportError),
     DebugDemo(DebugDemoDashboardError),
+    DeepSeek(DeepSeekReportError),
     Fixture(MockUsageFixtureError),
+    GeminiApi(GeminiApiReportError),
+    GooglePlan(GooglePlanReportError),
     OpenAi(OpenAiReportError),
+    OpenRouter(OpenRouterReportError),
+    OpenRouterPlan(OpenRouterPlanError),
     EmptySnapshots,
     Deserialize(serde_json::Error),
     Serialize(serde_json::Error),
@@ -70,11 +91,32 @@ impl fmt::Display for DashboardSnapshotJsonError {
                 "failed to normalize Cursor platform report: {error}"
             ),
             Self::DebugDemo(error) => write!(formatter, "{error}"),
+            Self::DeepSeek(error) => {
+                write!(
+                    formatter,
+                    "failed to normalize DeepSeek balance report: {error}"
+                )
+            }
             Self::Fixture(error) => {
                 write!(formatter, "failed to build dashboard snapshot: {error}")
             }
+            Self::GeminiApi(error) => {
+                write!(formatter, "failed to normalize Gemini API report: {error}")
+            }
+            Self::GooglePlan(error) => {
+                write!(formatter, "failed to normalize Google Plan report: {error}")
+            }
             Self::OpenAi(error) => {
                 write!(formatter, "failed to normalize OpenAI report: {error}")
+            }
+            Self::OpenRouterPlan(error) => {
+                write!(
+                    formatter,
+                    "failed to normalize OpenRouter Plan report: {error}"
+                )
+            }
+            Self::OpenRouter(error) => {
+                write!(formatter, "failed to normalize OpenRouter report: {error}")
             }
             Self::EmptySnapshots => formatter.write_str("no dashboard snapshots to merge"),
             Self::Deserialize(error) => {
@@ -105,8 +147,13 @@ impl StdError for DashboardSnapshotJsonError {
             Self::CursorPlan(error) => Some(error),
             Self::CursorPlatform(error) => Some(error),
             Self::DebugDemo(error) => Some(error),
+            Self::DeepSeek(error) => Some(error),
             Self::Fixture(error) => Some(error),
+            Self::GeminiApi(error) => Some(error),
+            Self::GooglePlan(error) => Some(error),
             Self::OpenAi(error) => Some(error),
+            Self::OpenRouter(error) => Some(error),
+            Self::OpenRouterPlan(error) => Some(error),
             Self::EmptySnapshots => None,
             Self::Deserialize(error)
             | Self::Serialize(error)
@@ -184,6 +231,42 @@ fn cursor_platform_dashboard_snapshot_json(
     dashboard_json(report.generated_at, vec![report.provider_snapshot])
 }
 
+fn openrouter_plan_dashboard_snapshot_json(
+    report_json: &str,
+) -> Result<String, DashboardSnapshotJsonError> {
+    let report = openrouter_plan_snapshot_from_report_json(report_json)
+        .map_err(DashboardSnapshotJsonError::OpenRouterPlan)?;
+
+    dashboard_json(report.generated_at, vec![report.provider_snapshot])
+}
+
+fn openrouter_platform_dashboard_snapshot_json(
+    report_json: &str,
+) -> Result<String, DashboardSnapshotJsonError> {
+    let report = openrouter_platform_snapshot_from_report_json(report_json)
+        .map_err(DashboardSnapshotJsonError::OpenRouter)?;
+
+    dashboard_json(report.generated_at, vec![report.provider_snapshot])
+}
+
+fn gemini_api_platform_dashboard_snapshot_json(
+    report_json: &str,
+) -> Result<String, DashboardSnapshotJsonError> {
+    let report = gemini_api_platform_snapshot_from_report_json(report_json)
+        .map_err(DashboardSnapshotJsonError::GeminiApi)?;
+
+    dashboard_json(report.generated_at, vec![report.provider_snapshot])
+}
+
+fn deepseek_platform_dashboard_snapshot_json(
+    report_json: &str,
+) -> Result<String, DashboardSnapshotJsonError> {
+    let report = deepseek_platform_snapshot_from_report_json(report_json)
+        .map_err(DashboardSnapshotJsonError::DeepSeek)?;
+
+    dashboard_json(report.generated_at, vec![report.provider_snapshot])
+}
+
 fn merge_dashboard_snapshots_json(
     snapshots_json: &str,
 ) -> Result<String, DashboardSnapshotJsonError> {
@@ -218,7 +301,22 @@ fn apply_alert_settings_json(request_json: &str) -> Result<String, DashboardSnap
             .map_err(DashboardSnapshotJsonError::AlertSettings)?,
         None => AlertSettings::default(),
     };
-    let snapshot = apply_alert_settings(snapshot, &settings);
+    let snapshot = apply_alert_settings_with_eligibility(snapshot, &settings, |account| {
+        let capabilities = match account.source.origin() {
+            SourceOrigin::Connection(id) => connection_capabilities(id),
+            SourceOrigin::Mock => Some(mock_capabilities()),
+            SourceOrigin::Unresolved => return None,
+        };
+        Some(
+            capabilities.map_or_else(ThresholdEligibility::default, |capabilities| {
+                ThresholdEligibility {
+                    periods: capabilities.budget_periods,
+                    plan: capabilities.plan_allowance_ids,
+                    purchased: capabilities.purchased_allowance_ids,
+                }
+            }),
+        )
+    });
     serde_json::to_string(&snapshot).map_err(DashboardSnapshotJsonError::Serialize)
 }
 
@@ -276,26 +374,25 @@ fn reconcile_plan_recoveries_json(
         .map_err(DashboardSnapshotJsonError::Serialize)
 }
 
-/// Budget periods and spend coverage each source declares, keyed by connection storage key.
+/// Source capabilities and automatic polling declarations, keyed by storage key.
 fn budget_declarations_json() -> Result<String, DashboardSnapshotJsonError> {
-    let declaration = |capabilities: ProviderCapabilities| {
-        serde_json::json!({
-            "periods": capabilities.budget_periods,
-            "spendCoverage": capabilities.budget_spend_coverage,
-        })
+    let declaration = |capabilities| {
+        serde_json::to_value(capabilities).map_err(DashboardSnapshotJsonError::Serialize)
     };
-    let mut declarations: serde_json::Map<String, serde_json::Value> = ProviderConnectionId::ALL
-        .into_iter()
-        .map(|id| {
-            (
-                id.storage_key().to_string(),
-                declaration(connection_capabilities(id)),
-            )
-        })
-        .collect();
+    let mut declarations = serde_json::Map::new();
+    for id in ProviderConnectionId::ALL {
+        let Some(capabilities) = connection_capabilities(id) else {
+            continue;
+        };
+        let mut entry = declaration(capabilities)?;
+        if let Some(guidance) = ward_pulse_providers::poll::guidance(id) {
+            entry["automaticPollMinimumSeconds"] = guidance.min_interval.as_secs().into();
+        }
+        declarations.insert(id.storage_key().to_string(), entry);
+    }
     declarations.insert(
         connection::MOCK_PLAN.to_string(),
-        declaration(mock_capabilities()),
+        declaration(mock_capabilities())?,
     );
     serde_json::to_string(&declarations).map_err(DashboardSnapshotJsonError::Serialize)
 }
@@ -322,7 +419,7 @@ fn result_json(
     serde_json::to_string(&envelope).ok()
 }
 
-/// Returns each source's declared budget periods and spend coverage as
+/// Returns each adapter's capabilities, budget periods and optional automatic floor as
 /// `budgetDeclarationsJson` in the result envelope.
 #[no_mangle]
 pub extern "C" fn ward_pulse_budget_declarations_result_json() -> *mut c_char {
@@ -491,6 +588,82 @@ pub unsafe extern "C" fn ward_pulse_cursor_platform_dashboard_snapshot_result_js
     })
 }
 
+/// Normalizes an OpenRouter current-key report and returns a JSON result envelope.
+///
+/// # Safety
+///
+/// `report_json` must be a non-null pointer to a valid, null-terminated UTF-8 string.
+#[no_mangle]
+pub unsafe extern "C" fn ward_pulse_openrouter_plan_dashboard_snapshot_result_json(
+    report_json: *const c_char,
+) -> *mut c_char {
+    transform_report_json(report_json, |json| {
+        snapshot_result_json(openrouter_plan_dashboard_snapshot_json(json))
+    })
+}
+
+/// Normalizes scoped OpenRouter workspace activity and returns a JSON result envelope.
+///
+/// # Safety
+///
+/// `report_json` must be a non-null pointer to a valid, null-terminated UTF-8 string.
+#[no_mangle]
+pub unsafe extern "C" fn ward_pulse_openrouter_platform_dashboard_snapshot_result_json(
+    report_json: *const c_char,
+) -> *mut c_char {
+    transform_report_json(report_json, |json| {
+        snapshot_result_json(openrouter_platform_dashboard_snapshot_json(json))
+    })
+}
+
+/// Normalizes scoped Gemini API Monitoring pages and returns a JSON result envelope.
+///
+/// # Safety
+///
+/// `report_json` must be a non-null pointer to a valid, null-terminated UTF-8 string.
+#[no_mangle]
+pub unsafe extern "C" fn ward_pulse_gemini_api_platform_dashboard_snapshot_result_json(
+    report_json: *const c_char,
+) -> *mut c_char {
+    transform_report_json(report_json, |json| {
+        snapshot_result_json(gemini_api_platform_dashboard_snapshot_json(json))
+    })
+}
+
+/// Normalizes an account-wide prepaid wallet report and returns a JSON result envelope.
+///
+/// # Safety
+///
+/// `report_json` must be a non-null pointer to a valid, null-terminated UTF-8 string.
+#[no_mangle]
+pub unsafe extern "C" fn ward_pulse_deepseek_platform_dashboard_snapshot_result_json(
+    report_json: *const c_char,
+) -> *mut c_char {
+    transform_report_json(report_json, |json| {
+        snapshot_result_json(deepseek_platform_dashboard_snapshot_json(json))
+    })
+}
+
+/// Normalizes an account-bound Google Plan observation and returns a JSON result envelope.
+///
+/// # Safety
+///
+/// `report_json` must be a non-null pointer to a valid, null-terminated UTF-8 string.
+#[no_mangle]
+pub unsafe extern "C" fn ward_pulse_google_plan_dashboard_snapshot_result_json(
+    report_json: *const c_char,
+) -> *mut c_char {
+    transform_report_json(report_json, |json| {
+        snapshot_result_json(
+            google_plan_snapshot_from_report_json(json)
+                .map_err(DashboardSnapshotJsonError::GooglePlan)
+                .and_then(|report| {
+                    dashboard_json(report.generated_at, vec![report.provider_snapshot])
+                }),
+        )
+    })
+}
+
 /// Lists the plan windows a snapshot reports as spent, for the phone to keep
 /// until its next poll, and returns a JSON result envelope.
 ///
@@ -604,14 +777,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn six_source_c_api_round_trips_preserve_order_and_private_ownership() {
+    fn source_c_api_round_trips_preserve_order_and_private_ownership() {
         use serde_json::{json, Value};
         use ward_pulse_core::model::{ProviderConnectionId, SourceOrigin};
 
         type Normalizer = unsafe extern "C" fn(*const c_char) -> *mut c_char;
-        let cases: [(ProviderConnectionId, &str, &str, Normalizer, Value); 6] = [
+        let cases: [(ProviderConnectionId, &str, &str, Normalizer, Value); 12] = [
             (
-                ProviderConnectionId::OPENAI_PLAN,
+                ProviderConnectionId::OpenAiPlan,
                 "codex",
                 "codex-local",
                 ward_pulse_codex_dashboard_snapshot_result_json,
@@ -621,7 +794,7 @@ mod tests {
                 .unwrap(),
             ),
             (
-                ProviderConnectionId::OPENAI_PLATFORM,
+                ProviderConnectionId::OpenAiPlatform,
                 "openai",
                 "openai-local",
                 ward_pulse_openai_dashboard_snapshot_result_json,
@@ -633,7 +806,7 @@ mod tests {
                 }),
             ),
             (
-                ProviderConnectionId::ANTHROPIC_PLAN,
+                ProviderConnectionId::AnthropicPlan,
                 "claude",
                 "claude-local",
                 ward_pulse_claude_dashboard_snapshot_result_json,
@@ -643,7 +816,7 @@ mod tests {
                 .unwrap(),
             ),
             (
-                ProviderConnectionId::ANTHROPIC_PLATFORM,
+                ProviderConnectionId::AnthropicPlatform,
                 "claude",
                 "anthropic-local",
                 ward_pulse_anthropic_dashboard_snapshot_result_json,
@@ -655,7 +828,7 @@ mod tests {
                 }),
             ),
             (
-                ProviderConnectionId::CURSOR_PLAN,
+                ProviderConnectionId::CursorPlan,
                 "cursor",
                 "cursor-local",
                 ward_pulse_cursor_plan_dashboard_snapshot_result_json,
@@ -665,7 +838,7 @@ mod tests {
                 .unwrap(),
             ),
             (
-                ProviderConnectionId::CURSOR_PLATFORM,
+                ProviderConnectionId::CursorPlatform,
                 "cursor",
                 "cursor-team-local",
                 ward_pulse_cursor_platform_dashboard_snapshot_result_json,
@@ -675,6 +848,83 @@ mod tests {
                     "todayStartMs": 1_784_419_200_000_i64, "weekStartMs": 1_783_900_800_000_i64, "monthStartMs": 1_782_864_000_000_i64,
                     "dailyUsagePages": [include_str!("../../../fixtures/providers/cursor/daily_usage.json")],
                     "billingItemPages": [include_str!("../../../fixtures/providers/cursor/billing_items.json")]
+                }),
+            ),
+            (
+                ProviderConnectionId::OpenRouterPlan,
+                "openrouter",
+                "openrouter-plan-local",
+                ward_pulse_openrouter_plan_dashboard_snapshot_result_json,
+                json!({
+                    "accountId": "openrouter-plan-local",
+                    "requestedAtMicros": 1_709_251_200_000_000_i64,
+                    "retrievedAtMicros": 1_709_251_200_123_456_i64,
+                    "keyJson": json!({"data": {"free_model_daily_requests": {
+                        "used": 53, "limit": 50, "remaining": 0
+                    }}}).to_string(),
+                }),
+            ),
+            (
+                ProviderConnectionId::OpenRouterPlatform,
+                "openrouter",
+                "openrouter-local",
+                ward_pulse_openrouter_platform_dashboard_snapshot_result_json,
+                json!({
+                    "accountId": "openrouter-local",
+                    "workspaceId": "workspace-example",
+                    "requestedAtMicros": 1_709_251_200_000_000_i64,
+                    "retrievedAtMicros": 1_709_251_200_123_456_i64,
+                    "activityJson": include_str!("../../../fixtures/providers/openrouter/activity.json"),
+                }),
+            ),
+            (
+                ProviderConnectionId::GoogleGeminiAppsPlan,
+                "google",
+                "google.gemini-apps.plan",
+                ward_pulse_google_plan_dashboard_snapshot_result_json,
+                serde_json::from_str(include_str!(
+                    "../../../fixtures/providers/google/gemini_apps_allowance.json"
+                ))
+                .unwrap(),
+            ),
+            (
+                ProviderConnectionId::GoogleAntigravityPlan,
+                "google",
+                "google.antigravity.plan",
+                ward_pulse_google_plan_dashboard_snapshot_result_json,
+                serde_json::from_str(include_str!(
+                    "../../../fixtures/providers/google/antigravity_allowance.json"
+                ))
+                .unwrap(),
+            ),
+            (
+                ProviderConnectionId::GoogleGeminiApiPlatform,
+                "google",
+                "google-project-local",
+                ward_pulse_gemini_api_platform_dashboard_snapshot_result_json,
+                json!({
+                    "accountId": "google-project-local",
+                    "projectId": "project-example",
+                    "requestedAtMicros": 1_709_251_380_000_000_i64,
+                    "retrievedAtMicros": 1_709_251_380_123_456_i64,
+                    "pages": [
+                        {"responseJson": include_str!("../../../fixtures/providers/google/gemini_monitoring_page_1.json")},
+                        {
+                            "pageToken": "synthetic-page-2",
+                            "responseJson": include_str!("../../../fixtures/providers/google/gemini_monitoring_page_2.json"),
+                        },
+                    ],
+                }),
+            ),
+            (
+                ProviderConnectionId::DeepSeekPlatform,
+                "deepseek",
+                "deepseek-local",
+                ward_pulse_deepseek_platform_dashboard_snapshot_result_json,
+                json!({
+                    "accountId": "deepseek-local",
+                    "retrievedAtMicros": 1_709_251_200_123_456_i64,
+                    "balanceJson": include_str!("../../../fixtures/providers/deepseek/balance_subcent.json"),
                 }),
             ),
         ];
@@ -699,23 +949,39 @@ mod tests {
             assert_eq!(result["status"], "success");
             let mut snapshot: Value =
                 serde_json::from_str(result["dashboardJson"].as_str().unwrap()).unwrap();
+            let golden = match id {
+                ProviderConnectionId::OpenRouterPlatform => Some(include_str!(
+                    "../../../fixtures/snapshots/dashboard_openrouter.json"
+                )),
+                ProviderConnectionId::DeepSeekPlatform => Some(include_str!(
+                    "../../../fixtures/snapshots/dashboard_deepseek.json"
+                )),
+                _ => None,
+            };
+            if let Some(golden) = golden {
+                let expected: Value = serde_json::from_str(golden).unwrap();
+                assert_eq!(snapshot, expected);
+            }
             let account = &mut snapshot["accounts"][0];
             assert_eq!(account["accountId"], account_id);
             assert_eq!(account["provider"], tag);
             assert_eq!(account["connection"], id.storage_key());
             let expected_allowances: &[&str] = match id {
-                ProviderConnectionId::OPENAI_PLAN => &["codex-primary", "codex-purchased-credits"],
-                ProviderConnectionId::ANTHROPIC_PLAN => &[
+                ProviderConnectionId::OpenAiPlan => &["codex-primary", "codex-purchased-credits"],
+                ProviderConnectionId::AnthropicPlan => &[
                     "claude-five-hour",
                     "claude-seven-day",
                     "claude-seven-day-opus",
                     "claude-extra-usage",
                 ],
-                ProviderConnectionId::CURSOR_PLAN => &[
+                ProviderConnectionId::CursorPlan => &[
                     "cursor-plan-models",
                     "cursor-plan-other",
                     "cursor-on-demand",
                 ],
+                ProviderConnectionId::OpenRouterPlan => &["free-model-daily-requests"],
+                ProviderConnectionId::GoogleGeminiAppsPlan => &["five-hour", "weekly"],
+                ProviderConnectionId::GoogleAntigravityPlan => &["weekly"],
                 _ => &[],
             };
             let allowances = account
@@ -729,7 +995,7 @@ mod tests {
             // Only a completed-days source carries its exclusive coverage end.
             assert_eq!(
                 account.get("budgetCoverageEndExclusive"),
-                (id == ProviderConnectionId::ANTHROPIC_PLATFORM)
+                (id == ProviderConnectionId::AnthropicPlatform)
                     .then_some(&json!("2026-07-19T00:00:00Z")),
                 "{}",
                 id.storage_key()
@@ -757,7 +1023,7 @@ mod tests {
             serde_json::from_str(result["dashboardJson"].as_str().unwrap()).unwrap();
         assert_eq!(merged["accounts"], json!(expected_accounts));
         let reparsed: DashboardSnapshot = serde_json::from_value(merged.clone()).unwrap();
-        assert_eq!(reparsed.accounts.len(), 6);
+        assert_eq!(reparsed.accounts.len(), snapshots.len());
         assert_eq!(serde_json::to_value(reparsed).unwrap(), merged);
     }
 
@@ -795,12 +1061,13 @@ mod tests {
         let today = calculate_budget_state(BudgetPeriod::Today, usd(4), usd(10_000), None);
         let account = ProviderSnapshot {
             account_id: "openai-platform-local".to_owned(),
-            source: ProviderSource::connection(ProviderConnectionId::OPENAI_PLATFORM),
+            source: ProviderSource::connection(ProviderConnectionId::OpenAiPlatform),
             history_owner: None,
             status: today.status,
             today,
             week: calculate_budget_state(BudgetPeriod::Week, None, None, None),
             month: calculate_budget_state(BudgetPeriod::Month, None, None, None),
+            api_funds_available: None,
             credits: Vec::new(),
             allowances: Vec::new(),
             buckets: Vec::new(),
@@ -808,6 +1075,7 @@ mod tests {
             last_successful_sync_at: Some(generated_at.clone()),
             last_error: None,
             budget_coverage_end_exclusive: None,
+            usage_coverage: None,
         };
         let produced = dashboard_json(generated_at, vec![account]).expect("serialize snapshot");
 
@@ -863,6 +1131,84 @@ mod tests {
     }
 
     #[test]
+    fn plan_recovery_ffi_respects_source_and_history_owner() {
+        use serde_json::{json, Value};
+
+        fn call(
+            entry: unsafe extern "C" fn(*const c_char) -> *mut c_char,
+            payload_key: &str,
+            request: &Value,
+        ) -> Value {
+            let request = CString::new(request.to_string()).unwrap();
+            let pointer = unsafe { entry(request.as_ptr()) };
+            assert!(!pointer.is_null());
+            let envelope =
+                serde_json::from_slice::<Value>(unsafe { CStr::from_ptr(pointer) }.to_bytes());
+            unsafe { ward_pulse_string_free(pointer) };
+            let envelope = envelope.unwrap();
+            assert_eq!(envelope["status"], "success");
+            serde_json::from_str(envelope[payload_key].as_str().unwrap()).unwrap()
+        }
+
+        let gemini = "google.gemini-apps.plan";
+        for (provider, connection, owner_connection, eligible) in [
+            ("codex", gemini, None, false),
+            ("codex", gemini, Some(gemini), false),
+            ("codex", "openai.plan", None, true),
+            ("codex", "anthropic.plan", None, true),
+            ("codex", "legacy.plan", None, true),
+            ("google", gemini, None, false),
+            ("google", gemini, Some("google.antigravity.plan"), false),
+            ("google", gemini, Some(gemini), true),
+        ] {
+            let mut snapshot: Value =
+                serde_json::from_str(&snapshot_with_weekly_percent(100.0)).unwrap();
+            let account = &mut snapshot["accounts"][0];
+            account["accountId"] = json!("local-plan");
+            account["provider"] = json!(provider);
+            account["connection"] = json!(connection);
+            let allowances = account["allowances"].as_array_mut().unwrap();
+            allowances.truncate(1);
+            allowances[0]["id"] = json!("weekly");
+            allowances[0]["recoveryRequirements"]["allowanceIds"] = json!(["weekly"]);
+
+            let mut key = json!({"accountId": "local-plan", "allowanceId": "weekly"});
+            if let Some(owner_connection) = owner_connection {
+                let owner = json!({"connection": owner_connection, "identity": "a".repeat(64)});
+                account["historyOwner"] = owner.clone();
+                key["historyOwner"] = owner;
+            }
+            let windows = call(
+                ward_pulse_exhausted_windows_result_json,
+                "windowsJson",
+                &snapshot,
+            );
+            let context = format!("{provider}/{connection}, owner {owner_connection:?}");
+            let expected_windows = if eligible { json!([&key]) } else { json!([]) };
+            assert_eq!(windows, expected_windows, "{context}");
+
+            snapshot["accounts"][0]["allowances"][0]["usedPercent"] = json!(20.0);
+            let recoveries = call(
+                ward_pulse_plan_recoveries_result_json,
+                "recoveriesJson",
+                &json!({"snapshot": snapshot, "exhausted": [key]}),
+            );
+            let recoveries = recoveries.as_array().unwrap();
+            assert_eq!(recoveries.len(), usize::from(eligible), "{context}");
+            if let Some(recovery) = recoveries.first() {
+                assert_eq!(recovery["accountId"], "local-plan", "{context}");
+                assert_eq!(recovery["allowanceId"], "weekly", "{context}");
+                assert_eq!(recovery["provider"], provider, "{context}");
+                assert_eq!(
+                    recovery["historyOwner"]["connection"].as_str(),
+                    owner_connection,
+                    "{context}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn reconciliation_envelope_preserves_requirements_through_merge_and_settings() {
         let normalized = codex_dashboard_snapshot_json(include_str!(
             "../../../fixtures/providers/codex/recovery_report.json"
@@ -912,9 +1258,7 @@ mod tests {
             "connection": "anthropic.plan",
             "identity": "a".repeat(64),
         });
-        let mut snapshot: serde_json::Value =
-            serde_json::from_str(&snapshot_with_weekly_percent(100.0)).unwrap();
-        snapshot["accounts"][0]["connection"] = owner["connection"].clone();
+        let mut snapshot = bound_claude_snapshot(100.0);
         snapshot["accounts"][0]["historyOwner"] = owner.clone();
         let merged: serde_json::Value = serde_json::from_str(
             &merge_dashboard_snapshots_json(&serde_json::json!([snapshot]).to_string()).unwrap(),
@@ -962,6 +1306,16 @@ mod tests {
 
     /// A one-account dashboard whose weekly window sits at `used_percent`.
     fn snapshot_with_weekly_percent(used_percent: f64) -> String {
+        claude_snapshot(used_percent, ["claude-weekly", "claude-session"]).to_string()
+    }
+
+    fn bound_claude_snapshot(used_percent: f64) -> serde_json::Value {
+        let mut snapshot = claude_snapshot(used_percent, ["claude-seven-day", "claude-five-hour"]);
+        snapshot["accounts"][0]["connection"] = serde_json::json!("anthropic.plan");
+        snapshot
+    }
+
+    fn claude_snapshot(used_percent: f64, [weekly, session]: [&str; 2]) -> serde_json::Value {
         let mut snapshot: serde_json::Value = serde_json::from_str(include_str!(
             "../../../fixtures/snapshots/dashboard_today.json"
         ))
@@ -976,8 +1330,8 @@ mod tests {
             "credits": [],
             "allowances": [
                 {
-                    "id": "claude-weekly",
-                    "recoveryRequirements": {"allowanceIds":["claude-weekly","claude-session"],"complete":true},
+                    "id": weekly,
+                    "recoveryRequirements": {"allowanceIds":[weekly,session],"complete":true},
                     "source": "plan",
                     "label": "Weekly plan",
                     "usedPercent": used_percent,
@@ -989,8 +1343,8 @@ mod tests {
                     "status": "ok"
                 },
                 {
-                    "id": "claude-session",
-                    "recoveryRequirements": {"allowanceIds":["claude-session","claude-weekly"],"complete":true},
+                    "id": session,
+                    "recoveryRequirements": {"allowanceIds":[session,weekly],"complete":true},
                     "source": "plan",
                     "label": "5-hour session",
                     "usedPercent": 100.0,
@@ -1007,7 +1361,7 @@ mod tests {
             "lastSuccessfulSyncAt": null,
             "lastError": null
         }]);
-        snapshot.to_string()
+        snapshot
     }
 
     #[test]
@@ -1154,25 +1508,103 @@ mod tests {
         unsafe { ward_pulse_string_free(pointer) };
         let declarations: Value =
             serde_json::from_str(envelope["budgetDeclarationsJson"].as_str().unwrap()).unwrap();
-        let current_day =
-            json!({"periods": ["today", "week", "month"], "spendCoverage": "currentDay"});
-        let none = json!({"periods": [], "spendCoverage": "currentDay"});
         assert_eq!(
             envelope,
             json!({"status": "success", "budgetDeclarationsJson": envelope["budgetDeclarationsJson"]})
         );
+        let expected = [
+            ("openai.plan", json!([]), "currentDay", Some(300)),
+            (
+                "openai.platform",
+                json!(["today", "week", "month"]),
+                "currentDay",
+                Some(300),
+            ),
+            ("anthropic.plan", json!([]), "currentDay", Some(300)),
+            (
+                "anthropic.platform",
+                json!(["week", "month"]),
+                "completedDays",
+                Some(60),
+            ),
+            ("cursor.plan", json!([]), "currentDay", Some(300)),
+            (
+                "cursor.platform",
+                json!(["today", "week", "month"]),
+                "currentDay",
+                Some(300),
+            ),
+            ("openrouter.plan", json!([]), "currentDay", None),
+            ("openrouter.platform", json!([]), "currentDay", Some(300)),
+            ("google.gemini-apps.plan", json!([]), "currentDay", None),
+            ("google.antigravity.plan", json!([]), "currentDay", None),
+            ("google.gemini-api.platform", json!([]), "currentDay", None),
+            ("deepseek.platform", json!([]), "currentDay", None),
+            (
+                "mock.plan",
+                json!(["today", "week", "month"]),
+                "currentDay",
+                None,
+            ),
+        ];
+        assert_eq!(declarations.as_object().unwrap().len(), expected.len());
+        for (key, periods, coverage, floor) in expected {
+            let entry = &declarations[key];
+            assert_eq!(entry["periods"], periods, "{key}");
+            assert_eq!(entry["spendCoverage"], coverage, "{key}");
+            assert_eq!(
+                entry["supportsDatedModelHistory"],
+                key == "openrouter.platform",
+                "{key}"
+            );
+            assert_eq!(
+                entry
+                    .get("automaticPollMinimumSeconds")
+                    .and_then(Value::as_u64),
+                floor,
+                "{key}"
+            );
+        }
         assert_eq!(
-            declarations,
-            json!({
-                "openai.plan": none,
-                "openai.platform": current_day,
-                "anthropic.plan": none,
-                "anthropic.platform": {"periods": ["week", "month"], "spendCoverage": "completedDays"},
-                "cursor.plan": none,
-                "cursor.platform": current_day,
-                "mock.plan": current_day,
-            })
+            declarations["openai.plan"]["planAllowanceIds"],
+            json!([{"suffix": "-primary"}, {"suffix": "-secondary"}])
         );
+        let claude = &declarations["anthropic.plan"];
+        assert_eq!(claude["supportsPlanAllowances"], true);
+        assert_eq!(
+            claude["purchasedAllowanceIds"],
+            json!([{"exact": "claude-extra-usage"}])
+        );
+        assert_eq!(
+            claude["purchasedAllowance"],
+            json!({"kind": "monthlyUsage", "id": "claude-extra-usage", "label": "Extra usage"})
+        );
+        assert_eq!(
+            claude["usageBuckets"],
+            json!({"daily": false, "hourly": false})
+        );
+        assert_eq!(
+            declarations["openrouter.platform"]["supportsUsageModelBreakdown"],
+            false
+        );
+        let reporting = &declarations["anthropic.platform"];
+        assert_eq!(reporting["supportsPlanAllowances"], false);
+        assert_eq!(reporting["purchasedAllowance"], json!({"kind": "none"}));
+        assert_eq!(reporting["supportsUsageModelBreakdown"], true);
+        assert_eq!(reporting["supportsRequests"], false);
+        for key in ["google.gemini-apps.plan", "google.antigravity.plan"] {
+            assert_eq!(declarations[key]["supportsPlanAllowances"], true);
+        }
+        let counts = &declarations["openrouter.plan"];
+        assert_eq!(
+            counts["phoneDailyCountAllowanceId"],
+            "free-model-daily-requests"
+        );
+        assert_eq!(counts["planAllowanceIds"], json!([]));
+        assert_eq!(counts["supportsPlanAllowances"], false);
+        let wallet = &declarations["deepseek.platform"];
+        assert_eq!(wallet["supportsPrepaidWallet"], true);
+        assert_eq!(wallet["purchasedAllowance"], json!({"kind": "none"}));
     }
 
     #[test]
@@ -1359,64 +1791,87 @@ mod tests {
     }
 
     #[test]
-    fn result_api_applies_legacy_and_sparse_plan_window_settings() {
-        let mut snapshot: serde_json::Value =
-            serde_json::from_str(&snapshot_with_weekly_percent(80.0)).expect("parse snapshot");
+    fn unresolved_legacy_alerts_keep_their_historical_route_and_targets() {
+        let snapshot = claude_snapshot(80.0, ["claude-weekly", "claude-session"]);
+        let applied: serde_json::Value = serde_json::from_str(
+            &apply_alert_settings_json(
+                &serde_json::json!({
+                    "snapshot": snapshot,
+                    "settings": {"connections": {"anthropic.plan": {
+                        "planWindows": {"claude-weekly": {"at": 80}}
+                    }}}
+                })
+                .to_string(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(applied["accounts"][0]["connection"].is_null());
+        let conditions = applied["alertConditions"].as_array().unwrap();
+        assert_eq!(conditions.len(), 1);
+        assert_eq!(conditions[0]["state"], "crossed");
+        assert_eq!(conditions[0]["key"]["connection"], "anthropic.plan");
+        assert_eq!(conditions[0]["key"]["target"]["id"], "claude-weekly");
+    }
+
+    #[test]
+    fn result_api_applies_sparse_overrides_to_declared_plan_windows_only() {
+        let mut snapshot = bound_claude_snapshot(80.0);
         let account = &mut snapshot["accounts"][0];
-        account["connection"] = serde_json::json!("anthropic.plan");
         account["today"]["spent"] = serde_json::json!({"minorUnits": 50, "currency": "USD"});
+        let raw_today = account["today"].clone();
         account["allowances"][1]["status"] = serde_json::json!("ok");
         let mut extra = account["allowances"][0].clone();
+        extra["id"] = serde_json::json!("claude-extra-usage");
         extra["source"] = serde_json::json!("purchased");
         extra["label"] = serde_json::json!("Extra usage");
         let mut unknown = account["allowances"][0].clone();
-        unknown["id"] = serde_json::json!("dynamic-window/42");
+        unknown["id"] = serde_json::json!("claude-seven-day-opus");
         unknown["usedPercent"] = serde_json::Value::Null;
         unknown["status"] = serde_json::json!("unknown");
         let mut zero = unknown.clone();
-        zero["id"] = serde_json::json!("zero-window");
+        zero["id"] = serde_json::json!("claude-seven-day-sonnet");
         zero["usedPercent"] = serde_json::json!(0.0);
         zero["status"] = serde_json::json!("ok");
+        let mut undeclared = account["allowances"][0].clone();
+        undeclared["id"] = serde_json::json!("undeclared-window");
+        let mut wrong_kind = extra.clone();
+        wrong_kind["id"] = serde_json::json!("claude-seven-day");
         account["allowances"]
             .as_array_mut()
             .unwrap()
-            .extend([extra, unknown, zero]);
+            .extend([extra, unknown, zero, undeclared, wrong_kind]);
 
-        for (rules, alert_count, statuses, budget_status, condition_states) in [
+        for (rules, alert_count, statuses, condition_states) in [
             (
                 serde_json::json!({
                     "plan": {"warnAt": 80}, "purchased": {"at": 80},
                     "today": {"at": 50}, "budget": {"today": 100}
                 }),
-                4,
-                ["warning", "warning", "warning", "unknown", "ok"],
-                "warning",
-                vec![
-                    "crossed", "crossed", "crossed", "crossed", "unknown", "clear",
-                ],
-            ),
-            (
-                serde_json::json!({
-                    "plan": {"at": 80},
-                    "planWindows": {"claude-weekly": {}, "claude-session": {"at": 100}},
-                    "purchased": {"at": 80}, "today": {"at": 50}, "budget": {"today": 100}
-                }),
                 3,
-                ["ok", "warning", "warning", "unknown", "ok"],
-                "warning",
+                ["warning", "warning", "warning", "unknown", "ok", "ok", "ok"],
                 vec!["crossed", "crossed", "crossed", "unknown", "clear"],
             ),
             (
                 serde_json::json!({
+                    "plan": {"at": 80},
+                    "planWindows": {"claude-seven-day": {}, "claude-five-hour": {"at": 100}},
+                    "purchased": {"at": 80}, "today": {"at": 50}, "budget": {"today": 100}
+                }),
+                2,
+                ["ok", "warning", "warning", "unknown", "ok", "ok", "ok"],
+                vec!["crossed", "crossed", "unknown", "clear"],
+            ),
+            (
+                serde_json::json!({
                     "planWindows": {
-                        "claude-weekly": {"at": 80}, "claude-session": {},
-                        "dynamic-window/42": {"at": 0}
+                        "claude-seven-day": {"at": 80}, "claude-five-hour": {},
+                        "claude-seven-day-opus": {"at": 0}, "undeclared-window": {"at": 0}
                     },
                     "budget": {"today": 100}
                 }),
                 1,
-                ["warning", "ok", "ok", "unknown", "ok"],
-                "ok",
+                ["warning", "ok", "ok", "unknown", "ok", "ok", "ok"],
                 vec!["crossed", "unknown"],
             ),
         ] {
@@ -1464,8 +1919,7 @@ mod tests {
             assert_eq!(serde_json::to_value(decoded).unwrap(), applied);
             let account = &applied["accounts"][0];
             assert_eq!(account["status"], "warning");
-            assert_eq!(account["today"]["usedPercent"], 50.0);
-            assert_eq!(account["today"]["status"], budget_status);
+            assert_eq!(account["today"], raw_today);
             assert_eq!(
                 account["allowances"]
                     .as_array()

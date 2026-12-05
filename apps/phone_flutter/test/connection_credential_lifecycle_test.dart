@@ -27,9 +27,11 @@ import 'package:ward_pulse_phone/sync/codex_account_client.dart';
 import 'package:ward_pulse_phone/sync/provider_sync_logger.dart';
 import 'package:ward_pulse_phone/sync/automatic_poll.dart';
 
+import 'budget_declarations_test_support.dart';
 import 'connection_cache_test_support.dart';
 
 void main() {
+  setUp(injectBudgetDeclarations);
   late NativeCacheTestBridge bridge;
   late FakeSecureStorage secure;
   final now = DateTime.utc(2026, 10, 13, 9);
@@ -1764,7 +1766,7 @@ void main() {
       credentialStore: siblingStore,
       fallback: const NoProvidersDashboardRepository(),
       loadCredentialReport:
-          (_) async => fail('The reporting key is unreadable.'),
+          (_, _) async => fail('The reporting key is unreadable.'),
       normalizeReport: (report) => report,
       mapError: (_) => const DashboardLoadException(),
       logger: const NullProviderSyncLogger(),

@@ -1,13 +1,7 @@
 import 'dashboard_models.dart';
 import 'phone_live_bindings.dart';
 
-/// Phone-side capability aggregate derived from connected provider accounts.
-///
-/// Spend surfaces follow each account's declared budget periods, never whether
-/// its spend is currently known. OpenAI and Codex stay kind-based otherwise
-/// (separate `ProviderKind` values). Claude and Cursor share one kind across
-/// plan/platform, so those rows inspect snapshot fields instead of enabling the
-/// union of both connection types.
+/// Combined Dashboard sections supported by the connected sources.
 final class ConnectedCapabilities {
   const ConnectedCapabilities({
     required this.showBudgets,
@@ -26,37 +20,20 @@ final class ConnectedCapabilities {
     final declarations = PhoneLiveBindings.budgetDeclarations;
 
     for (final account in accounts) {
-      final source = declarations.sourceKeyOf(account);
-      if (source != null && declarations.periodsOf(source).isNotEmpty) {
-        showBudgets = true;
-      }
-      switch (account.provider) {
-        case 'openai':
-          showUsageHistory = true;
-          showModelUsage = true;
-        case 'codex':
-          showAllowances = true;
-          showUsageHistory = true;
-        case 'claude':
-        case 'cursor':
-          if (account.allowances.isNotEmpty || account.credits.isNotEmpty) {
-            showAllowances = true;
-          }
-          if (account.buckets.isNotEmpty) {
-            showUsageHistory = true;
-          }
-          if (account.modelBreakdown.isNotEmpty) {
-            showModelUsage = true;
-          }
-        case 'mock':
-          isMock = true;
-          showUsageHistory = true;
-          showModelUsage = true;
-          if (account.allowances.isNotEmpty) {
-            showAllowances = true;
-          }
-        default:
-          break;
+      final source = declarations.forAccount(account);
+      isMock |= account.provider == 'mock';
+      if (source != null) {
+        showBudgets |= source.periods.isNotEmpty;
+        showAllowances |=
+            source.supportsPlanAllowances ||
+            source.supportsPurchasedAllowances ||
+            source.phoneDailyCountAllowanceId != null;
+        showUsageHistory |= source.supportsUsageHistory;
+        showModelUsage |= source.supportsModelBreakdown;
+      } else if (declarations.displaysLegacyReadings(account)) {
+        showAllowances |= declarations.showsLegacyAllowances(account);
+        showUsageHistory |= account.buckets.isNotEmpty;
+        showModelUsage |= account.modelBreakdown.isNotEmpty;
       }
     }
 

@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Legacy wire and display compatibility only; source decisions use the canonical model.
+/// Wire and display compatibility only; source decisions use the canonical model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ProviderKind {
@@ -13,6 +13,11 @@ pub enum ProviderKind {
     Claude,
     Cursor,
     Mock,
+    #[serde(rename = "openrouter")]
+    OpenRouter,
+    Google,
+    #[serde(rename = "deepseek")]
+    DeepSeek,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
