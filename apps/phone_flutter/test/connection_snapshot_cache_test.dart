@@ -3427,10 +3427,9 @@ void main() {
         final conditions = SecureAlertConditionStore(storage: secure);
         await conditions.write(legacyKey, true);
         final alertNotifier = _HistoryAlertNotifier();
-        await alerts(alertNotifier).sync(
-          qualified,
-          freshConnections: freshConnections,
-        );
+        await alerts(
+          alertNotifier,
+        ).sync(qualified, freshConnections: freshConnections);
         expect(alertNotifier.posts, [qualifiedKey]);
         expect(await conditions.read(legacyKey), isTrue);
         expect(await conditions.read(qualifiedKey), isTrue);
