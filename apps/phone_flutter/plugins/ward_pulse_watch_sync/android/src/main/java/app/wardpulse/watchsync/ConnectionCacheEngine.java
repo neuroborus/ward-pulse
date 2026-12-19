@@ -959,10 +959,7 @@ public final class ConnectionCacheEngine {
             if (!validBackup(state, connection)) answer.remove("backupKey");
             answer.put("accepted", true); answer.put("lease", lease.ticket);
             List<String> cleanup = retired(state);
-            cleanup.removeIf(slot -> slot.equals(state.get("slot")) || slot.equals(state.get("previousSlot"))
-                || slot.equals(lease.slot) || slot.equals(state.get("previousBackupKey")) || abandonedSlots.contains(slot)
-                || (slot.equals(state.get("backupKey")) && validBackup(state, connection))
-                || (slot.equals(legacyKey(connection)) && ("legacy".equals(state.get("mode")) || "migration".equals(state.get("mode")) || "legacy".equals(state.get("previousMode")))));
+            cleanup.removeIf(slot -> protectedFromCleanup(lease, state, slot));
             answer.put("cleanupSlots", cleanup);
             if (lease.slot != null) answer.put("writeSlot", lease.slot);
             pending.success.accept(answer);
@@ -1050,14 +1047,19 @@ public final class ConnectionCacheEngine {
         state.forEach((key, value) -> all.put(prefix + key, value));
         if (!commit(all)) throw new IllegalStateException("Cleanup storage failed.");
     }
+    private boolean protectedFromCleanup(Lease lease, Map<String, String> state, String slot) {
+        return slot.equals(state.get("slot")) || slot.equals(state.get("previousSlot"))
+            || slot.equals(state.get("pendingSlot")) || slot.equals(lease.slot)
+            || slot.equals(state.get("previousBackupKey")) || abandonedSlots.contains(slot)
+            || (slot.equals(state.get("backupKey")) && validBackup(state, lease.connection))
+            || (slot.equals(legacyKey(lease.connection)) && ("legacy".equals(state.get("mode"))
+                || "migration".equals(state.get("mode")) || "legacy".equals(state.get("previousMode"))));
+    }
     public synchronized boolean acknowledgeCleanup(String owner, String connection, String ticket, List<String> cleaned) {
         Lease lease = lease(owner, connection, ticket);
         Map<String, String> state = state(connection);
         List<String> slots = retired(state);
-        slots.removeIf(slot -> cleaned.contains(slot) && !slot.equals(state.get("slot"))
-            && !slot.equals(state.get("previousSlot")) && !slot.equals(lease.slot) && !slot.equals(state.get("previousBackupKey")) && !abandonedSlots.contains(slot)
-            && !(slot.equals(state.get("backupKey")) && validBackup(state, connection))
-            && !(slot.equals(legacyKey(connection)) && ("legacy".equals(state.get("mode")) || "migration".equals(state.get("mode")) || "legacy".equals(state.get("previousMode")))));
+        slots.removeIf(slot -> cleaned.contains(slot) && !protectedFromCleanup(lease, state, slot));
         state.put("retired", joinSlots(slots));
         Map<String, String> all = new LinkedHashMap<>(readAll());
         all.put(connection + ".retired", state.get("retired"));
@@ -1272,6 +1274,8 @@ public final class ConnectionCacheEngine {
                 try {
                     Map<String, String> state = state(connection);
                     if (reconnect.matches(state)) {
+                        // An older cleanup acknowledgement may have removed this reference.
+                        retire(state, reconnect.slot);
                         restoreCancelled(state);
                         persist(connection, state);
                         fenced.remove(connection);

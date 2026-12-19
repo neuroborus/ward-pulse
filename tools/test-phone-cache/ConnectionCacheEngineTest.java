@@ -60,6 +60,7 @@ public final class ConnectionCacheEngineTest {
         restartPartialAndMonotonic(); deletionAndOAuthRevision(); leaseQueueAndDetach();
         // Runs before other cancellation cases so a lost saved reference fails first.
         cancelledReconnectSurvivesDetach();
+        pendingReconnectCleanupProtection();
         abandonedReconnectSurvivesDetach(); abandonedReconnectWithQueuedCancellation();
         abandonedReconnectDuringCompletion(); detachKeepsSettledConnection();
         abandonedReconnectPreservesLegacyCredentials();
@@ -822,6 +823,26 @@ public final class ConnectionCacheEngineTest {
         finish(engine, "worker", read, "release");
         check(engine.valid(C, version(fresh)), "Cleanup preserves active generation/revision/epoch.");
     }
+    static void pendingReconnectCleanupProtection() {
+        Disk disk = new Disk();
+        ConnectionCacheEngine engine = new ConnectionCacheEngine(disk);
+        String retiredSlot = (String)login(engine).get("slot");
+        Map<String, Object> active = login(engine);
+        Map<String, Object> pending = acquire(engine, "ui", "reconnect", null);
+        String pendingSlot = (String)pending.get("writeSlot");
+        finish(engine, "ui", pending, "release");
+
+        Map<String, Object> read = acquire(engine, "reader", "read", null);
+        List<?> cleanup = (List<?>)read.get("cleanupSlots");
+        check(cleanup.contains(retiredSlot) && !cleanup.contains(pendingSlot) && !cleanup.contains(active.get("slot")),
+            "A competing reader can clean retired slots while protecting the reservation and its predecessor.");
+        check(engine.acknowledgeCleanup("reader", C, (String)read.get("lease"), List.of(retiredSlot, pendingSlot)),
+            "Acknowledgement persists while the reconnect is pending.");
+        List<String> remaining = Arrays.asList(disk.data.get(C + ".retired").split("\n"));
+        check(remaining.contains(pendingSlot) && !remaining.contains(retiredSlot),
+            "Acknowledgement removes only the retired slot and keeps the reserved reference.");
+        finish(engine, "reader", read, "release");
+    }
     static void supersededCancellation() {
         Disk disk = new Disk(); ConnectionCacheEngine engine = new ConnectionCacheEngine(disk);
         Map<String, Object> active = login(engine);
@@ -938,14 +959,25 @@ public final class ConnectionCacheEngineTest {
             Map<String, Object> pending = acquire(engine, "ui", "reconnect", null);
             finish(engine, "ui", pending, "release");
             Map<String, Object> completion = acquire(engine, completingOwner, "complete", version(pending));
-            check(pending.get("writeSlot").equals(completion.get("writeSlot")), "Completion has the abandoned candidate slot.");
+            String candidate = (String)completion.get("writeSlot");
+            check(pending.get("writeSlot").equals(candidate), "Completion has the abandoned candidate slot.");
+            String retiredKey = C + ".retired";
+            List<String> retired = new ArrayList<>(Arrays.asList(disk.data.get(retiredKey).split("\n")));
+            check(retired.remove(candidate), "The fixture can reproduce a lost candidate cleanup reference.");
+            disk.data.put(retiredKey, String.join("\n", retired));
 
             engine.detach("ui");
 
             boolean rejected = false;
             try { finish(engine, completingOwner, completion, "activate"); } catch (IllegalStateException expected) { rejected = true; }
             check(rejected, "The admitted completion can no longer activate the candidate.");
-            checkRestoredReconnect(disk, original, pending);
+            Map<String, Object> live = acquire(engine, "reader", "read", null);
+            check(!((List<?>)live.get("cleanupSlots")).contains(candidate),
+                "A detached writer's slot is protected from cleanup in the same process.");
+            finish(engine, "reader", live, "release");
+            Map<String, Object> restored = checkRestoredReconnect(disk, original, pending);
+            check(((List<?>)restored.get("cleanupSlots")).contains(candidate),
+                "After restart, cleanup can recover the abandoned slot whose reference was lost.");
         }
     }
 
