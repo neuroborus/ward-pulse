@@ -989,7 +989,7 @@ bundled face through the ordinary graph:
 ./gradlew :app:assembleDebug
 ```
 
-`wardpulsePushVersionCode` defaults to 6 and accepts a positive Android integer. Keep the
+`wardpulsePushVersionCode` defaults to 7 and accepts a positive Android integer. Keep the
 Push package and certificate identical for N/N+1 development builds. This input belongs to
 the independent Push package; it does not set the Wear host version. The adaptive
 compatibility allocation used phone 3/Wear 4/legacy 2/Push 5, all versionName 0.1.0;
@@ -1004,8 +1004,8 @@ separate settled retention. The later full recipe advanced to actual Push5 befor
 leaving failed preservation and the ordinary UI witness gap. The recorded current host is
 Wear4/asset5. Current operations must retain actual Push5 and freshly verify installed
 identities; the historical 4→5 witness authorizes no code 6, replay, downgrade, reset or
-invented button success. The 0.1.1 source Push default 6 does not by itself authorize
-installing it on the recorded host. Later retained-Push selection/rendering is separate
+invented button success. The source Push default does not by itself authorize installing it
+on the recorded host. Later retained-Push selection/rendering is separate
 HOST work; bundled installation proves no explicit update or activation.
 Follow the [2026-10-30 qualification](product/RELEASE_CHECKLIST.md#guarded-integration-allocation-2026-10-30);
 never rebuild a synthetic old baseline, downgrade, reinstall or reset. Follow the central [release version scheme](product/RELEASE_CHECKLIST.md#release-versions)
@@ -1091,8 +1091,8 @@ These produce separate phone and Wear AABs for `app.wardpulse` and a legacy WFF 
 `app.wardpulse.watchface`. Each requires the existing ignored root `key.properties` through
 `wardpulseRequireReleaseKey`. Phone includes the Android Rust build. Wear additionally
 requires separate Push release configuration; its ordinary graph signs and validates the
-Push APK, then embeds the exact APK/token pair. The independent Push default has been
-6 since the 2026-12-01 local 0.1.1 preparation, which published nothing. Do not bypass
+Push APK, then embeds the exact APK/token pair. The local 0.1.2 preparation advances
+the independent Push default to 7. Do not bypass
 the guards or override build-name/build-number to conceal source versions.
 
 Follow [local signed-RC acceptance](product/RELEASE_CHECKLIST.md#local-signed-rc) for fresh

@@ -27,8 +27,9 @@ Read the [privacy policy](/product/privacy-policy) for what is stored and sent b
 You can explore WardPulse before connecting a provider account.
 
 1. Open **Settings** and turn on **Demo mode** in the **Demo** section. It starts off.
-2. Open **Dashboard**. **Demo data** at the top marks the sample readings. The sample values
-   stay the same when you refresh or reopen the app.
+2. Open **Dashboard**. **Demo data** at the top marks the sample readings. Refresh or reopen
+   the app during the same reporting day to see the same values. Reports can change or briefly
+   be unavailable when a new reporting period starts.
 3. Choose metrics on **Widget**, then [add the home widget](/guide/widget). It shows the
    same sample.
 4. For the watch, pair it with your phone, install the WardPulse watch app and open it from

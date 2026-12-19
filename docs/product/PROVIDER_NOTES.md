@@ -205,8 +205,9 @@ per-provider capability tables below are the source of truth for what each conne
 - Product **Settings → Demo mode**, in every build and off by default, loads the public sample
   from the same generator: rebased to the phone's current whole-second UTC time, with Cursor
   Team and without the paused canonical Claude plan source. The sample uses the same readings
-  across launches and manual refreshes, with report times and calendar coverage based on the time
-  of generation. Live rules never shape it, so it shows its own limits and no alerts.
+  across launches and manual refreshes within the same reporting day, with report times and
+  calendar coverage based on the time of generation. Live rules never shape it, so it shows its
+  own limits and no alerts.
   Demo and Debug Mock data replace each other.
 
 ## Polling cadence

@@ -75,14 +75,14 @@ builds the current bundled face:
 ./gradlew :app:assembleDebug
 ```
 
-`wardpulsePushVersionCode` currently defaults to 6 and accepts a positive Kotlin/Android integer.
+`wardpulsePushVersionCode` currently defaults to 7 and accepts a positive Kotlin/Android integer.
 It controls the Push package's independent version history, not the Wear host version.
 The [local product bridge](../../../tools/release/README.md#local-version-preparation) advances
 its default by 1 for a genuine product transition, independently of legacy face codes, and
 mirrors the stable product versionName. An unchanged target does not increment it. Keep the
 package/certificate stable and check actual uploaded history before distribution.
 The [current source versions](../../../docs/product/RELEASE_CHECKLIST.md#release-versions)
-are phone 5/Wear 6/legacy 3/Push 6, all versionName 0.1.1. The 2026-10-30 guarded allocation
+are phone 7/Wear 8/legacy 4/Push 7, all versionName 0.1.2. The 2026-10-30 guarded allocation
 advanced only Push's default 3→5, without a release cut. The earlier main-comparison correction
 allocated 2→3. In the adaptive HOST attempt, installing Wear 4 was followed by Push 2 before
 any explicit update; the trigger is unknown. New-Wear4/old-Push1 and explicit 1→2 were not

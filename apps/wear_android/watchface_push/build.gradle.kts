@@ -91,7 +91,7 @@ val pushKeys = listOf("debug", "release").associateWith { kind ->
 val pushVersionCode = providers.gradleProperty("wardpulsePushVersionCode").map { value ->
     value.toIntOrNull()?.takeIf { it > 0 }
         ?: throw GradleException("wardpulsePushVersionCode must be a positive integer.")
-}.orElse(6)
+}.orElse(7)
 
 android {
     enableKotlin = false
@@ -107,7 +107,7 @@ android {
         minSdk = 34
         targetSdk = 36
         versionCode = pushVersionCode.get()
-        versionName = "0.1.1"
+        versionName = "0.1.2"
     }
 
     sourceSets.getByName("main").res.setSrcDirs(listOf("../../watchface_wff/src/main/res"))

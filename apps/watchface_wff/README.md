@@ -210,7 +210,7 @@ Owner signing setup:
 ./gradlew :app:assembleDebug
 ```
 
-The positive `wardpulsePushVersionCode` input defaults to 6. Keep the same Push certificate
+The positive `wardpulsePushVersionCode` input defaults to 7. Keep the same Push certificate
 across versions and outside build outputs so `clean` cannot replace it. Debug and release
 Push signing use separate ignored configuration and must differ from the host certificate.
 See [signing inputs](../wear_android/watchface_push/README.md#signing-inputs) and

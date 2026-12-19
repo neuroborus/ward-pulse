@@ -356,8 +356,8 @@ Wear4/asset5. Current operations must retain actual Push5, obtain separate admis
 verify installed APKs/signers, owned manager slot and active state. The later full recipe
 advanced Push 4→5 before tests; the failed preservation and missing ordinary UI 4→5 witness
 remain gaps. The historical 4→5 witness authorizes no code 6, replay, downgrade, reset or
-invented button success; the 0.1.1 source Push default 6 does not by itself authorize
-installing it on the recorded host.
+invented button success; the source Push default does not by itself authorize installing it on
+the recorded host.
 Later retained-Push selection/rendering is separate HOST work. Item12 stays open and both
 extras queued; this allocation claims no check, device, public or release result.
 
@@ -1319,8 +1319,8 @@ single UiAutomation owner. Unsafe or unverified restoration remains **Pending**.
 No native result is claimed by this implementation. All item12 HOST obligations, public
 capture/browser review and Root's whole zero-findings pass remain Pending. A 3→4 result or
 client bitmap cannot close UNKNOWN historical causality, old-Push1 compatibility gaps,
-missing explicit 1→2/2→3 manager evidence or the utility-button gap. Current Source is phone 5/
-Wear 6/legacy 3/Push default 6/common 0.1.1; candidate 4 remains solely the historical test input.
+missing explicit 1→2/2→3 manager evidence or the utility-button gap. Current source versions are phone 7/Wear 8/
+legacy 4/Push default 7, all versionName 0.1.2; candidate 4 remains solely the historical test input.
 
 ## Commands
 
