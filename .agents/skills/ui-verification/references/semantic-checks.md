@@ -1,7 +1,11 @@
 # Semantic and visual checks
 
 Use before visual acceptance. Start from the owner's actual wording and original native frame. State the requested mismatch before selecting a fix or changing data. A full-ring seam and a cyan pool drawn
-on another provider's band are different defects; solving one does not close the other. Resolve ambiguity from the available evidence before guessing.
+on another provider's band are different defects; solving one does not close the other. When a report places a mark relative to an element,
+follow the stated landmarks to that specific element in the original frame before diagnosing it.
+In “on the bottom edge of the middle item”, “middle” selects the item among its neighbours,
+and “bottom edge” locates the mark on that item. If the wording and frame still support multiple
+targets, describe the ambiguity and ask the owner to point out the mark.
 
 Before approving geometry or implementation requirements, check each target attribute's type/range in the owning schema and primary documentation for the intended format/version. Confirm representable
 sizes and origins, including integer centre/size parity where required; correct floating arithmetic alone is insufficient. Apply integer constraints only to the attributes that require them; legitimate floating properties and transforms remain allowed.
