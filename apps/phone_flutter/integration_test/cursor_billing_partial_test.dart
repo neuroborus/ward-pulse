@@ -89,7 +89,13 @@ void main() {
         );
         final requestCount = find.text('11 requests');
         expect(find.text('No spend reported'), findsNWidgets(3));
-        expect(find.text('As of ${formatLocal(capturedAt)}'), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byTooltip(formatUtc(capturedAt)),
+            matching: find.textContaining('As of '),
+          ),
+          findsOneWidget,
+        );
         expect(requestCount, findsOneWidget);
         await binding.convertFlutterSurfaceToImage();
         await tester.ensureVisible(requestCount);

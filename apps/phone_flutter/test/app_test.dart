@@ -6709,7 +6709,7 @@ void main() {
     expect(
       find.descendant(
         of: sourceExpenses,
-        matching: find.text('As of ${formatLocal(asOf)}'),
+        matching: find.textContaining('As of '),
       ),
       findsOneWidget,
     );

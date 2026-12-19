@@ -1359,6 +1359,7 @@ void main() {
       String status = 'ok',
       int spent = 0,
       String currency = 'USD',
+      DateTime? resetsAt,
     }) {
       return source.primaryAccount!.toJson()
         ..['accountId'] = '$provider-local'
@@ -1375,7 +1376,7 @@ void main() {
             'remaining': null,
             'unlimited': false,
             'windowMinutes': null,
-            'resetsAt': null,
+            'resetsAt': resetsAt?.toIso8601String(),
             'status': status,
           },
         ]
@@ -1433,6 +1434,54 @@ void main() {
             ),
           ),
         ),
+      );
+    }
+
+    for (final use24HourTime in [false, true]) {
+      testWidgets(
+        'Dashboard timestamps honor the ${use24HourTime ? 24 : 12}-hour clock',
+        (tester) async {
+          final dispatcher = tester.platformDispatcher;
+          dispatcher.alwaysUse24HourFormatTestValue = use24HourTime;
+          addTearDown(dispatcher.clearAlwaysUse24HourTestValue);
+          tester.view.devicePixelRatio = 1;
+          tester.view.physicalSize = const Size(1200, 900);
+          addTearDown(tester.view.resetDevicePixelRatio);
+          addTearDown(tester.view.resetPhysicalSize);
+
+          final updated = DateTime(2026, 12, 12, 15, 3, 25).toUtc();
+          final asOf = DateTime(2026, 12, 12, 14, 2, 24).toUtc();
+          final reset = DateTime(2026, 12, 12, 17, 5, 26).toUtc();
+          const connection = ProviderConnections.anthropicPlatform;
+          final reporting =
+              account(connection.legacyProvider)
+                ..['connection'] = connection.storageKey
+                ..['allowances'] = <Object>[]
+                ..['lastSuccessfulSyncAt'] = asOf.toIso8601String()
+                ..['budgetCoverageEndExclusive'] = '2026-12-12T00:00:00Z';
+          final plan = account('codex', resetsAt: reset)
+            ..['connection'] = ProviderConnections.codexPlan.storageKey;
+          final snapshot = DashboardSnapshot.fromJson(
+            snapshotOf([reporting, plan]).toJson()
+              ..['generatedAt'] = updated.toIso8601String(),
+          );
+          await show(tester, snapshot);
+
+          for (final (label, stamp) in [
+            ('Updated Dec 12, ${use24HourTime ? '15:03' : '3:03 PM'}', updated),
+            ('As of Dec 12, ${use24HourTime ? '14:02' : '2:02 PM'}', asOf),
+            ('Resets Dec 12, ${use24HourTime ? '17:05' : '5:05 PM'}', reset),
+          ]) {
+            expect(
+              find.descendant(
+                of: find.byTooltip(formatUtc(stamp)),
+                matching: find.text(label),
+              ),
+              findsOneWidget,
+            );
+          }
+          expect(find.text('Through 2026-12-11 UTC'), findsOneWidget);
+        },
       );
     }
 
@@ -1742,7 +1791,7 @@ void main() {
             expect(
               find.descendant(
                 of: block,
-                matching: find.text('As of ${formatLocal(asOf)}'),
+                matching: find.textContaining('As of '),
               ),
               findsOneWidget,
             );

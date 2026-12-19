@@ -114,9 +114,9 @@ String demoCaptureAnchor(DateTime time) =>
 
 /// Seeded synthetic dashboards: Debug Mock data or the public Demo sample.
 ///
-/// Cached until [invalidate] so automatic sync ticks stay stable; phone refresh
-/// and the mode switch clear the cache and draw a new seed.
-/// A valid debug seed starts a reproducible sequence instead of time-based seeds.
+/// Cached until [invalidate] so automatic sync ticks keep the current snapshot.
+/// Debug Mock uses a new seed after invalidation. A valid debug seed starts a
+/// reproducible sequence instead of time-based seeds.
 final class DemoDashboardRepository extends DashboardRepository {
   /// Debug Mock data: the full multi-provider fixture dashboard.
   DemoDashboardRepository({
@@ -135,9 +135,9 @@ final class DemoDashboardRepository extends DashboardRepository {
     }
   }
 
-  /// The public Demo sample, available in every build. Each draw is rebased
-  /// to the device's current time, so its dates stay current; it omits the
-  /// Claude plan the Play build pauses.
+  /// The public Demo sample, available in every build. Its default seed stays
+  /// fixed while each load after invalidation uses the current time. It omits
+  /// the Claude plan the Play build pauses.
   DemoDashboardRepository.product({
     DatedDebugDashboardJsonLoader loadDashboardJson =
         loadDemoDashboardSnapshotJson,
@@ -168,11 +168,11 @@ final class DemoDashboardRepository extends DashboardRepository {
       return cached;
     }
     try {
+      final clock = _clock;
       final seed =
           _nextSeed ??
           seedForLoad?.call() ??
-          DateTime.now().microsecondsSinceEpoch;
-      final clock = _clock;
+          (clock == null ? DateTime.now().microsecondsSinceEpoch : 7);
       final anchor =
           clock == null ? _captureAnchor : demoCaptureAnchor(clock());
       final snapshot = DashboardSnapshot.fromJsonString(
