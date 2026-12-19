@@ -380,8 +380,8 @@ const CELL_RING_FADE = [
   { position: 0.875, alpha: 0x23 },
   { position: 1, alpha: 0x0a },
 ]
-// Twice the effective box resolution, with box-averaged coverage in each texel.
-const CELL_RING_PIXELS = 2 * texturePixels(CELL.size)
+// Average coverage in texels close to the size of a display pixel.
+const CELL_RING_PIXELS = texturePixels(CELL.size)
 const CELL_RING_SAMPLES = 16
 
 /**
