@@ -445,10 +445,17 @@ def check_temperature(root):
                     errors.append(f"slot {slot_id}: missing isolated monochrome composition")
                     continue
                 children = element_children(group)
+                border = children[1] if len(children) == 3 else None
+                rim = None
+                if border is not None and border.tag in ("PartDraw", "Group"):
+                    rim = border.find("Ellipse" if border.tag == "PartDraw" else "PartDraw/Ellipse")
                 if (group.get("name") != f"{label}Icon" or len(children) != 3
                         or children[0] is not well or children[-1] is not icon
-                        or not list(children[1].iter("Arc"))):
-                    errors.append(f"slot {slot_id}: monochrome well and border must stay outside the icon group")
+                        or rim is None or rim.attrib != {"x": "0.75", "y": "0.75", "width": "50.5", "height": "50.5"}
+                        or [child.tag for child in rim] != ["Stroke"]
+                        or rim[0].attrib != {"thickness": "1.5", "color": "#fff4fbf8"}
+                        or [child.tag for child in rim[0]] != ["LinearGradient"]):
+                    errors.append(f"slot {slot_id}: monochrome well and inscribed gradient rim must stay outside the icon group")
                 for ancestor in (root, scene, slot, complication, group):
                     if (any(attribute in ancestor.attrib for attribute in ("tintColor", "renderMode", "blendMode"))
                             or ancestor.get("alpha", "255") != "255"

@@ -608,6 +608,7 @@ ${pad}</PartDraw>`
 function cellRing({ x, y, name }, pad) {
   const centre = CELL.size / 2
   const radius = CELL.ringDiameter / 2
+  const inset = centre - radius
   const vx = x + centre - FACE.center
   const vy = y + centre - FACE.center
   const distance = Math.hypot(vx, vy)
@@ -630,14 +631,8 @@ function cellRing({ x, y, name }, pad) {
     .map(({ alpha }) => `#${Math.round(alpha * 255 / 0xaa).toString(16).padStart(2, '0')}ffffff`)
     .join(' ')
   const border = (pad, ambient = '') => `${pad}<PartDraw x="0" y="0" width="${CELL.size}" height="${CELL.size}" alpha="255">${ambient}
-${pad}    <Arc
-${pad}        centerX="${centre}"
-${pad}        centerY="${centre}"
-${pad}        width="${CELL.ringDiameter}"
-${pad}        height="${CELL.ringDiameter}"
-${pad}        startAngle="${SWEEP.start}"
-${pad}        endAngle="${SWEEP.end}">
-${pad}        <Stroke thickness="${CELL.ringThickness}" color="${COLOR.text}" cap="BUTT">
+${pad}    <Ellipse x="${inset}" y="${inset}" width="${CELL.ringDiameter}" height="${CELL.ringDiameter}">
+${pad}        <Stroke thickness="${CELL.ringThickness}" color="${COLOR.text}">
 ${pad}            <LinearGradient
 ${pad}                startX="${coordinate(centre - radius * vx / distance)}"
 ${pad}                startY="${coordinate(centre - radius * vy / distance)}"
@@ -646,7 +641,7 @@ ${pad}                endY="${coordinate(centre + radius * vy / distance)}"
 ${pad}                colors="${colors}"
 ${pad}                positions="${positions}" />
 ${pad}        </Stroke>
-${pad}    </Arc>
+${pad}    </Ellipse>
 ${pad}</PartDraw>`
   if (vx === 0) {
     return border(pad, `\n${pad}    <Variant mode="AMBIENT" target="alpha" value="${CELL.ringAmbientAlpha}" />`)

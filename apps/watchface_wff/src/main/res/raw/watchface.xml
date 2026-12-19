@@ -83,14 +83,8 @@
                             </PartDraw>
                             <PartDraw x="0" y="0" width="52" height="52" alpha="255">
                                 <Variant mode="AMBIENT" target="alpha" value="140" />
-                                <Arc
-                                    centerX="26"
-                                    centerY="26"
-                                    width="50.5"
-                                    height="50.5"
-                                    startAngle="0"
-                                    endAngle="359.9">
-                                    <Stroke thickness="1.5" color="#fff4fbf8" cap="BUTT">
+                                <Ellipse x="0.75" y="0.75" width="50.5" height="50.5">
+                                    <Stroke thickness="1.5" color="#fff4fbf8">
                                         <LinearGradient
                                             startX="26"
                                             startY="51.25"
@@ -99,7 +93,7 @@
                                             colors="#aaf4fbf8 #aaf4fbf8 #91f4fbf8 #5af4fbf8 #23f4fbf8 #0af4fbf8"
                                             positions="0 0.5 0.625 0.75 0.875 1" />
                                     </Stroke>
-                                </Arc>
+                                </Ellipse>
                             </PartDraw>
                             <Condition>
                                 <Expressions>
@@ -365,14 +359,8 @@
                             <Group x="0" y="0" width="52" height="52" name="cell3ReadingBorder" alpha="255">
                                 <Variant mode="AMBIENT" target="alpha" value="140" />
                                 <PartDraw x="0" y="0" width="52" height="52" alpha="255">
-                                    <Arc
-                                        centerX="26"
-                                        centerY="26"
-                                        width="50.5"
-                                        height="50.5"
-                                        startAngle="0"
-                                        endAngle="359.9">
-                                        <Stroke thickness="1.5" color="#fff4fbf8" cap="BUTT">
+                                    <Ellipse x="0.75" y="0.75" width="50.5" height="50.5">
+                                        <Stroke thickness="1.5" color="#fff4fbf8">
                                             <LinearGradient
                                                 startX="13.367991"
                                                 startY="47.863093"
@@ -381,7 +369,7 @@
                                                 colors="#aaf4fbf8 #aaf4fbf8 #91f4fbf8 #5af4fbf8 #23f4fbf8 #0af4fbf8"
                                                 positions="0 0.5 0.625 0.75 0.875 1" />
                                         </Stroke>
-                                    </Arc>
+                                    </Ellipse>
                                 </PartDraw>
                                 <PartDraw x="0" y="0" width="52" height="52" renderMode="MASK">
                                     <Rectangle x="0" y="0" width="52" height="52">
@@ -5924,14 +5912,8 @@
                     <Group x="0" y="0" width="52" height="52" name="cell1TextBorder" alpha="255">
                         <Variant mode="AMBIENT" target="alpha" value="140" />
                         <PartDraw x="0" y="0" width="52" height="52" alpha="255">
-                            <Arc
-                                centerX="26"
-                                centerY="26"
-                                width="50.5"
-                                height="50.5"
-                                startAngle="0"
-                                endAngle="359.9">
-                                <Stroke thickness="1.5" color="#fff4fbf8" cap="BUTT">
+                            <Ellipse x="0.75" y="0.75" width="50.5" height="50.5">
+                                <Stroke thickness="1.5" color="#fff4fbf8">
                                     <LinearGradient
                                         startX="38.632009"
                                         startY="47.863093"
@@ -5940,7 +5922,7 @@
                                         colors="#aaf4fbf8 #aaf4fbf8 #91f4fbf8 #5af4fbf8 #23f4fbf8 #0af4fbf8"
                                         positions="0 0.5 0.625 0.75 0.875 1" />
                                 </Stroke>
-                            </Arc>
+                            </Ellipse>
                         </PartDraw>
                         <PartDraw x="0" y="0" width="52" height="52" renderMode="MASK">
                             <Rectangle x="0" y="0" width="52" height="52">
@@ -6010,14 +5992,8 @@
                     <Group x="0" y="0" width="52" height="52" name="cell1RangedBorder" alpha="255">
                         <Variant mode="AMBIENT" target="alpha" value="140" />
                         <PartDraw x="0" y="0" width="52" height="52" alpha="255">
-                            <Arc
-                                centerX="26"
-                                centerY="26"
-                                width="50.5"
-                                height="50.5"
-                                startAngle="0"
-                                endAngle="359.9">
-                                <Stroke thickness="1.5" color="#fff4fbf8" cap="BUTT">
+                            <Ellipse x="0.75" y="0.75" width="50.5" height="50.5">
+                                <Stroke thickness="1.5" color="#fff4fbf8">
                                     <LinearGradient
                                         startX="38.632009"
                                         startY="47.863093"
@@ -6026,7 +6002,7 @@
                                         colors="#aaf4fbf8 #aaf4fbf8 #91f4fbf8 #5af4fbf8 #23f4fbf8 #0af4fbf8"
                                         positions="0 0.5 0.625 0.75 0.875 1" />
                                 </Stroke>
-                            </Arc>
+                            </Ellipse>
                         </PartDraw>
                         <PartDraw x="0" y="0" width="52" height="52" renderMode="MASK">
                             <Rectangle x="0" y="0" width="52" height="52">
@@ -6115,14 +6091,8 @@
                     <Group x="0" y="0" width="52" height="52" name="cell1IconBorder" alpha="255">
                         <Variant mode="AMBIENT" target="alpha" value="140" />
                         <PartDraw x="0" y="0" width="52" height="52" alpha="255">
-                            <Arc
-                                centerX="26"
-                                centerY="26"
-                                width="50.5"
-                                height="50.5"
-                                startAngle="0"
-                                endAngle="359.9">
-                                <Stroke thickness="1.5" color="#fff4fbf8" cap="BUTT">
+                            <Ellipse x="0.75" y="0.75" width="50.5" height="50.5">
+                                <Stroke thickness="1.5" color="#fff4fbf8">
                                     <LinearGradient
                                         startX="38.632009"
                                         startY="47.863093"
@@ -6131,7 +6101,7 @@
                                         colors="#aaf4fbf8 #aaf4fbf8 #91f4fbf8 #5af4fbf8 #23f4fbf8 #0af4fbf8"
                                         positions="0 0.5 0.625 0.75 0.875 1" />
                                 </Stroke>
-                            </Arc>
+                            </Ellipse>
                         </PartDraw>
                         <PartDraw x="0" y="0" width="52" height="52" renderMode="MASK">
                             <Rectangle x="0" y="0" width="52" height="52">
@@ -6186,14 +6156,8 @@
                     </PartDraw>
                     <PartDraw x="0" y="0" width="52" height="52" alpha="255">
                         <Variant mode="AMBIENT" target="alpha" value="140" />
-                        <Arc
-                            centerX="26"
-                            centerY="26"
-                            width="50.5"
-                            height="50.5"
-                            startAngle="0"
-                            endAngle="359.9">
-                            <Stroke thickness="1.5" color="#fff4fbf8" cap="BUTT">
+                        <Ellipse x="0.75" y="0.75" width="50.5" height="50.5">
+                            <Stroke thickness="1.5" color="#fff4fbf8">
                                 <LinearGradient
                                     startX="26"
                                     startY="51.25"
@@ -6202,7 +6166,7 @@
                                     colors="#aaf4fbf8 #aaf4fbf8 #91f4fbf8 #5af4fbf8 #23f4fbf8 #0af4fbf8"
                                     positions="0 0.5 0.625 0.75 0.875 1" />
                             </Stroke>
-                        </Arc>
+                        </Ellipse>
                     </PartDraw>
                     <Condition>
                         <Expressions>
@@ -6257,14 +6221,8 @@
                     </PartDraw>
                     <PartDraw x="0" y="0" width="52" height="52" alpha="255">
                         <Variant mode="AMBIENT" target="alpha" value="140" />
-                        <Arc
-                            centerX="26"
-                            centerY="26"
-                            width="50.5"
-                            height="50.5"
-                            startAngle="0"
-                            endAngle="359.9">
-                            <Stroke thickness="1.5" color="#fff4fbf8" cap="BUTT">
+                        <Ellipse x="0.75" y="0.75" width="50.5" height="50.5">
+                            <Stroke thickness="1.5" color="#fff4fbf8">
                                 <LinearGradient
                                     startX="26"
                                     startY="51.25"
@@ -6273,7 +6231,7 @@
                                     colors="#aaf4fbf8 #aaf4fbf8 #91f4fbf8 #5af4fbf8 #23f4fbf8 #0af4fbf8"
                                     positions="0 0.5 0.625 0.75 0.875 1" />
                             </Stroke>
-                        </Arc>
+                        </Ellipse>
                     </PartDraw>
                     <Condition>
                         <Expressions>
@@ -6347,14 +6305,8 @@
                     </PartDraw>
                     <PartDraw x="0" y="0" width="52" height="52" alpha="255">
                         <Variant mode="AMBIENT" target="alpha" value="140" />
-                        <Arc
-                            centerX="26"
-                            centerY="26"
-                            width="50.5"
-                            height="50.5"
-                            startAngle="0"
-                            endAngle="359.9">
-                            <Stroke thickness="1.5" color="#fff4fbf8" cap="BUTT">
+                        <Ellipse x="0.75" y="0.75" width="50.5" height="50.5">
+                            <Stroke thickness="1.5" color="#fff4fbf8">
                                 <LinearGradient
                                     startX="26"
                                     startY="51.25"
@@ -6363,7 +6315,7 @@
                                     colors="#aaf4fbf8 #aaf4fbf8 #91f4fbf8 #5af4fbf8 #23f4fbf8 #0af4fbf8"
                                     positions="0 0.5 0.625 0.75 0.875 1" />
                             </Stroke>
-                        </Arc>
+                        </Ellipse>
                     </PartDraw>
                 <Group x="14" y="14" width="24" height="24" name="cell2Tint" alpha="255">
                     <Variant mode="AMBIENT" target="alpha" value="140" />
@@ -6405,14 +6357,8 @@
                     <Group x="0" y="0" width="52" height="52" name="cell3TextBorder" alpha="255">
                         <Variant mode="AMBIENT" target="alpha" value="140" />
                         <PartDraw x="0" y="0" width="52" height="52" alpha="255">
-                            <Arc
-                                centerX="26"
-                                centerY="26"
-                                width="50.5"
-                                height="50.5"
-                                startAngle="0"
-                                endAngle="359.9">
-                                <Stroke thickness="1.5" color="#fff4fbf8" cap="BUTT">
+                            <Ellipse x="0.75" y="0.75" width="50.5" height="50.5">
+                                <Stroke thickness="1.5" color="#fff4fbf8">
                                     <LinearGradient
                                         startX="13.367991"
                                         startY="47.863093"
@@ -6421,7 +6367,7 @@
                                         colors="#aaf4fbf8 #aaf4fbf8 #91f4fbf8 #5af4fbf8 #23f4fbf8 #0af4fbf8"
                                         positions="0 0.5 0.625 0.75 0.875 1" />
                                 </Stroke>
-                            </Arc>
+                            </Ellipse>
                         </PartDraw>
                         <PartDraw x="0" y="0" width="52" height="52" renderMode="MASK">
                             <Rectangle x="0" y="0" width="52" height="52">
@@ -6491,14 +6437,8 @@
                     <Group x="0" y="0" width="52" height="52" name="cell3RangedBorder" alpha="255">
                         <Variant mode="AMBIENT" target="alpha" value="140" />
                         <PartDraw x="0" y="0" width="52" height="52" alpha="255">
-                            <Arc
-                                centerX="26"
-                                centerY="26"
-                                width="50.5"
-                                height="50.5"
-                                startAngle="0"
-                                endAngle="359.9">
-                                <Stroke thickness="1.5" color="#fff4fbf8" cap="BUTT">
+                            <Ellipse x="0.75" y="0.75" width="50.5" height="50.5">
+                                <Stroke thickness="1.5" color="#fff4fbf8">
                                     <LinearGradient
                                         startX="13.367991"
                                         startY="47.863093"
@@ -6507,7 +6447,7 @@
                                         colors="#aaf4fbf8 #aaf4fbf8 #91f4fbf8 #5af4fbf8 #23f4fbf8 #0af4fbf8"
                                         positions="0 0.5 0.625 0.75 0.875 1" />
                                 </Stroke>
-                            </Arc>
+                            </Ellipse>
                         </PartDraw>
                         <PartDraw x="0" y="0" width="52" height="52" renderMode="MASK">
                             <Rectangle x="0" y="0" width="52" height="52">
@@ -6596,14 +6536,8 @@
                     <Group x="0" y="0" width="52" height="52" name="cell3IconBorder" alpha="255">
                         <Variant mode="AMBIENT" target="alpha" value="140" />
                         <PartDraw x="0" y="0" width="52" height="52" alpha="255">
-                            <Arc
-                                centerX="26"
-                                centerY="26"
-                                width="50.5"
-                                height="50.5"
-                                startAngle="0"
-                                endAngle="359.9">
-                                <Stroke thickness="1.5" color="#fff4fbf8" cap="BUTT">
+                            <Ellipse x="0.75" y="0.75" width="50.5" height="50.5">
+                                <Stroke thickness="1.5" color="#fff4fbf8">
                                     <LinearGradient
                                         startX="13.367991"
                                         startY="47.863093"
@@ -6612,7 +6546,7 @@
                                         colors="#aaf4fbf8 #aaf4fbf8 #91f4fbf8 #5af4fbf8 #23f4fbf8 #0af4fbf8"
                                         positions="0 0.5 0.625 0.75 0.875 1" />
                                 </Stroke>
-                            </Arc>
+                            </Ellipse>
                         </PartDraw>
                         <PartDraw x="0" y="0" width="52" height="52" renderMode="MASK">
                             <Rectangle x="0" y="0" width="52" height="52">
