@@ -2251,6 +2251,7 @@ class _DashboardHostState extends State<DashboardHost>
     final snapshot = acceptance.snapshot;
     bool accepted() =>
         _hasCurrentRules(acceptance) &&
+        acceptance.observationRevision == _loadRevision &&
         !operation.mode.synthetic &&
         !operation.cacheOnly;
     if (!accepted()) return;
@@ -2261,6 +2262,7 @@ class _DashboardHostState extends State<DashboardHost>
         notifier: widget.alertNotifier,
       ).sync(
         snapshot,
+        freshConnections: acceptance.input.freshAlertConnections,
         poll: acceptance.poll,
         isAccepted: accepted,
         alertThresholds: acceptance.rules,

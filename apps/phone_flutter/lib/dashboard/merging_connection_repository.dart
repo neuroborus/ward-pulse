@@ -1046,6 +1046,7 @@ final class MergingConnectionRepository extends DashboardRepository {
     }
     ConnectionCacheRecord remembered;
     var currentAttempt = true;
+    var selectedFetch = true;
     if (_cache != null) {
       final fetchStamp = fetchObservation.stamp;
       final cacheVersion = version ?? fetchStamp?.version ?? captured?.version;
@@ -1166,6 +1167,14 @@ final class MergingConnectionRepository extends DashboardRepository {
       currentAttempt =
           write?.status != SnapshotWriteStatus.superseded &&
           live.isEligible(minimumEra);
+      // A successful fetch and the payload selected for display are separate
+      // facts. Even an equal-time write can replace this fetch's stored row.
+      final writtenRow = write?.rowId;
+      selectedFetch =
+          identical(remembered, live) ||
+          (write?.status == SnapshotWriteStatus.stored &&
+              writtenRow != null &&
+              remembered.rowId == writtenRow);
       connectionSnapshot = _withSelection(
         remembered,
         _cache.connection,
@@ -1175,10 +1184,26 @@ final class MergingConnectionRepository extends DashboardRepository {
     } else {
       remembered = ConnectionCacheRecord(connectionSnapshot);
     }
-    if (currentAttempt && connection != null && loadCredentialReport != null) {
-      final outcome = _outcome(ReportingOutcomeCategory.success, version);
-      connectionSnapshot = connectionSnapshot.withReportingOutcomes([outcome]);
-    }
+    final accounts = connectionSnapshot.accounts;
+    final fresh =
+        currentAttempt &&
+        selectedFetch &&
+        accounts.every(
+          (account) =>
+              account.lastError == null &&
+              account.status != ProviderStatus.stale,
+        );
+    connectionSnapshot = connectionSnapshot.withReportingOutcomes(
+      currentAttempt && connection != null && loadCredentialReport != null
+          ? [_outcome(ReportingOutcomeCategory.success, version)]
+          : connectionSnapshot.reportingOutcomes,
+      freshAlertConnections:
+          fresh
+              ? accounts
+                  .map((account) => account.connection)
+                  .whereType<String>()
+              : const [],
+    );
     return (
       snapshot: connectionSnapshot,
       failure: null,
@@ -1348,7 +1373,10 @@ final class MergingConnectionRepository extends DashboardRepository {
       );
       return (
         attemptCurrent
-            ? replacement.withReportingOutcomes(selected.reportingOutcomes)
+            ? replacement.withReportingOutcomes(
+              selected.reportingOutcomes,
+              freshAlertConnections: const [],
+            )
             : replacement,
         winner,
       );
@@ -1382,7 +1410,12 @@ final class MergingConnectionRepository extends DashboardRepository {
       return (selected, null);
     }
     final refreshed =
-        attemptCurrent ? selected : selected.withReportingOutcomes(const []);
+        attemptCurrent
+            ? selected
+            : selected.withReportingOutcomes(
+              const [],
+              freshAlertConnections: const [],
+            );
     return (
       refreshed.withConnectionVersions(
         refreshed.connectionVersions,
@@ -1497,6 +1530,10 @@ final class MergingConnectionRepository extends DashboardRepository {
               other.reportingOutcomes,
               connectionSnapshot.reportingOutcomes,
             ),
+            freshAlertConnections: {
+              ...other.freshAlertConnections,
+              ...connectionSnapshot.freshAlertConnections,
+            },
           );
       final issue = other.syncIssue;
       final retainedIssue = connectionSnapshot.syncIssue;
@@ -1860,7 +1897,10 @@ final class MergingConnectionRepository extends DashboardRepository {
                 ...stale.snapshotOrdering,
               },
             )
-            .withReportingOutcomes(outcomes);
+            .withReportingOutcomes(
+              outcomes,
+              freshAlertConnections: other.freshAlertConnections,
+            );
         onCached();
         return merged.withSyncIssue(
           failure.issue,

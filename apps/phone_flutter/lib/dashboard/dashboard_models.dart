@@ -308,12 +308,14 @@ class DashboardSnapshot {
     Map<String, Map<String, String>> connectionVersions = const {},
     Map<String, SnapshotOrdering> snapshotOrdering = const {},
     Iterable<ConnectionReportingOutcome> reportingOutcomes = const [],
+    Iterable<String> freshAlertConnections = const [],
   }) : connectionVersions = Map.unmodifiable({
          for (final entry in connectionVersions.entries)
            entry.key: Map<String, String>.unmodifiable(entry.value),
        }),
        snapshotOrdering = Map.unmodifiable(snapshotOrdering),
-       reportingOutcomes = List.unmodifiable(reportingOutcomes);
+       reportingOutcomes = List.unmodifiable(reportingOutcomes),
+       freshAlertConnections = Set.unmodifiable(freshAlertConnections);
 
   final DateTime generatedAt;
   final ProviderStatus overallStatus;
@@ -336,6 +338,10 @@ class DashboardSnapshot {
 
   /// Phone-only reporting results, including failures with no account data.
   final List<ConnectionReportingOutcome> reportingOutcomes;
+
+  /// Connections whose selected payload is a fresh report eligible for alerts.
+  /// This load-local evidence is never serialized or restored from cache.
+  final Set<String> freshAlertConnections;
 
   String? get syncTooltip {
     final issue = syncIssue;
@@ -456,6 +462,7 @@ class DashboardSnapshot {
       connectionVersions: connectionVersions,
       snapshotOrdering: snapshotOrdering,
       reportingOutcomes: reportingOutcomes,
+      freshAlertConnections: freshAlertConnections,
     );
   }
 
@@ -478,6 +485,7 @@ class DashboardSnapshot {
     connectionVersions: versions,
     snapshotOrdering: snapshotOrdering ?? this.snapshotOrdering,
     reportingOutcomes: reportingOutcomes,
+    freshAlertConnections: freshAlertConnections,
   );
 
   DashboardSnapshot withAccounts(List<ProviderSnapshot> values) =>
@@ -497,11 +505,13 @@ class DashboardSnapshot {
         connectionVersions: connectionVersions,
         snapshotOrdering: snapshotOrdering,
         reportingOutcomes: reportingOutcomes,
+        freshAlertConnections: freshAlertConnections,
       );
 
   DashboardSnapshot withReportingOutcomes(
-    Iterable<ConnectionReportingOutcome> outcomes,
-  ) => DashboardSnapshot(
+    Iterable<ConnectionReportingOutcome> outcomes, {
+    Iterable<String>? freshAlertConnections,
+  }) => DashboardSnapshot(
     generatedAt: generatedAt,
     overallStatus: overallStatus,
     accounts: accounts,
@@ -517,6 +527,7 @@ class DashboardSnapshot {
     connectionVersions: connectionVersions,
     snapshotOrdering: snapshotOrdering,
     reportingOutcomes: outcomes,
+    freshAlertConnections: freshAlertConnections ?? this.freshAlertConnections,
   );
 }
 

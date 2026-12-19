@@ -1425,7 +1425,9 @@ public final class ConnectionCacheEngine {
         // Payload persistence is best effort and must not fence valid credentials.
         if (!commitSnapshot(connection, state, era != null)) return writeResult("storageFailure", minimumEra);
         if (era == null) observeLegacyTimestamp(connection, state, generatedAt);
-        return writeResult("stored", minimumEra);
+        Map<String, Object> result = writeResult("stored", minimumEra);
+        result.put("rowId", snapshotRowId(state));
+        return result;
     }
     private static Map<String, Object> writeResult(String status, Long minimumEra) {
         Map<String, Object> result = new LinkedHashMap<>();

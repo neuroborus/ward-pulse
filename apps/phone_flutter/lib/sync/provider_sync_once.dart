@@ -402,6 +402,7 @@ Future<ProviderSyncWork?> loadProviderSyncWork(
           notifier: LocalAlertNotifier(),
         ).sync(
           snapshot,
+          freshConnections: loaded.freshAlertConnections,
           poll: poll,
           alertThresholds: alertThresholds,
           isCurrent: () async {

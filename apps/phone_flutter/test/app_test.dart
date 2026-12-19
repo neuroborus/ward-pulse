@@ -5378,6 +5378,9 @@ void main() {
       final source = _applyExpenseRules(
         _surfaceSelectionSnapshot(spent: 850),
         _savedExpenseRules,
+      ).withReportingOutcomes(
+        const [],
+        freshAlertConnections: {_expenseAlertKey.connection},
       );
       final rules = _MemoryAlertThresholdStore()..value = _savedExpenseRules;
       final scheduler = _ManualProviderSyncScheduler();
@@ -12098,7 +12101,10 @@ void main() {
           DashboardSnapshot.fromJson({
             ...DashboardSnapshot.empty().toJson(),
             'alertConditions': [condition.toJson()],
-          });
+          }).withReportingOutcomes(
+            const [],
+            freshAlertConnections: {key.connection},
+          );
       final repository = _PublicationRepository(
         source(const AlertCondition.clear(key: key)),
       );
@@ -12228,6 +12234,81 @@ void main() {
     }
   });
 
+  for (final consumed in [false, true]) {
+    testWidgets(
+      'a retained Dashboard cannot ${consumed ? 'clear' : 'consume'} a marker after a scheduled failure',
+      (tester) async {
+        const id = ProviderConnections.openAiPlatform;
+        AlertThresholdPreferences rulesAt(int at) =>
+            _savedExpenseRules.withConnection(
+              id,
+              _savedExpenseRules
+                  .forConnection(id)
+                  .copyWith(today: AlertPercentThreshold(at: at)),
+            );
+        final repository = _PublicationRepository(
+          _surfaceSelectionSnapshot(spent: 850),
+        );
+        final rules =
+            _MemoryAlertThresholdStore()..value = rulesAt(consumed ? 80 : 90);
+        final markers = _MemoryAlertConditions();
+        if (consumed) markers.values[_expenseAlertKey] = true;
+        final notifier = _FakeAlertNotifier();
+        final scheduler = _ManualProviderSyncScheduler();
+        addTearDown(scheduler.dispose);
+        try {
+          await tester.pumpWidget(
+            WardPulseApp(
+              repository: repository,
+              applyAlertSettings: _applyExpenseRules,
+              alertThresholdStore: rules,
+              alertConditionStore: markers,
+              alertNotifier: notifier,
+              syncScheduler: scheduler,
+              readExhaustedWindows: (_) => const [],
+              readPlanRecoveries: (_, _) => const [],
+              watchSyncService: _FakeWatchSyncService(),
+              phoneWidgetSyncService: _FakePhoneWidgetSyncService(),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(markers.values, {_expenseAlertKey: consumed});
+          expect(notifier.posts, isEmpty);
+          final initialReads = markers.reads.length;
+          final initialLoads = repository.loads;
+
+          repository.failPolling = true;
+          scheduler.tick();
+          await tester.pumpAndSettle();
+          expect(repository.loads, initialLoads + 1);
+          expect(find.byType(DashboardScreen), findsOneWidget);
+
+          await tester.tap(find.text('Providers'));
+          await tester.pumpAndSettle();
+          await tester
+              .widget<ProvidersScreen>(find.byType(ProvidersScreen))
+              .onAlertThresholdsChanged((_) => rulesAt(consumed ? 90 : 80));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Dashboard'));
+          await tester.pumpAndSettle();
+          final dashboard = tester.widget<DashboardScreen>(
+            find.byType(DashboardScreen),
+          );
+          expect(
+            dashboard.snapshot.alertConditions.single.state,
+            consumed ? AlertConditionState.clear : AlertConditionState.crossed,
+          );
+          expect(markers.values, {_expenseAlertKey: consumed});
+          expect(markers.reads, hasLength(initialReads));
+          expect(notifier.posts, isEmpty);
+        } finally {
+          await tester.pumpWidget(const SizedBox());
+          await tester.pumpAndSettle();
+        }
+      },
+    );
+  }
+
   testWidgets(
     'a read begun during a delivery toggle cannot replace the saved Off',
     (tester) async {
@@ -12283,7 +12364,10 @@ void main() {
           DashboardSnapshot.fromJson({
             ...DashboardSnapshot.empty().toJson(),
             'alertConditions': [condition.toJson()],
-          });
+          }).withReportingOutcomes(
+            const [],
+            freshAlertConnections: {key.connection},
+          );
       final clear = source(const AlertCondition.clear(key: key));
       final crossed = source(
         const AlertCondition.crossed(
@@ -12569,7 +12653,10 @@ void main() {
           DashboardSnapshot.fromJson({
             ...DashboardSnapshot.empty().toJson(),
             'alertConditions': [condition.toJson()],
-          });
+          }).withReportingOutcomes(
+            const [],
+            freshAlertConnections: {key.connection},
+          );
       final clear = source(const AlertCondition.clear(key: key));
       final repository = _PublicationRepository(clear);
       final rules =
@@ -13167,7 +13254,10 @@ DashboardSnapshot _surfaceSelectionSnapshot({
           },
       },
     ],
-  });
+  }).withReportingOutcomes(
+    const [],
+    freshAlertConnections: {if (connection != null) connection},
+  );
 }
 
 DashboardSnapshot _alertTestSnapshot({
@@ -13228,13 +13318,16 @@ DashboardSnapshot _alertTestSnapshot({
       .withConnectionVersions({
         ProviderConnections.codexPlan.storageKey: {'generation': 'g1'},
       })
-      .withReportingOutcomes([
-        const ConnectionReportingOutcome(
-          connection: ProviderConnections.openAiPlatform,
-          category: ReportingOutcomeCategory.accessDenied,
-          source: ReportingOutcomeSource.live,
-        ),
-      ])
+      .withReportingOutcomes(
+        [
+          const ConnectionReportingOutcome(
+            connection: ProviderConnections.openAiPlatform,
+            category: ReportingOutcomeCategory.accessDenied,
+            source: ReportingOutcomeSource.live,
+          ),
+        ],
+        freshAlertConnections: {ProviderConnections.codexPlan.storageKey},
+      )
       .withSyncIssue(
         DashboardSyncIssue.permissionDenied,
         details: 'Sanitized source issue',
