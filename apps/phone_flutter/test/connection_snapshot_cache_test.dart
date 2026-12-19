@@ -3415,24 +3415,25 @@ void main() {
         final store = SecureRecoveryWatchlistStore(storage: secure);
         expect(await store.read(), hasLength(1));
         transport.used = 90;
-        final qualified = applyUserAlertSettings(
-          await codexHistory('legacy', transport).load(),
-          planRules,
-        );
+        final loaded = await codexHistory('legacy', transport).load();
+        final freshConnections = loaded.freshAlertConnections;
+        expect(freshConnections, {ProviderConnections.codexPlan.storageKey});
+        final qualified = applyUserAlertSettings(loaded, planRules);
+        final qualifiedKey = qualified.alertConditions.single.key;
         final legacyKey = AlertConditionKey.fromJson({
-          ...qualified.alertConditions.single.key.toJson(),
+          ...qualifiedKey.toJson(),
           'historyOwner': null,
         });
         final conditions = SecureAlertConditionStore(storage: secure);
         await conditions.write(legacyKey, true);
         final alertNotifier = _HistoryAlertNotifier();
-        await alerts(alertNotifier).sync(qualified);
-        expect(alertNotifier.posts, hasLength(1));
-        expect(await conditions.read(legacyKey), isTrue);
-        expect(
-          await conditions.read(qualified.alertConditions.single.key),
-          isTrue,
+        await alerts(alertNotifier).sync(
+          qualified,
+          freshConnections: freshConnections,
         );
+        expect(alertNotifier.posts, [qualifiedKey]);
+        expect(await conditions.read(legacyKey), isTrue);
+        expect(await conditions.read(qualifiedKey), isTrue);
         transport.used = 100;
         await recover(await codexHistory('legacy', transport).load(), notifier);
         transport.used = 20;
