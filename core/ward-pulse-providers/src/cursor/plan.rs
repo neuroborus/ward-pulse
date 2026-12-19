@@ -10,7 +10,7 @@ use serde::Deserialize;
 use ward_pulse_core::budget::calculate_budget_state;
 use ward_pulse_core::model::{
     AllowanceSource, AllowanceState, BudgetPeriod, ProviderConnectionId, ProviderSnapshot,
-    ProviderSource, RecoveryRequirements,
+    ProviderSource, Quantity, RecoveryRequirements,
 };
 use ward_pulse_core::time::DateTimeUtc;
 
@@ -129,7 +129,7 @@ pub fn cursor_plan_snapshot_from_report_json(
                 used_percent,
                 used: plan.used.map(credits_from_cents),
                 limit: plan.limit.map(credits_from_cents),
-                remaining: plan.remaining.map(credits_from_cents),
+                remaining: plan.remaining.map(remaining_credits_from_cents),
                 unlimited,
                 window_minutes: None,
                 resets_at: resets_at.clone(),
@@ -159,7 +159,7 @@ pub fn cursor_plan_snapshot_from_report_json(
             used_percent,
             used: on_demand.used.map(credits_from_cents),
             limit: on_demand.limit.map(credits_from_cents),
-            remaining: on_demand.remaining.map(credits_from_cents),
+            remaining: on_demand.remaining.map(remaining_credits_from_cents),
             // A missing limit is unknown, not unlimited.
             unlimited: false,
             window_minutes: None,
@@ -192,6 +192,11 @@ pub fn cursor_plan_snapshot_from_report_json(
             budget_coverage_end_exclusive: None,
         },
     })
+}
+
+fn remaining_credits_from_cents(cents: f64) -> Quantity {
+    let cents = if cents.is_sign_negative() { 0.0 } else { cents };
+    credits_from_cents(cents)
 }
 
 fn percent_of(used: Option<f64>, limit: Option<f64>) -> Option<f64> {
@@ -355,6 +360,43 @@ mod tests {
             .expect("combined plan");
         assert_eq!(plan.label, "Plan usage");
         assert_eq!(plan.used_percent, Some(60.35));
+    }
+
+    #[test]
+    fn normalizes_remaining_funds_in_combined_plan_and_on_demand_allowances() {
+        for (plan_remaining, on_demand_remaining, expected_plan, expected_on_demand) in [
+            ("-125", "4567.25", "0.00", "45.67"),
+            ("1234.75", "-250", "12.35", "0.00"),
+            ("-0.0", "4567.25", "0.00", "45.67"),
+            ("1234.75", "-0.0", "12.35", "0.00"),
+        ] {
+            let report = format!(
+                r#"{{
+                    "generatedAt": "2026-07-25T12:00:00Z",
+                    "individualUsage": {{
+                        "plan": {{"used": 7501, "limit": 10000, "remaining": {plan_remaining}}},
+                        "onDemand": {{
+                            "enabled": true, "used": 1999, "limit": 5000,
+                            "remaining": {on_demand_remaining}
+                        }}
+                    }}
+                }}"#,
+            );
+            let snapshot = cursor_plan_snapshot_from_report_json(&report).expect("normalize");
+            let [plan, on_demand] = snapshot.provider_snapshot.allowances.as_slice() else {
+                panic!("expected combined plan and on-demand allowances");
+            };
+
+            assert_eq!(plan.id, "cursor-plan");
+            assert_eq!(plan.used.as_ref().unwrap().value, "75.01");
+            assert_eq!(plan.limit.as_ref().unwrap().value, "100.00");
+            assert_eq!(plan.remaining.as_ref().unwrap().value, expected_plan);
+            assert_eq!(on_demand.id, "cursor-on-demand");
+            assert_eq!(on_demand.used.as_ref().unwrap().value, "19.99");
+            assert_eq!(on_demand.limit.as_ref().unwrap().value, "50.00");
+            let remaining = on_demand.remaining.as_ref().unwrap();
+            assert_eq!(remaining.value, expected_on_demand);
+        }
     }
 
     #[test]
