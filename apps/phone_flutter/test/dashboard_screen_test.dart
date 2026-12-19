@@ -449,8 +449,20 @@ void main() {
     );
 
     expect(find.text('Codex'), findsOneWidget);
-    expect(find.text('Codex · Purchased credits'), findsOneWidget);
+    final purchased = find.widgetWithText(
+      AllowanceSummaryCard,
+      'Codex · Purchased credits',
+    );
+    expect(purchased, findsOneWidget);
     expect(find.text('Unlimited'), findsOneWidget);
+    expect(find.text('No balance limit'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: purchased,
+        matching: find.byType(LinearProgressIndicator),
+      ),
+      findsNothing,
+    );
     expect(find.text('Unknown'), findsNothing);
     // Healthy families say nothing at all.
     expect(find.byType(Badge), findsNothing);
@@ -721,6 +733,49 @@ void main() {
       }
     }
   });
+
+  for (final (remaining, usedPercent, headline, detail, fill) in const [
+    ('0', 100.0, '0 credits', 'Available balance', 0.0),
+    ('75', 25.0, '75 credits', 'Available balance', 0.75),
+    ('320', null, '320 credits', 'Available balance', null),
+    (null, 25.0, '25% used', 'Reported usage', 0.25),
+    (null, null, 'Balance unavailable', 'Available balance', null),
+  ]) {
+    testWidgets('presents purchased allowance as $headline', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: AllowanceSummaryCard(
+              allowance: AllowanceState(
+                id: 'purchased-credits',
+                source: AllowanceSource.purchased,
+                label: 'Purchased credits',
+                usedPercent: usedPercent,
+                used: null,
+                limit: null,
+                remaining:
+                    remaining == null
+                        ? null
+                        : Quantity(value: remaining, unit: 'credits'),
+                windowMinutes: null,
+                resetsAt: null,
+                status: ProviderStatus.ok,
+              ),
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text(headline), findsOneWidget);
+      expect(find.text(detail), findsOneWidget);
+      final bar = find.byType(LinearProgressIndicator);
+      if (fill == null) {
+        expect(bar, findsNothing);
+      } else {
+        expect(tester.widget<LinearProgressIndicator>(bar).value, fill);
+      }
+    });
+  }
 
   testWidgets(
     'Claude Extra usage shows independent monthly Credits and reported percent',

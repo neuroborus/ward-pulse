@@ -41,8 +41,10 @@ Remaining percentages do not set the Dashboard order. The
 - **Cursor Models** uses a blue plan fill; **Other Models** uses teal. These colors identify
   the plan pools. The provider header identifies the family; status marks show each pool's
   state.
-- **Purchased** allowance bars track the amount **used**. Their headline can show a remaining
-  balance, **Unlimited**, a percent used, or **Balance unavailable**, depending on the report.
+- **Purchased** allowance cards can show an **Available balance**, **Unlimited**, a percent
+  used, or **Balance unavailable**, depending on the report. The available-balance bar shows
+  the share left when it is known. A balance with an unknown share appears as a number.
+  Bars for percentage used and monthly extra usage show the share used.
 - Read the units beside credits or purchased balances. A credit count is not a dollar amount.
 - A plan window can include a reset time. **Reset time unavailable** means WardPulse does not
   have that time; it does not mean the window never resets.

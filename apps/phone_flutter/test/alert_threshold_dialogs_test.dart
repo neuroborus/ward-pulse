@@ -579,6 +579,34 @@ void main() {
     expect(outcome.budget?.today, 150);
   });
 
+  testWidgets('preserves signed legacy limits until replaced', (tester) async {
+    const minAmount = -9223372036854775808;
+    final kept = await _openBudget(
+      tester,
+      budget: const ConnectionBudget(today: minAmount, week: -1),
+    );
+    expect(
+      tester.widget<TextFormField>(_field(0)).controller!.text,
+      '-92233720368547758.08',
+    );
+    expect(tester.widget<TextFormField>(_field(1)).controller!.text, '-0.01');
+
+    await tester.enterText(_field(2), '25');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(kept.budget?.today, minAmount);
+    expect(kept.budget?.week, -1);
+    expect(kept.budget?.month, 2500);
+
+    final replaced = await _openBudget(tester, budget: kept.budget!);
+    await tester.enterText(_field(1), '0.99');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(replaced.budget?.today, minAmount);
+    expect(replaced.budget?.week, 99);
+    expect(replaced.budget?.month, 2500);
+  });
+
   testWidgets('empty or whitespace clears only its chosen period', (
     tester,
   ) async {

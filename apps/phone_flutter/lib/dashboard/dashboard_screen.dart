@@ -431,9 +431,14 @@ class AllowanceSummaryCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
     final colors = Theme.of(context).colorScheme;
-    // Plan bars follow Wear/WFF: fill = remaining capacity (full bar = unused).
+    // Plan and available-balance bars show remaining capacity.
     final progress = switch (allowance.source) {
       AllowanceSource.plan => allowance.remainingFraction,
+      AllowanceSource.purchased when monthlyExtraUsage =>
+        allowance.usedFraction,
+      AllowanceSource.purchased when allowance.unlimited => null,
+      AllowanceSource.purchased when allowance.remaining != null =>
+        allowance.remainingFraction,
       AllowanceSource.purchased => allowance.usedFraction,
     };
     final headline = switch (allowance.source) {
@@ -456,6 +461,9 @@ class AllowanceSummaryCard extends StatelessWidget {
         'Resets ${formatLocal(allowance.resetsAt!)}',
       AllowanceSource.plan => 'Reset time unavailable',
       AllowanceSource.purchased when allowance.unlimited => 'No balance limit',
+      AllowanceSource.purchased
+          when allowance.remaining == null && allowance.usedPercent != null =>
+        'Reported usage',
       AllowanceSource.purchased => 'Available balance',
     };
 

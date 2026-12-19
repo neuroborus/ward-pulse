@@ -403,10 +403,17 @@ enum _BudgetPeriod {
 }
 
 /// Minor units are the storage unit; the field takes major units.
-String _amountText(int? minorUnits) =>
-    minorUnits == null
-        ? ''
-        : '${minorUnits ~/ 100}.${(minorUnits % 100).toString().padLeft(2, '0')}';
+String _amountText(int? minorUnits) {
+  if (minorUnits == null) {
+    return '';
+  }
+
+  final sign = minorUnits < 0 ? '-' : '';
+  // Split first so the smallest signed amount can be formatted exactly.
+  final major = (minorUnits ~/ 100).abs();
+  final minor = minorUnits.remainder(100).abs().toString().padLeft(2, '0');
+  return '$sign$major.$minor';
+}
 
 final _decimalAmount = RegExp(r'^(?:[0-9]+(?:\.[0-9]{0,2})?|\.[0-9]{1,2})$');
 // One billion major units accommodates high nominal budgets in any currency

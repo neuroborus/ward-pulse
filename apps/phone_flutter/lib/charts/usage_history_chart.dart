@@ -44,7 +44,6 @@ class UsageHistoryChart extends StatelessWidget {
             : totalRequests != null
             ? '${formatCount(totalRequests)} ${totalRequests == 1 ? 'request' : 'requests'}'
             : 'No totals');
-    final showDates = _spansMultipleUtcDays(buckets);
 
     return Card(
       child: Padding(
@@ -82,8 +81,8 @@ class UsageHistoryChart extends StatelessWidget {
               ),
               const SizedBox(height: 10),
               _UsageHistoryFooter(
-                startLabel: _rangeLabel(buckets.first.startAt, showDates),
-                endLabel: _rangeLabel(buckets.last.endAt, showDates),
+                startAt: buckets.first.startAt,
+                endAt: buckets.last.endAt,
                 totalLabel: totalLabel,
               ),
             ],
@@ -96,17 +95,31 @@ class UsageHistoryChart extends StatelessWidget {
 
 class _UsageHistoryFooter extends StatelessWidget {
   const _UsageHistoryFooter({
-    required this.startLabel,
-    required this.endLabel,
+    required this.startAt,
+    required this.endAt,
     required this.totalLabel,
   });
 
-  final String startLabel;
-  final String endLabel;
+  final DateTime startAt;
+  final DateTime endAt;
   final String totalLabel;
 
   @override
   Widget build(BuildContext context) {
+    final startUtc = startAt.toUtc();
+    final endUtc = endAt.toUtc();
+    final duration = endUtc.difference(startUtc);
+    // Date labels describe the covered interval, whose endpoint is exclusive.
+    final lastIncluded =
+        duration > Duration.zero
+            ? endUtc.subtract(const Duration(microseconds: 1))
+            : endUtc;
+    final showDates =
+        duration >= const Duration(days: 1) ||
+        !DateUtils.isSameDay(startUtc, lastIncluded);
+    final startLabel = _rangeLabel(startUtc, showDates);
+    final endLabel = _rangeLabel(showDates ? lastIncluded : endUtc, showDates);
+
     return LayoutBuilder(
       builder: (context, constraints) {
         const gap = 8.0;
@@ -277,20 +290,7 @@ int? _totalRequests(List<UsageBucket> buckets) {
   return buckets.fold<int>(0, (total, bucket) => total + bucket.requests!);
 }
 
-bool _spansMultipleUtcDays(List<UsageBucket> buckets) {
-  if (buckets.isEmpty) {
-    return false;
-  }
-
-  final start = buckets.first.startAt.toUtc();
-  final end = buckets.last.endAt.toUtc();
-  return start.year != end.year ||
-      start.month != end.month ||
-      start.day != end.day;
-}
-
-String _rangeLabel(DateTime value, bool showDate) {
-  final utc = value.toUtc();
+String _rangeLabel(DateTime utc, bool showDate) {
   if (showDate) {
     final month = utc.month.toString().padLeft(2, '0');
     final day = utc.day.toString().padLeft(2, '0');
