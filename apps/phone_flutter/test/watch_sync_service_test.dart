@@ -164,6 +164,91 @@ void main() {
     expect(published.last.arguments, isA<String>());
   });
 
+  test('publishes retained allowances with valid siblings', () async {
+    final published = _captureWatchPublications();
+    final operation = await MemoryDataModeAuthority().begin(cacheOnly: true);
+    final retained = freshnessAccount(
+      'cursor',
+      'cursor.plan',
+      status: ProviderStatus.stale,
+      allowances: [
+        freshnessAllowance(
+          'cursor-plan',
+          remaining: '-2.50',
+          usedPercent: 110,
+          status: ProviderStatus.warning,
+        ),
+        freshnessAllowance(
+          'cursor-on-demand',
+          purchased: true,
+          remaining: '-0',
+        ),
+      ],
+    );
+    final sibling = freshnessAccount(
+      'codex',
+      'openai.plan',
+      allowances: [
+        freshnessAllowance('codex-primary', remaining: '12.50', unit: 'tokens'),
+      ],
+    );
+    await operation.run(
+      () => const MethodChannelWatchSyncService().sync(
+        freshnessSnapshot([retained, sibling]),
+        const WatchRingPreferences(selectedIds: [codexPlanRingId]),
+      ),
+    );
+
+    expect(published.single.method, 'syncWatchSummary');
+    final arguments = published.single.arguments as Map;
+    final ordered = jsonDecode(arguments['summary'] as String) as Map;
+    expect(ordered['schemaVersion'], watchSummarySchemaVersion);
+    expect(ordered['allowances'], [
+      {
+        'source': 'plan',
+        'label': 'Cursor · cursor-plan',
+        'usedPercent': 110,
+        'remaining': null,
+        'resetsAt': null,
+        'status': 'warning',
+      },
+      {
+        'source': 'purchased',
+        'label': 'Cursor · cursor-on-demand',
+        'usedPercent': 40,
+        'remaining': null,
+        'resetsAt': null,
+        'status': 'ok',
+      },
+      {
+        'source': 'plan',
+        'label': 'Codex · codex-primary',
+        'usedPercent': 40,
+        'remaining': {'value': '12.50', 'unit': 'tokens'},
+        'resetsAt': null,
+        'status': 'ok',
+      },
+    ]);
+    expect(ordered['providers'], [
+      {
+        'provider': 'cursor',
+        'status': 'stale',
+        'todaySpent': retained.today.spent!.toJson(),
+      },
+      {
+        'provider': 'codex',
+        'status': 'ok',
+        'todaySpent': sibling.today.spent!.toJson(),
+      },
+    ]);
+    expect((ordered['rings'] as List).single['id'], codexPlanRingId);
+    expect(ordered['isStale'], isFalse);
+    expect(jsonDecode(arguments['payload'] as String), {
+      ...ordered,
+      'schemaVersion': legacyWatchSummarySchemaVersion,
+    });
+  });
+
   test('a claimed sync carries its load and settings revision', () async {
     final authority = MemoryDataModeAuthority();
     await authority.switchTo(DataMode.demo);
@@ -673,22 +758,57 @@ void main() {
       watch['isStale'],
       isFalse,
     ); // Standalone total is hidden by the ring.
-    final zero = freshnessAccount(
+    for (final (value, unit, admissible) in const [
+      ('-0', 'credits', false),
+      ('1e0', 'credits', false),
+      ('1\n', 'credits', false),
+      ('1', 'unknown', false),
+      ('0', 'credits', true),
+    ]) {
+      final first = freshnessAccount(
+        'claude',
+        'anthropic.platform',
+        allowances: [
+          freshnessAllowance(
+            'first-balance',
+            purchased: true,
+            remaining: value,
+            unit: unit,
+            status: ProviderStatus.stale,
+          ),
+        ],
+      );
+      final payload = _freshnessWatch(freshnessSnapshot([first, plan]), choice);
+      final allowance = (payload['allowances'] as List).first as Map;
+      final quantity = '${jsonEncode(value)} $unit';
+      expect(
+        allowance['remaining'],
+        admissible ? {'value': value, 'unit': unit} : null,
+        reason: quantity,
+      );
+      expect(payload['isStale'], admissible, reason: quantity);
+    }
+
+    final planWithInvalidBalance = freshnessAccount(
       'claude',
-      'anthropic.platform',
+      'anthropic.plan',
       allowances: [
-        freshnessAllowance(
-          'zero',
-          purchased: true,
-          remaining: '0',
-          status: ProviderStatus.stale,
-        ),
+        plan.allowances.first,
+        freshnessAllowance('invalid', purchased: true, remaining: '-0'),
       ],
     );
-    expect(
-      _freshnessWatch(freshnessSnapshot([zero, plan]), choice)['isStale'],
-      isTrue,
+    final fallback = _freshnessWatch(
+      freshnessSnapshot([planWithInvalidBalance, later]),
+      choice,
     );
+    final allowances = fallback['allowances'] as List;
+    expect(allowances[1], containsPair('remaining', null));
+    expect(
+      allowances[2],
+      containsPair('remaining', {'value': '7', 'unit': 'credits'}),
+    );
+    expect((fallback['rings'] as List).single['id'], claudePlanRingId);
+    expect(fallback['isStale'], isTrue);
   });
 
   test('standalone Watch credits count only displayed contributors', () {

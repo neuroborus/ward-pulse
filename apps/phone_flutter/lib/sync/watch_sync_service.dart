@@ -381,7 +381,7 @@ class WatchDashboardSummaryPayload {
               // Disambiguate multi-provider Usage rows on Wear (no schema bump).
               'label': '${account.providerLabel} · ${allowance.label}',
               'usedPercent': allowance.usedPercent,
-              'remaining': _quantityToJson(allowance.remaining),
+              'remaining': _watchRemaining(allowance.remaining)?.toJson(),
               if (allowance.unlimited) 'unlimited': true,
               'resetsAt': allowance.resetsAt?.toUtc().toIso8601String(),
               'status': allowance.status.wireName,
@@ -403,7 +403,7 @@ class WatchDashboardSummaryPayload {
         for (final ring in rings) ...[
           if (ring.contributor case final contributor?) contributor,
           if (providerFromRingId(ring.id) case final provider?)
-            if (watchRingCreditContributor(snapshot, provider)
+            if (_watchRingCreditContributor(snapshot, provider)
                 case final contributor?)
               contributor,
         ],
@@ -500,10 +500,33 @@ Map<String, Object?>? _moneyToJson(Money? money) {
   return {'minorUnits': money.minorUnits, 'currency': money.currency};
 }
 
-Map<String, Object?>? _quantityToJson(Quantity? quantity) {
-  if (quantity == null) {
+/// Mirrors Wear's first admissible purchased credit balance for a ring.
+SurfaceDataContributor? _watchRingCreditContributor(
+  DashboardSnapshot snapshot,
+  String provider,
+) {
+  for (final account in snapshot.accounts) {
+    if (account.provider != provider) continue;
+    for (final allowance in account.allowances) {
+      if (allowance.source == AllowanceSource.purchased &&
+          !allowance.unlimited &&
+          _watchRemaining(allowance.remaining)?.unit == 'credits') {
+        return (account: account, status: allowance.status);
+      }
+    }
+  }
+  return null;
+}
+
+final _watchQuantityValue = RegExp(r'^[0-9]+(?:\.[0-9]+)?$');
+
+/// Retained snapshots can predate provider normalization. The watch wire
+/// contract allows null for an unavailable balance.
+Quantity? _watchRemaining(Quantity? quantity) {
+  if (quantity == null ||
+      (quantity.unit != 'tokens' && quantity.unit != 'credits') ||
+      !_watchQuantityValue.hasMatch(quantity.value)) {
     return null;
   }
-
-  return {'value': quantity.value, 'unit': quantity.unit};
+  return quantity;
 }

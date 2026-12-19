@@ -76,25 +76,6 @@ WatchCreditsGlance? resolveWatchCreditsGlance(DashboardSnapshot snapshot) {
   );
 }
 
-/// Mirrors Wear's first eligible purchased allowance for a rendered ring.
-/// Unlike the widget sum, this channel also displays zero and unparsed values.
-SurfaceDataContributor? watchRingCreditContributor(
-  DashboardSnapshot snapshot,
-  String provider,
-) {
-  for (final account in snapshot.accounts) {
-    if (account.provider != provider) continue;
-    for (final allowance in account.allowances) {
-      if (allowance.source == AllowanceSource.purchased &&
-          !allowance.unlimited &&
-          allowance.remaining?.unit == 'credits') {
-        return (account: account, status: allowance.status);
-      }
-    }
-  }
-  return null;
-}
-
 /// Schema `creditsGlance.text` maxLength is 12.
 String _glanceText(double value) {
   final text = compactCreditCount(value);
