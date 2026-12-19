@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * The watch face itself, not review art: writes
- * `apps/watchface_wff/src/main/res/raw/watchface.xml` and the ring-type drawables
+ * `apps/watchface_wff/src/main/res/raw/watchface.xml` and the generated drawables
  * it names (geometry and language rules: `docs/product/WATCH_RING_DESIGN.md`).
  *
  * Three rings, two shared outer-half slots and three strips spend eight slots.
@@ -14,7 +14,7 @@
  * them needs ImageMagick, as `just export-icons` already does.
  *
  * Usage: node tools/render-watchface.mjs [--check]
- *   --check  compare XML and verify effective-scale texture dimensions without writes
+ *   --check  compare XML and verify generated drawable dimensions without writes
  *   --n1-pair-diagnostics-output PATH  write only a debug build-directory XML overlay
  *
  * `--check` does not compare raster pixels: their bytes depend on ImageMagick.
@@ -86,14 +86,6 @@ const COLOR = {
    * as the edge of a dish.
    */
   cellRim: '#ff242a27',
-  /**
-   * The border a cell draws while it is showing something. The face's own
-   * text colour at `0xaa`, so the ring is the same light as the reading it
-   * encloses and never a colour of its own. At 40% it does not read at a
-   * glance; at full strength it competes with the text inside it and with the
-   * bands behind it (`WATCH_RING_DESIGN.md`, Upper cells, rule 10).
-   */
-  cellRing: '#aaf4fbf8',
 }
 
 /**
@@ -379,7 +371,7 @@ const CELL_CARRIERS = {
   203: { x: 257, y: 99, pivotX: 307 / 598, pivotY: 162 / 299 },
 }
 
-/** Outward-half dissolve, also normalized for the lateral bottom masks. */
+/** The face's text colour fades on the outward half and toward the lateral bottoms. */
 const CELL_RING_FADE = [
   { position: 0, alpha: 0xaa },
   { position: 0.5, alpha: 0xaa },
@@ -388,6 +380,9 @@ const CELL_RING_FADE = [
   { position: 0.875, alpha: 0x23 },
   { position: 1, alpha: 0x0a },
 ]
+// Twice the effective box resolution, with box-averaged coverage in each texel.
+const CELL_RING_PIXELS = 2 * texturePixels(CELL.size)
+const CELL_RING_SAMPLES = 16
 
 /**
  * What the face draws under a cell when the wearer has not filled it. WFF reads
@@ -596,6 +591,10 @@ ${pad}    </Ellipse>
 ${pad}</PartDraw>`
 }
 
+function cellRingResource(label) {
+  return `cell_rim_${label}`
+}
+
 /**
  * The border a cell wears while it is showing something, whether that is the
  * wearer's complication or the face's own weather reading. Without it a filled
@@ -604,67 +603,65 @@ ${pad}</PartDraw>`
  * what it is, and the two together make the language exact — ring means
  * occupied, recess means free. Every border retains its radial outward fade;
  * only lateral borders multiply it by an additional vertical bottom fade.
+ * The baked image keeps this rim out of WFF's native gradient and mask paths.
  */
-function cellRing({ x, y, name }, pad) {
+function cellRing(label, pad) {
+  return `${pad}<PartImage x="0" y="0" width="${CELL.size}" height="${CELL.size}" alpha="255">
+${pad}    <Variant mode="AMBIENT" target="alpha" value="${CELL.ringAmbientAlpha}" />
+${pad}    <Image resource="${cellRingResource(label)}" />
+${pad}</PartImage>`
+}
+
+function cellRingAlpha(position) {
+  const clamped = Math.max(position, 0)
+  for (let index = 1; index < CELL_RING_FADE.length; index += 1) {
+    const end = CELL_RING_FADE[index]
+    if (clamped <= end.position) {
+      const start = CELL_RING_FADE[index - 1]
+      const fraction = (clamped - start.position) / (end.position - start.position)
+      return start.alpha + fraction * (end.alpha - start.alpha)
+    }
+  }
+  return CELL_RING_FADE.at(-1).alpha
+}
+
+/** Sample only the annulus in cell-local coordinates, before ambient dimming. */
+function cellRingPixels({ x, y }) {
   const centre = CELL.size / 2
   const radius = CELL.ringDiameter / 2
-  const inset = centre - radius
+  const inner = radius - CELL.ringThickness / 2
+  const outer = radius + CELL.ringThickness / 2
   const vx = x + centre - FACE.center
   const vy = y + centre - FACE.center
   const distance = Math.hypot(vx, vy)
-  if ([centre, radius, CELL.ringThickness, distance].some((value) => !Number.isFinite(value) || value <= 0)) {
-    throw new Error('Cell border geometry requires finite positive size, radius, stroke and distance from the face centre')
+  if (!(inner > 0 && inner < outer && outer === centre && Number.isFinite(distance) && distance > 0)) {
+    throw new Error('Cell border must be a positive annulus inscribed in a cell away from the face centre')
   }
-  const coordinate = (value) => {
-    if (!Number.isFinite(value)) {
-      throw new Error('Cell border gradient coordinates must be finite')
+  const rgb = Buffer.from(COLOR.text.slice(3), 'hex')
+  const pixels = Buffer.alloc(CELL_RING_PIXELS ** 2 * 4)
+  const step = CELL.size / CELL_RING_PIXELS
+  const samples = CELL_RING_SAMPLES
+  for (let row = 0; row < CELL_RING_PIXELS; row += 1) {
+    for (let col = 0; col < CELL_RING_PIXELS; col += 1) {
+      let alpha = 0
+      for (let sy = 0; sy < samples; sy += 1) {
+        const dy = (row + (sy + 0.5) / samples) * step - centre
+        const bottom = vx === 0 ? 1 : cellRingAlpha(0.5 + dy / (2 * radius)) / CELL_RING_FADE[0].alpha
+        for (let sx = 0; sx < samples; sx += 1) {
+          const dx = (col + (sx + 0.5) / samples) * step - centre
+          const squared = dx ** 2 + dy ** 2
+          if (squared >= inner ** 2 && squared <= outer ** 2) {
+            const outward = (dx * vx + dy * vy) / distance
+            alpha += cellRingAlpha(0.5 + outward / (2 * radius)) * bottom
+          }
+        }
+      }
+      const offset = (row * CELL_RING_PIXELS + col) * 4
+      rgb.copy(pixels, offset)
+      pixels[offset + 3] = Math.round(alpha / samples ** 2)
     }
-    return Number(value.toFixed(6))
   }
-  const colors = CELL_RING_FADE
-    .map(({ alpha }) => `#${alpha.toString(16).padStart(2, '0')}${COLOR.cellRing.slice(3)}`)
-    .join(' ')
-  const positions = CELL_RING_FADE.map(({ position }) => position).join(' ')
-  // WFF gradient colours encode alpha on the eight-bit grid. Normalize before
-  // encoding so the mask's upper half is opaque, preserving outward lighting.
-  const maskColors = CELL_RING_FADE
-    .map(({ alpha }) => `#${Math.round(alpha * 255 / 0xaa).toString(16).padStart(2, '0')}ffffff`)
-    .join(' ')
-  const border = (pad, ambient = '') => `${pad}<PartDraw x="0" y="0" width="${CELL.size}" height="${CELL.size}" alpha="255">${ambient}
-${pad}    <Ellipse x="${inset}" y="${inset}" width="${CELL.ringDiameter}" height="${CELL.ringDiameter}">
-${pad}        <Stroke thickness="${CELL.ringThickness}" color="${COLOR.text}">
-${pad}            <LinearGradient
-${pad}                startX="${coordinate(centre - radius * vx / distance)}"
-${pad}                startY="${coordinate(centre - radius * vy / distance)}"
-${pad}                endX="${coordinate(centre + radius * vx / distance)}"
-${pad}                endY="${coordinate(centre + radius * vy / distance)}"
-${pad}                colors="${colors}"
-${pad}                positions="${positions}" />
-${pad}        </Stroke>
-${pad}    </Ellipse>
-${pad}</PartDraw>`
-  if (vx === 0) {
-    return border(pad, `\n${pad}    <Variant mode="AMBIENT" target="alpha" value="${CELL.ringAmbientAlpha}" />`)
-  }
-  // MASK affects only its parent group. The well and content remain siblings;
-  // ambient dims the composed border once, outside the source and mask.
-  return `${pad}<Group x="0" y="0" width="${CELL.size}" height="${CELL.size}" name="${name}" alpha="255">
-${pad}    <Variant mode="AMBIENT" target="alpha" value="${CELL.ringAmbientAlpha}" />
-${border(pad + ' '.repeat(4))}
-${pad}    <PartDraw x="0" y="0" width="${CELL.size}" height="${CELL.size}" renderMode="MASK">
-${pad}        <Rectangle x="0" y="0" width="${CELL.size}" height="${CELL.size}">
-${pad}            <Fill color="#ffffffff">
-${pad}                <LinearGradient
-${pad}                    startX="${centre}"
-${pad}                    startY="${coordinate(centre - radius)}"
-${pad}                    endX="${centre}"
-${pad}                    endY="${coordinate(centre + radius)}"
-${pad}                    colors="${maskColors}"
-${pad}                    positions="${positions}" />
-${pad}            </Fill>
-${pad}        </Rectangle>
-${pad}    </PartDraw>
-${pad}</Group>`
+  return pixels
 }
 
 /**
@@ -709,7 +706,7 @@ function cellChrome({ x, y, label }, index) {
                 <Compare expression="hasWeather">
                     <Group x="0" y="0" width="${CELL.size}" height="${CELL.size}" name="${label}Reading">
 ${cellWellFlat(COLOR.strip, ' '.repeat(24))}
-${cellRing({ x, y, name: `${label}ReadingBorder` }, ' '.repeat(24))}
+${cellRing(label, ' '.repeat(24))}
 ${cellReadingText(chrome, ' '.repeat(24))}
                     </Group>
                 </Compare>
@@ -739,11 +736,11 @@ ${body}
  * It carries no ambient variant: switching it off would let the chrome back out
  * from under the complication, with two values in the same 52 units.
  */
-function cellSlot({ slotId, x, y, label, provider: systemProvider, type }) {
+function cellSlot({ slotId, label, provider: systemProvider, type }) {
   const carrier = CELL_CARRIERS[slotId]
   const pad = ' '.repeat(20)
-  const well = (name) => `${cellWellFlat(COLOR.cellWell, pad)}
-${cellRing({ x, y, name }, pad)}`
+  const well = `${cellWellFlat(COLOR.cellWell, pad)}
+${cellRing(label, pad)}`
   const parameter = '[COMPLICATION.TEXT]'
   const providerText = (pad) => cellSizedText('%s', parameter, pad,
     `textLength(${parameter}) >= 5`, `textLength(${parameter}) >= 7`)
@@ -758,15 +755,15 @@ ${pad}    <Default>
 ${cellText('%s', '[COMPLICATION.RANGED_VALUE_VALUE]', `${pad}        `)}
 ${pad}    </Default>
 ${pad}</Condition>`
-  const body = (reading, name) => `            <Group x="0" y="0" width="${CELL.size}" height="${CELL.size}" name="${label}">
-${well(name)}
+  const body = (reading) => `            <Group x="0" y="0" width="${CELL.size}" height="${CELL.size}" name="${label}">
+${well}
 ${reading}
             </Group>`
   const inset = (CELL.size - CELL.iconSize) / 2
   // The live icon's alpha masks a face-coloured source inside its own group.
   // Keep the well and border outside, and dim the composed icon only once.
   const icon = `            <Group x="0" y="0" width="${CELL.size}" height="${CELL.size}" name="${label}Icon">
-${well(`${label}IconBorder`)}
+${well}
                 <Group x="${inset}" y="${inset}" width="${CELL.iconSize}" height="${CELL.iconSize}" name="${label}Tint" alpha="255">
                     <Variant mode="AMBIENT" target="alpha" value="140" />
                     <PartDraw x="0" y="0" width="${CELL.iconSize}" height="${CELL.iconSize}" alpha="255" renderMode="SOURCE">
@@ -794,10 +791,10 @@ ${well(`${label}IconBorder`)}
                 defaultSystemProviderType="${type}" />
             <BoundingBox x="0" y="0" width="${CELL.size}" height="${CELL.size}" />
             <Complication type="SHORT_TEXT">
-${body(providerText(pad), `${label}TextBorder`)}
+${body(providerText(pad))}
             </Complication>
             <Complication type="RANGED_VALUE">
-${body(ranged, `${label}RangedBorder`)}
+${body(ranged)}
             </Complication>
             <Complication type="MONOCHROMATIC_IMAGE">
 ${icon}
@@ -847,9 +844,8 @@ function textureImage(diameter, title, repeats, thickness = BAND_THICKNESS) {
 
 /**
  * ImageMagick, as `just export-icons` already uses it; no new tool for this. The
- * density supplies ceil(reference diameter * composition scale) samples. The
- * reference SVG and WFF image box stay unchanged beneath the single slot scale.
- * Integer raster rounding changes sampling, never the nominal glyph geometry.
+ * period textures supply density for the effective scale, while rims supply
+ * their own samples. WFF image boxes stay beneath the single composition scale.
  *
  * Through a file, never a pipe: ImageMagick hands a named SVG to a real renderer
  * and falls back to its own on stdin, and that fallback drops the centre a
@@ -858,18 +854,16 @@ function textureImage(diameter, title, repeats, thickness = BAND_THICKNESS) {
  * `-strip` for the sake of the diff: it drops the render timestamp, without which
  * every run rewrites committed binaries whose pixels did not change.
  */
-async function rasterize(file, png, diameter, signal) {
-  const pixels = texturePixels(diameter)
-  const density = 96 * pixels / diameter
-  const render = runFile('convert', ['-background', 'none', '-density', String(density), '-strip', file, `png32:${png}`], { signal })
+async function rasterize(input, png, pixels, signal) {
+  const render = runFile('convert', ['-background', 'none', '-strip', ...input, `png32:${png}`], { signal })
   const closed = new Promise((resolve) => render.child.once('close', resolve))
   try {
     await render
   } finally {
-    // Abort rejects before close; the caller must not remove the SVG yet.
+    // Abort rejects before close; the caller must not remove the input yet.
     await closed
   }
-  await assertTextureDimensions(png, pixels)
+  await assertPngDimensions(png, pixels)
 }
 
 function texturePixels(diameter) {
@@ -878,29 +872,32 @@ function texturePixels(diameter) {
   return Math.ceil(diameter * 225 / 202)
 }
 
-async function assertTextureDimensions(path, pixels) {
+async function assertPngDimensions(path, pixels) {
   const png = await readFile(path)
   if (png.length < 24 || png.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a' ||
       png.toString('ascii', 12, 16) !== 'IHDR' ||
       png.readUInt32BE(16) !== pixels || png.readUInt32BE(20) !== pixels) {
-    throw new Error(`${path}: expected a ${pixels}-square period texture at the effective scale`)
+    throw new Error(`${path}: expected a ${pixels}-square generated PNG`)
   }
 }
 
-async function assertTextures() {
+async function assertDrawables() {
   for (const layout of LAYOUTS.filter(({ name }) => name !== 'Legacy')) {
     for (let index = 0; index < layout.count; index += 1) {
       const { diameter } = bandGeometry(layout, index)
       for (const { period } of TOKENS) {
-        await assertTextureDimensions(join(drawables, `${textureResource(index, period, layout.count)}.png`),
+        await assertPngDimensions(join(drawables, `${textureResource(index, period, layout.count)}.png`),
           texturePixels(diameter))
       }
     }
   }
+  for (const { label } of CELLS) {
+    await assertPngDimensions(join(drawables, `${cellRingResource(label)}.png`), CELL_RING_PIXELS)
+  }
 }
 
-/** One drawable per ring and period: what the face draws instead of setting type. */
-async function writeTextures() {
+/** One drawable per ring and period, and one occupied rim per cell position. */
+async function writeDrawables() {
   await access(FONT_FILE).catch(() => {
     throw new Error(`${FONT_FILE} is missing; ring type would bake in a substituted font`)
   })
@@ -911,19 +908,29 @@ async function writeTextures() {
   process.on('SIGTERM', interrupt)
   let scratch
   try {
-    scratch = await mkdtemp(join(tmpdir(), 'wardpulse-type-'))
+    scratch = await mkdtemp(join(tmpdir(), 'wardpulse-drawables-'))
     controller.signal.throwIfAborted()
     for (const layout of LAYOUTS.filter(({ name }) => name !== 'Legacy')) {
       for (let index = 0; index < layout.count; index += 1) {
         const { diameter, thickness } = bandGeometry(layout, index)
+        const pixels = texturePixels(diameter)
+        const density = 96 * pixels / diameter
         for (const { period, title, repeats } of TOKENS) {
           const name = textureResource(index, period, layout.count)
           const svg = join(scratch, `${name}.svg`)
           const repeat = ADAPTIVE_REPEATS[layout.count]?.[title][index] ?? repeats[index]
           await writeFile(svg, textureImage(diameter, title, repeat, thickness))
-          await rasterize(svg, join(drawables, `${name}.png`), diameter, controller.signal)
+          await rasterize(['-density', String(density), svg], join(drawables, `${name}.png`), pixels, controller.signal)
         }
       }
+    }
+    for (const cell of CELLS) {
+      controller.signal.throwIfAborted()
+      const name = cellRingResource(cell.label)
+      const raw = join(scratch, `${name}.rgba`)
+      await writeFile(raw, cellRingPixels(cell))
+      await rasterize(['-size', `${CELL_RING_PIXELS}x${CELL_RING_PIXELS}`, '-depth', '8', `rgba:${raw}`],
+        join(drawables, `${name}.png`), CELL_RING_PIXELS, controller.signal)
     }
     controller.signal.throwIfAborted()
   } finally {
@@ -1911,6 +1918,11 @@ ${xml.slice(xml.indexOf('<WatchFace'))}
   }
 }
 
+// The baked rim's dimensions are no longer visible to the XML structure checks.
+if (CELL.ringDiameter !== 50.5 || CELL.ringThickness !== 1.5) {
+  throw new Error('Occupied cell rim must retain its 50.5-unit centreline diameter and 1.5-unit thickness')
+}
+
 const xml = face()
 const diagnosticXml = face(true)
 
@@ -1936,13 +1948,12 @@ if (outputFlag !== -1) {
   await mkdir(dirname(output), { recursive: true })
   await writeFile(output, diagnosticXml)
 } else {
-  if (process.argv.includes('--check')) await assertTextures()
+  if (process.argv.includes('--check')) await assertDrawables()
   await emit(target, xml, 'render-watchface')
 
-  // Textures are rasterized, not compared: ImageMagick stamps metadata that
-  // differs between runs on pixel-identical output (see design-output.mjs).
+  // Raster encodings can differ with ImageMagick; compare dimensions in --check.
   if (!process.argv.includes('--check')) {
-    await writeTextures()
-    console.log(`wrote ${LAYOUTS.filter(({ name }) => name !== 'Legacy').reduce((total, { count }) => total + count, 0) * TOKENS.length} ring textures to ${drawables}`)
+    await writeDrawables()
+    console.log(`wrote ${LAYOUTS.filter(({ name }) => name !== 'Legacy').reduce((total, { count }) => total + count, 0) * TOKENS.length} ring textures and ${CELLS.length} cell rims to ${drawables}`)
   }
 }

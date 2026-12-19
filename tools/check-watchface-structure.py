@@ -352,6 +352,26 @@ def check_temperature(root):
     chrome = scene.find("Group[@name='compositionChrome']/Group[@name='cell2Chrome']")
     if chrome is None:
         return errors + ["missing built-in temperature chrome"]
+
+    rim_images = set()
+
+    def expect_rim(group, label, content, context):
+        bounds = {"x": "0", "y": "0", "width": "52", "height": "52"}
+        children = element_children(group) if group is not None else []
+        if ([child.tag for child in children] != ["PartDraw", "PartImage", content]
+                or any(group.get(key) != value for key, value in bounds.items())):
+            errors.append(f"{context}: expected well, occupied rim and isolated content in that paint order")
+            return
+        rim = children[1]
+        if (rim.attrib != {**bounds, "alpha": "255"}
+                or [child.tag for child in rim] != ["Variant", "Image"]
+                or rim[0].attrib != {"mode": "AMBIENT", "target": "alpha", "value": "140"}
+                or rim[1].attrib != {"resource": f"cell_rim_{label}"}
+                or any(len(child) for child in rim)):
+            errors.append(f"{context}: expected the shared position rim with one ambient attenuation")
+            return
+        rim_images.add(rim[1])
+
     for label in ("cell2", "cell3"):
         group = scene.find(f"Group[@name='compositionChrome']/Group[@name='{label}Chrome']")
         if group is None:
@@ -364,6 +384,8 @@ def check_temperature(root):
             errors.append(f"{label}: preserve the weather availability gate and bare recess")
         if chrome_owner is None or any(list(scene).index(chrome_owner) >= list(scene).index(slot) for slot in slots):
             errors.append(f"{label}: built-in weather must remain beneath every complication slot")
+        reading = group.find(f"Condition/Compare[@expression='hasWeather']/Group[@name='{label}Reading']")
+        expect_rim(reading, label, "Condition", f"{label} weather")
 
     def expect_reading(temperature, unit, selection, value, suffix, size):
         fields = {"[WEATHER.TEMPERATURE]": temperature, "[WEATHER.TEMPERATURE_UNIT]": unit,
@@ -427,11 +449,21 @@ def check_temperature(root):
             contents = (expression.text or "") + " ".join(expression.attrib.values())
             if "CONFIGURATION." in contents or "WEATHER." in contents:
                 errors.append(f"slot {slot_id}: face-local temperature must not alter assigned providers")
-        for complication in slot.findall("Complication"):
+        complications = slot.findall("Complication")
+        if [complication.get("type") for complication in complications] != [
+            "SHORT_TEXT", "RANGED_VALUE", "MONOCHROMATIC_IMAGE", "EMPTY",
+        ]:
+            errors.append(f"slot {slot_id}: expected one drawing branch for each supported type")
+        label = f"cell{int(slot_id) - 200}"
+        for complication in complications:
             kind = complication.get("type")
             if kind == "EMPTY":
+                if element_children(complication):
+                    errors.append(f"slot {slot_id}: EMPTY must leave the scene chrome exposed")
                 continue
             group = complication.find("Group")
+            content = "Group" if kind == "MONOCHROMATIC_IMAGE" else "Condition"
+            expect_rim(group, label, content, f"slot {slot_id}/{kind}")
             well = group.find("PartDraw") if group is not None else None
             fill = well.find("Ellipse/Fill") if well is not None else None
             if (fill is None or fill.get("color") != "#ff0b0e0c" or group.get("alpha", "255") != "255"
@@ -439,23 +471,10 @@ def check_temperature(root):
                     or well.find("Variant") is not None):
                 errors.append(f"slot {slot_id}/{kind}: provider well must remain opaque in every mode")
             if kind == "MONOCHROMATIC_IMAGE":
-                label = f"cell{int(slot_id) - 200}"
                 icon = group.find(f"Group[@name='{label}Tint']") if group is not None else None
-                if icon is None:
+                if icon is None or group.get("name") != f"{label}Icon":
                     errors.append(f"slot {slot_id}: missing isolated monochrome composition")
                     continue
-                children = element_children(group)
-                border = children[1] if len(children) == 3 else None
-                rim = None
-                if border is not None and border.tag in ("PartDraw", "Group"):
-                    rim = border.find("Ellipse" if border.tag == "PartDraw" else "PartDraw/Ellipse")
-                if (group.get("name") != f"{label}Icon" or len(children) != 3
-                        or children[0] is not well or children[-1] is not icon
-                        or rim is None or rim.attrib != {"x": "0.75", "y": "0.75", "width": "50.5", "height": "50.5"}
-                        or [child.tag for child in rim] != ["Stroke"]
-                        or rim[0].attrib != {"thickness": "1.5", "color": "#fff4fbf8"}
-                        or [child.tag for child in rim[0]] != ["LinearGradient"]):
-                    errors.append(f"slot {slot_id}: monochrome well and inscribed gradient rim must stay outside the icon group")
                 for ancestor in (root, scene, slot, complication, group):
                     if (any(attribute in ancestor.attrib for attribute in ("tintColor", "renderMode", "blendMode"))
                             or ancestor.get("alpha", "255") != "255"
@@ -530,6 +549,9 @@ def check_temperature(root):
                             errors.append(f"slot {slot_id}: preserve raw numeric {value} at size 18")
             except (ValueError, SyntaxError, KeyError, TypeError, AttributeError) as error:
                 errors.append(f"slot {slot_id}/{kind}: could not evaluate emitted provider text: {error}")
+    if any(image.get("resource", "").startswith("cell_rim_") and image not in rim_images
+           for image in scene.iter("Image")):
+        errors.append("occupied rim images must appear only in the populated upper-cell branches")
     return errors
 
 
