@@ -381,7 +381,7 @@ class WatchDashboardSummaryPayload {
               // Disambiguate multi-provider Usage rows on Wear (no schema bump).
               'label': '${account.providerLabel} · ${allowance.label}',
               'usedPercent': allowance.usedPercent,
-              'remaining': _watchRemaining(allowance.remaining)?.toJson(),
+              'remaining': watchRemaining(allowance.remaining)?.toJson(),
               if (allowance.unlimited) 'unlimited': true,
               'resetsAt': allowance.resetsAt?.toUtc().toIso8601String(),
               'status': allowance.status.wireName,
@@ -510,23 +510,10 @@ SurfaceDataContributor? _watchRingCreditContributor(
     for (final allowance in account.allowances) {
       if (allowance.source == AllowanceSource.purchased &&
           !allowance.unlimited &&
-          _watchRemaining(allowance.remaining)?.unit == 'credits') {
+          watchRemaining(allowance.remaining)?.unit == 'credits') {
         return (account: account, status: allowance.status);
       }
     }
   }
   return null;
-}
-
-final _watchQuantityValue = RegExp(r'^[0-9]+(?:\.[0-9]+)?$');
-
-/// Retained snapshots can predate provider normalization. The watch wire
-/// contract allows null for an unavailable balance.
-Quantity? _watchRemaining(Quantity? quantity) {
-  if (quantity == null ||
-      (quantity.unit != 'tokens' && quantity.unit != 'credits') ||
-      !_watchQuantityValue.hasMatch(quantity.value)) {
-    return null;
-  }
-  return quantity;
 }

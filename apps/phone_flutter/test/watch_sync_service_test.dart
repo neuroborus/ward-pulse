@@ -841,6 +841,27 @@ void main() {
     expect(watch['rings'], isEmpty);
     expect(watch['creditsGlance']['text'], '5');
     expect(watch['isStale'], isFalse);
+    for (final (value, admissible) in const [('-0', false), ('0', true)]) {
+      final staleZero = freshnessAccount(
+        'claude',
+        'anthropic.platform',
+        status: ProviderStatus.stale,
+        allowances: [
+          freshnessAllowance('zero', purchased: true, remaining: value),
+        ],
+      );
+      final withZero = _freshnessWatch(
+        freshnessSnapshot([staleZero, credits], overall: ProviderStatus.stale),
+        unavailable,
+      );
+      expect(withZero['rings'], isEmpty);
+      expect(withZero['creditsGlance'], {
+        'text': '5',
+        'label': 'Credits left',
+        'provider': admissible ? null : 'codex',
+      });
+      expect(withZero['isStale'], admissible, reason: value);
+    }
     final unlimited = freshnessAccount(
       'claude',
       'anthropic.plan',

@@ -44,12 +44,12 @@ WatchCreditsGlance? resolveWatchCreditsGlance(DashboardSnapshot snapshot) {
           contributors: [(account: account, status: allowance.status)],
         );
       }
-      final remaining = allowance.remaining;
+      final remaining = watchRemaining(allowance.remaining);
       if (remaining == null) {
         continue;
       }
       final value = double.tryParse(remaining.value);
-      if (value == null || !value.isFinite || value < 0) {
+      if (value == null || !value.isFinite) {
         continue;
       }
       if (unit != null && unit != remaining.unit) {
@@ -74,6 +74,19 @@ WatchCreditsGlance? resolveWatchCreditsGlance(DashboardSnapshot snapshot) {
     label: 'Credits left',
     provider: providers.length == 1 ? providers.single : null,
   );
+}
+
+final _watchQuantityValue = RegExp(r'^[0-9]+(?:\.[0-9]+)?$');
+
+/// Retained snapshots can predate provider normalization. The watch wire
+/// contract allows null for an unavailable balance.
+Quantity? watchRemaining(Quantity? quantity) {
+  if (quantity == null ||
+      (quantity.unit != 'tokens' && quantity.unit != 'credits') ||
+      !_watchQuantityValue.hasMatch(quantity.value)) {
+    return null;
+  }
+  return quantity;
 }
 
 /// Schema `creditsGlance.text` maxLength is 12.
