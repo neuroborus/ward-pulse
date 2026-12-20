@@ -60,6 +60,10 @@ public final class ConnectionCacheEngineTest {
         restartPartialAndMonotonic(); deletionAndOAuthRevision(); leaseQueueAndDetach();
         // Runs before other cancellation cases so a lost saved reference fails first.
         cancelledReconnectSurvivesDetach();
+        pendingReconnectCleanupProtection();
+        abandonedReconnectSurvivesDetach(); abandonedReconnectWithQueuedCancellation();
+        abandonedReconnectDuringCompletion(); detachKeepsSettledConnection();
+        abandonedReconnectPreservesLegacyCredentials();
         cancellationAndMigration(); corruptionAndFailures(); identityAndAggregate(); fetchExclusion(); cleanupAcknowledgement(); supersededCancellation(); failedCommitMemoryCannotActivate(); siblingWritesCannotActivateCandidate(); emptyPriorStateSurvivesSiblingWrite(); activeBackupCleanupProtection(); timestampPrecisionAndLegacyUpgrade(); rejectionLifecycle(); rejectionOwnership(); noticeFailures(); noticeMetadataValidation();
         verifiedReconnectRetiresNotice(); failedReconnectReportPreservesConfirmedState();
         failedSnapshotTransactionsRetainConfirmedPair();
@@ -819,6 +823,26 @@ public final class ConnectionCacheEngineTest {
         finish(engine, "worker", read, "release");
         check(engine.valid(C, version(fresh)), "Cleanup preserves active generation/revision/epoch.");
     }
+    static void pendingReconnectCleanupProtection() {
+        Disk disk = new Disk();
+        ConnectionCacheEngine engine = new ConnectionCacheEngine(disk);
+        String retiredSlot = (String)login(engine).get("slot");
+        Map<String, Object> active = login(engine);
+        Map<String, Object> pending = acquire(engine, "ui", "reconnect", null);
+        String pendingSlot = (String)pending.get("writeSlot");
+        finish(engine, "ui", pending, "release");
+
+        Map<String, Object> read = acquire(engine, "reader", "read", null);
+        List<?> cleanup = (List<?>)read.get("cleanupSlots");
+        check(cleanup.contains(retiredSlot) && !cleanup.contains(pendingSlot) && !cleanup.contains(active.get("slot")),
+            "A competing reader can clean retired slots while protecting the reservation and its predecessor.");
+        check(engine.acknowledgeCleanup("reader", C, (String)read.get("lease"), List.of(retiredSlot, pendingSlot)),
+            "Acknowledgement persists while the reconnect is pending.");
+        List<String> remaining = Arrays.asList(disk.data.get(C + ".retired").split("\n"));
+        check(remaining.contains(pendingSlot) && !remaining.contains(retiredSlot),
+            "Acknowledgement removes only the retired slot and keeps the reserved reference.");
+        finish(engine, "reader", read, "release");
+    }
     static void supersededCancellation() {
         Disk disk = new Disk(); ConnectionCacheEngine engine = new ConnectionCacheEngine(disk);
         Map<String, Object> active = login(engine);
@@ -827,6 +851,7 @@ public final class ConnectionCacheEngineTest {
         @SuppressWarnings("unchecked") java.util.List<String> cleanup = (java.util.List<String>)b.get("cleanupSlots");
         check(!cleanup.contains(active.get("slot")), "Superseded reconnect protects immutable prior ref.");
         finish(engine, "B", b, "release");
+        engine.detach("A");
         check(Boolean.FALSE.equals(acquire(engine, "A", "complete", version(a)).get("accepted")), "Superseded login cannot select old candidate.");
         Map<String, Object> restored = acquire(engine, "B", "cancel", version(b));
         check(active.get("slot").equals(restored.get("slot")) && restored.get("generation").equals(b.get("generation")), "Second cancellation restores prior credential with new generation.");
@@ -864,6 +889,155 @@ public final class ConnectionCacheEngineTest {
         Map<String, Object> disconnect = acquire(cold, "settings", "delete", null); finish(cold, "settings", disconnect, "release");
         check(Boolean.FALSE.equals(acquire(cold, "ui", "cancel", version(retry)).get("accepted")), "Cancellation cannot undo an intentional disconnect.");
         check("deleted".equals(acquire(new ConnectionCacheEngine(disk), "cold", "read", null).get("mode")), "Intentional disconnect stays deleted.");
+    }
+
+    static Map<String, Object> coldRead(Disk disk) {
+        ConnectionCacheEngine cold = new ConnectionCacheEngine(disk);
+        Map<String, Object> read = acquire(cold, "cold", "read", null);
+        finish(cold, "cold", read, "release");
+        return read;
+    }
+
+    static Map<String, Object> checkRestoredReconnect(Disk disk, Map<String, Object> original,
+            Map<String, Object> pending) {
+        Map<String, Object> restored = coldRead(disk);
+        check("active".equals(restored.get("mode")) && original.get("slot").equals(restored.get("slot"))
+                && original.get("identity").equals(restored.get("identity"))
+                && original.get("committedConnection").equals(restored.get("committedConnection")),
+            "The abandoned reconnect durably restores the confirmed credential.");
+        check(pending.get("generation").equals(restored.get("generation"))
+                && pending.get("revision").equals(restored.get("revision")) && !restored.containsKey("pendingSlot")
+                && !((List<?>)restored.get("cleanupSlots")).contains(original.get("slot")),
+            "The restored slot is protected under the reconnect barrier.");
+        return restored;
+    }
+
+    static void abandonedReconnectSurvivesDetach() {
+        Disk disk = new Disk();
+        ConnectionCacheEngine engine = new ConnectionCacheEngine(disk);
+        Map<String, Object> original = login(engine);
+        Map<String, Object> pending = acquire(engine, "ui", "reconnect", null);
+        finish(engine, "ui", pending, "release");
+
+        engine.detach("ui");
+
+        checkRestoredReconnect(disk, original, pending);
+    }
+
+    static void abandonedReconnectWithQueuedCancellation() {
+        Disk disk = new Disk();
+        ConnectionCacheEngine engine = new ConnectionCacheEngine(disk);
+        Map<String, Object> original = login(engine);
+        Map<String, Object> pending = acquire(engine, "ui", "reconnect", null);
+        finish(engine, "ui", pending, "release");
+        Map<String, Object> held = acquire(engine, "reader", "read", null);
+        AtomicReference<Map<String, Object>> cancellation = new AtomicReference<>();
+        AtomicReference<Map<String, Object>> completion = new AtomicReference<>();
+        engine.acquire("ui", C, "cancel", version(pending), cancellation::set, error -> { throw new RuntimeException(error); });
+        engine.acquire("worker", C, "complete", version(pending), completion::set, error -> { throw new RuntimeException(error); });
+        check(cancellation.get() == null && completion.get() == null, "The reader holds both operations in the queue.");
+
+        engine.detach("ui");
+
+        checkRestoredReconnect(disk, original, pending);
+        check(cancellation.get() == null && completion.get() == null, "Rollback completes while the competing lease is held.");
+        finish(engine, "reader", held, "release");
+        check(cancellation.get() == null && completion.get() != null
+                && Boolean.FALSE.equals(completion.get().get("accepted")),
+            "The detached cancellation is discarded and queued completion is rejected.");
+        check(Boolean.FALSE.equals(acquire(engine, "worker", "cancel", version(pending)).get("accepted"))
+                && Boolean.FALSE.equals(acquire(engine, "worker", "complete", version(pending)).get("accepted")),
+            "Late cancellation and completion are rejected.");
+        checkRestoredReconnect(disk, original, pending);
+    }
+
+    static void abandonedReconnectDuringCompletion() {
+        for (String completingOwner : List.of("ui", "worker")) {
+            Disk disk = new Disk();
+            ConnectionCacheEngine engine = new ConnectionCacheEngine(disk);
+            Map<String, Object> original = login(engine);
+            Map<String, Object> pending = acquire(engine, "ui", "reconnect", null);
+            finish(engine, "ui", pending, "release");
+            Map<String, Object> completion = acquire(engine, completingOwner, "complete", version(pending));
+            String candidate = (String)completion.get("writeSlot");
+            check(pending.get("writeSlot").equals(candidate), "Completion has the abandoned candidate slot.");
+            String retiredKey = C + ".retired";
+            List<String> retired = new ArrayList<>(Arrays.asList(disk.data.get(retiredKey).split("\n")));
+            check(retired.remove(candidate), "The fixture can reproduce a lost candidate cleanup reference.");
+            disk.data.put(retiredKey, String.join("\n", retired));
+
+            engine.detach("ui");
+
+            boolean rejected = false;
+            try { finish(engine, completingOwner, completion, "activate"); } catch (IllegalStateException expected) { rejected = true; }
+            check(rejected, "The admitted completion can no longer activate the candidate.");
+            Map<String, Object> live = acquire(engine, "reader", "read", null);
+            check(!((List<?>)live.get("cleanupSlots")).contains(candidate),
+                "A detached writer's slot is protected from cleanup in the same process.");
+            finish(engine, "reader", live, "release");
+            Map<String, Object> restored = checkRestoredReconnect(disk, original, pending);
+            check(((List<?>)restored.get("cleanupSlots")).contains(candidate),
+                "After restart, cleanup can recover the abandoned slot whose reference was lost.");
+        }
+    }
+
+    static void detachKeepsSettledConnection() {
+        Disk disk = new Disk();
+        ConnectionCacheEngine engine = new ConnectionCacheEngine(disk);
+        Map<String, Object> first = acquire(engine, "ui", "reconnect", null);
+        finish(engine, "ui", first, "release");
+        engine.detach("ui");
+        Map<String, Object> absent = coldRead(disk);
+        check("legacy".equals(absent.get("mode")) && !absent.containsKey("slot")
+                && Boolean.FALSE.equals(acquire(engine, "worker", "complete", version(first)).get("accepted")),
+            "Abandoning first sign-in leaves no active credential and preserves legacy lookup.");
+
+        Map<String, Object> predecessor = login(engine);
+        Map<String, Object> confirmed = login(engine);
+        check(predecessor.get("identity").equals(confirmed.get("identity"))
+                && !predecessor.get("slot").equals(confirmed.get("slot")),
+            "The same-account reconnect activates a distinct credential slot.");
+        engine.detach("ui");
+        Map<String, Object> active = coldRead(disk);
+        check("active".equals(active.get("mode")) && confirmed.get("slot").equals(active.get("slot"))
+                && version(confirmed).equals(version(active)),
+            "Detachment leaves a confirmed successor current.");
+
+        Map<String, Object> pending = acquire(engine, "ui", "reconnect", null);
+        finish(engine, "ui", pending, "release");
+        Map<String, Object> deleted = finish(engine, "settings", acquire(engine, "settings", "delete", null), "release");
+        engine.detach("ui");
+        Map<String, Object> read = coldRead(disk);
+        check("deleted".equals(read.get("mode")) && version(deleted).equals(version(read)),
+            "Detachment cannot undo an explicit deletion of a pending reconnect.");
+    }
+
+    static void abandonedReconnectPreservesLegacyCredentials() {
+        String legacyKey = "wardpulse.codex.account-session";
+        Disk disk = new Disk();
+        ConnectionCacheEngine engine = new ConnectionCacheEngine(disk);
+        Map<String, Object> migration = acquire(engine, "legacy", "read", null);
+        engine.prepareMigration("legacy", C, (String)migration.get("lease"));
+        finish(engine, "legacy", migration, "release");
+        Map<String, Object> pending = acquire(engine, "ui", "reconnect", null);
+        finish(engine, "ui", pending, "release");
+
+        engine.detach("ui");
+
+        ConnectionCacheEngine cold = new ConnectionCacheEngine(disk);
+        Map<String, Object> installed = acquire(cold, "legacy", "read", null);
+        check("legacy".equals(installed.get("mode")) && !((List<?>)installed.get("cleanupSlots")).contains(legacyKey),
+            "Detachment leaves an interrupted migration's installed credential available.");
+        cold.prepareMigration("legacy", C, (String)installed.get("lease"));
+        Map<String, Object> migrated = finish(cold, "legacy", installed, "activate");
+        Map<String, Object> replacement = acquire(cold, "ui", "reconnect", null);
+        finish(cold, "ui", replacement, "release");
+
+        cold.detach("ui");
+
+        Map<String, Object> restored = checkRestoredReconnect(disk, migrated, replacement);
+        check(legacyKey.equals(restored.get("backupKey")) && !((List<?>)restored.get("cleanupSlots")).contains(legacyKey),
+            "The restored active credential keeps its guarded legacy backup.");
     }
 
     static void failedCommitMemoryCannotActivate() {

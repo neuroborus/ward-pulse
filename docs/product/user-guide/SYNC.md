@@ -88,20 +88,23 @@ request permission. WardPulse registers its **Alert notifications** and **Plan r
 system channels before any notification; their blocking and importance remain under Android's
 controls. The location and appearance of those controls vary by Android version and device.
 
-An enabled threshold can notify when first observed crossed. Unchanged crossings are suppressed
-across app restarts; a report showing the condition clear rearms it. Missing or unknown data does
-not rearm it. Changing a rule or disabling/re-enabling it while it remains crossed does not
-replay the notification. Crossings seen while muted or denied are not queued for later delivery.
-Provider errors alone do not trigger these notifications. Delivery is best effort: a failed
-attempt can be lost, and overlapping background/foreground work can repeat an attempt.
+An enabled threshold can notify the first time a fresh report for its connection shows the
+condition crossed. Unchanged crossings are suppressed across app restarts. A fresh report for
+that connection showing the condition clear rearms the threshold. Missing or older data kept
+after a refresh does not trigger or rearm notifications. Changing a rule or disabling/re-enabling
+it while it remains crossed does not replay the notification. Crossings seen while muted or
+denied are not queued for later delivery. Provider errors alone do not trigger these
+notifications. Delivery is best effort: a failed attempt can be lost, and overlapping
+background/foreground work can repeat an attempt.
 
 Notification history follows the accepted connection. An unchanged credential, routine refresh,
 or sign-in that identifies the same account keeps its history, including after a restart or
 label edit. An accepted replacement with different account evidence starts separate history.
 Changing a pasted key or session token also starts separate local history: WardPulse cannot
 tell whether different opaque credentials mean another organization or a key rotation for
-the same one. That connection's first observed crossed condition can therefore notify without
-an earlier clear report. Cancelling or failing a reconnect does not adopt replacement history.
+the same one. That connection can therefore notify when its first fresh report shows the
+condition crossed, even without an earlier clear report. Cancelling or failing a reconnect does
+not adopt replacement history.
 
 Older saved notification history may lack enough evidence to associate it with an accepted
 connection. Each such condition can become eligible on its first qualified crossed observation;

@@ -25,11 +25,10 @@ import 'package:ward_pulse_phone/sync/watch_sync_service.dart';
 import 'package:ward_pulse_phone/widget/phone_widget_navigation.dart';
 import 'package:ward_pulse_phone/widget/phone_widget_sync.dart';
 
+const _connection = 'anthropic.plan';
 const _rules = AlertThresholdPreferences(
   connections: {
-    'anthropic.plan': ConnectionAlertThresholds(
-      plan: AlertPercentThreshold(at: 80),
-    ),
+    _connection: ConnectionAlertThresholds(plan: AlertPercentThreshold(at: 80)),
   },
 );
 
@@ -39,7 +38,7 @@ DashboardSnapshot _source(double used) {
   final account = ProviderSnapshot(
     accountId: 'notification-integration-account',
     provider: 'claude',
-    connection: 'anthropic.plan',
+    connection: _connection,
     status: ProviderStatus.ok,
     today: empty.todayTotal,
     week: empty.weekTotal,
@@ -67,10 +66,12 @@ DashboardSnapshot _source(double used) {
       ),
     ],
   );
-  return DashboardSnapshot.fromJson({
-    ...empty.toJson(),
-    'accounts': [account.toJson()],
-  });
+  return empty
+      .withAccounts([account])
+      .withReportingOutcomes(
+        const [],
+        freshAlertConnections: const {_connection},
+      );
 }
 
 void main() {
@@ -173,13 +174,6 @@ void main() {
         await tester.pump();
       }
 
-      // An empty queued delivery awaits the app's earlier unawaited alert work;
-      // it supplies no observations, bookkeeping, eligibility or posting effects.
-      Future<void> drainAlerts() => AlertNotificationDelivery(
-        preferences: alertChoice,
-        conditions: markers,
-        notifier: alerts,
-      ).sync(DashboardSnapshot.empty());
       Future<void> publish(double used) async {
         wake.done = Completer<void>();
         repository.snapshot = _source(used);
@@ -187,7 +181,7 @@ void main() {
             .widget<SettingsScreen>(find.byType(SettingsScreen))
             .onRefresh();
         await wake.done.future;
-        await drainAlerts();
+        await AlertNotificationDelivery.waitForPending();
         await tester.pumpAndSettle();
       }
 
@@ -264,7 +258,7 @@ void main() {
         );
         await tester.pumpAndSettle();
         await wake.done.future;
-        await drainAlerts();
+        await AlertNotificationDelivery.waitForPending();
         await tester.tap(find.text('Settings'));
         await tester.pumpAndSettle();
         await barrier(
@@ -412,7 +406,7 @@ void main() {
           try {
             await tester.pumpWidget(const SizedBox());
             await tester.pumpAndSettle();
-            await drainAlerts();
+            await AlertNotificationDelivery.waitForPending();
           } finally {
             await removeOwned();
           }
@@ -600,11 +594,6 @@ void _grantedSound(IntegrationTestWidgetsFlutterBinding binding) {
         await tester.pump();
       }
 
-      Future<void> drainAlerts() => AlertNotificationDelivery(
-        preferences: alertChoice,
-        conditions: markers,
-        notifier: alerts,
-      ).sync(DashboardSnapshot.empty());
       Future<void> publish(double used, Duration cutoff) async {
         before(cutoff, 'Prepare $used');
         await unchangedPolicy();
@@ -625,7 +614,7 @@ void _grantedSound(IntegrationTestWidgetsFlutterBinding binding) {
         // Never time out and abandon delivery. Unsettled work cannot produce
         // COMPLETE, even when the framework backstop has already failed.
         await pendingWake;
-        await drainAlerts();
+        await AlertNotificationDelivery.waitForPending();
         await tester.pumpAndSettle();
       }
 
@@ -781,7 +770,7 @@ void _grantedSound(IntegrationTestWidgetsFlutterBinding binding) {
         );
         await tester.pumpAndSettle();
         await pendingWake;
-        await drainAlerts();
+        await AlertNotificationDelivery.waitForPending();
         await tester.tap(find.text('Settings'));
         await tester.pumpAndSettle();
         counts(0, 0);
@@ -872,7 +861,7 @@ void _grantedSound(IntegrationTestWidgetsFlutterBinding binding) {
               if (pendingRefresh != null) pendingRefresh!,
               if (pendingWake != null) pendingWake!,
               if (android.answer != null) android.answer!.then<void>((_) {}),
-              drainAlerts(),
+              AlertNotificationDelivery.waitForPending(),
             ]);
           }
         } finally {

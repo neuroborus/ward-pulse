@@ -14,6 +14,13 @@ import 'provider_status_color.dart';
 import 'provider_status_severity.dart';
 import 'status_pill.dart';
 
+String _formatDashboardTime(BuildContext context, DateTime value) {
+  final local = value.toLocal();
+  final date = MaterialLocalizations.of(context).formatShortMonthDay(local);
+  final time = TimeOfDay.fromDateTime(local).format(context);
+  return '$date, $time';
+}
+
 /// What the app bar summarizes: the sections a tap can scroll to, never a
 /// status computed over something the screen does not show
 /// (PHONE_DASHBOARD_DESIGN.md).
@@ -431,9 +438,14 @@ class AllowanceSummaryCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
     final colors = Theme.of(context).colorScheme;
-    // Plan bars follow Wear/WFF: fill = remaining capacity (full bar = unused).
+    // Plan and available-balance bars show remaining capacity.
     final progress = switch (allowance.source) {
       AllowanceSource.plan => allowance.remainingFraction,
+      AllowanceSource.purchased when monthlyExtraUsage =>
+        allowance.usedFraction,
+      AllowanceSource.purchased when allowance.unlimited => null,
+      AllowanceSource.purchased when allowance.remaining != null =>
+        allowance.remainingFraction,
       AllowanceSource.purchased => allowance.usedFraction,
     };
     final headline = switch (allowance.source) {
@@ -453,9 +465,12 @@ class AllowanceSummaryCard extends StatelessWidget {
       _ when monthlyExtraUsage =>
         'Monthly cap: ${allowance.limit?.label ?? 'Unavailable'}',
       AllowanceSource.plan when allowance.resetsAt != null =>
-        'Resets ${formatLocal(allowance.resetsAt!)}',
+        'Resets ${_formatDashboardTime(context, allowance.resetsAt!)}',
       AllowanceSource.plan => 'Reset time unavailable',
       AllowanceSource.purchased when allowance.unlimited => 'No balance limit',
+      AllowanceSource.purchased
+          when allowance.remaining == null && allowance.usedPercent != null =>
+        'Reported usage',
       AllowanceSource.purchased => 'Available balance',
     };
 
@@ -529,7 +544,7 @@ class _SyncHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
-    final updatedAt = formatLocal(snapshot.generatedAt);
+    final updatedAt = _formatDashboardTime(context, snapshot.generatedAt);
     final syncIssue = snapshot.syncIssue;
 
     return Column(
@@ -1164,7 +1179,7 @@ class _SourceExpenseBlock extends StatelessWidget {
                   Tooltip(
                     message: formatUtc(asOf),
                     child: Text(
-                      'As of ${formatLocal(asOf)}',
+                      'As of ${_formatDashboardTime(context, asOf)}',
                       style: textTheme.bodySmall,
                     ),
                   )

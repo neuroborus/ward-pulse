@@ -125,6 +125,104 @@ void main() {
     readInterval: () async => const Duration(minutes: 5),
   );
 
+  for (final replaceOnReselection in [false, true]) {
+    test(
+      'only the fresh sibling posts when a cache row wins ${replaceOnReselection ? 'reselection' : 'initial selection'}',
+      () async {
+        const primary = 'openai.platform';
+        const sibling = 'anthropic.platform';
+        await credentials('writer', primary).write('synthetic-primary');
+        await credentials('writer', sibling).write('synthetic-sibling');
+        await bridge.invoke('test', 'setClock', {
+          'value': nextAt.millisecondsSinceEpoch,
+        });
+        final replacement = owned(
+          'writer',
+          primary,
+          (_) async => _snapshot('openai', primary, nextAt, 95).toJsonString(),
+        );
+        final platform = ObservingCachePlatform(bridge.platform('reader'));
+        var pairedReads = 0;
+        if (replaceOnReselection) {
+          platform.beforeInvoke = (method, arguments) async {
+            if (method == 'readSnapshot' &&
+                arguments['forSelection'] == true &&
+                ++pairedReads == 2) {
+              await replacement.load();
+            }
+          };
+        } else {
+          await replacement.load();
+        }
+        final loaded =
+            await owned(
+              'reader',
+              primary,
+              (_) async =>
+                  _snapshot(
+                    'openai',
+                    primary,
+                    replaceOnReselection ? nextAt : firstAt,
+                    90,
+                  ).toJsonString(),
+              cachePlatform: platform,
+              fallback: owned(
+                'sibling',
+                sibling,
+                (_) async =>
+                    _snapshot('claude', sibling, nextAt, 90).toJsonString(),
+              ),
+            ).load();
+        expect(loaded.accounts, hasLength(2));
+        expect(
+          loaded.accounts
+              .singleWhere((account) => account.connection == primary)
+              .today
+              .spent
+              ?.minorUnits,
+          95,
+        );
+        expect(
+          loaded.reportingOutcomes
+              .singleWhere(
+                (outcome) => outcome.connection.storageKey == primary,
+              )
+              .category,
+          ReportingOutcomeCategory.success,
+        );
+
+        const threshold = ConnectionAlertThresholds(
+          today: AlertPercentThreshold(at: 80),
+          budget: ConnectionBudget(today: 100),
+        );
+        final evaluated = applyUserAlertSettings(
+          loaded,
+          const AlertThresholdPreferences(
+            connections: {primary: threshold, sibling: threshold},
+          ),
+        );
+        expect(evaluated.alertConditions.map((condition) => condition.state), [
+          AlertConditionState.crossed,
+          AlertConditionState.crossed,
+        ]);
+        final notifier = _HistoryAlertNotifier();
+        final markers = SecureAlertConditionStore(storage: secure);
+        await AlertNotificationDelivery(
+          preferences: const DefaultAlertNotificationPreferenceStore(),
+          conditions: markers,
+          notifier: notifier,
+        ).sync(evaluated, freshConnections: loaded.freshAlertConnections);
+        expect(loaded.freshAlertConnections, {sibling});
+        expect(notifier.posts.single.connection, sibling);
+        final primaryKey =
+            evaluated.alertConditions
+                .singleWhere((condition) => condition.key.connection == primary)
+                .key;
+        expect(await markers.read(primaryKey), isFalse);
+      },
+    );
+  }
+
   test(
     'a positive mode reply delivered after ABA cannot seed the RAM fallback',
     () async {
@@ -243,6 +341,7 @@ void main() {
       Future<int> Function() usage, {
       ConnectionCachePlatform? observed,
       DashboardRepository fallback = const NoProvidersDashboardRepository(),
+      bool includeOtherPool = true,
     }) {
       final platform = observed ?? bridge.platform(owner);
       return buildLiveProviderStack(
@@ -257,7 +356,12 @@ void main() {
           ),
         },
         cursorSessionClient: CursorPlanClient(
-          http: ProviderReportingHttp(transport: _CursorUsageTransport(usage)),
+          http: ProviderReportingHttp(
+            transport: _CursorUsageTransport(
+              usage,
+              includeOtherPool: includeOtherPool,
+            ),
+          ),
         ),
         clock: () => now,
         logger: const _SilentLogger(),
@@ -293,6 +397,56 @@ void main() {
       'Connection changed during refresh.',
     );
 
+    test(
+      'a fresh exhausted Cursor pool can alert with incomplete recovery',
+      () async {
+        final key = cursorId.storageKey;
+        await store(
+          bridge.platform('writer'),
+        ).writeSecret(cursorId, 'synthetic-session');
+        await setClock(firstAt);
+        final rules = AlertThresholdPreferences(
+          connections: {
+            key: const ConnectionAlertThresholds(
+              plan: AlertPercentThreshold(at: 80),
+            ),
+          },
+        );
+        final notifier = _HistoryAlertNotifier();
+        Future<AlertCondition> observe(String owner, int used) async {
+          final loaded =
+              await cursor(
+                owner,
+                () async => used,
+                includeOtherPool: false,
+              ).load();
+          final account = loaded.accounts.single;
+          expect(
+            account.allowances.single.recoveryRequirements?.complete,
+            isFalse,
+          );
+          if (used == 100) expect(account.status, ProviderStatus.rateLimited);
+          final evaluated = applyUserAlertSettings(loaded, rules);
+          await AlertNotificationDelivery(
+            preferences: const DefaultAlertNotificationPreferenceStore(),
+            conditions: SecureAlertConditionStore(storage: secure),
+            notifier: notifier,
+          ).sync(evaluated, freshConnections: loaded.freshAlertConnections);
+          return evaluated.alertConditions.single;
+        }
+
+        final first = await observe('first', 100);
+        expect(first.state, AlertConditionState.crossed);
+        expect(notifier.posts, [first.key]);
+        await bridge.invoke('test', 'restart', {});
+        await observe('restarted', 100);
+        expect(notifier.posts, [first.key]);
+        expect((await observe('clear', 20)).state, AlertConditionState.clear);
+        await observe('crossed-again', 100);
+        expect(notifier.posts, [first.key, first.key]);
+      },
+    );
+
     test('an equal-time write retires a confirmed aggregate', () async {
       await store(
         bridge.platform('seed'),
@@ -301,6 +455,7 @@ void main() {
       final older = cursor('older', () async => 40);
       final original = await older.load();
       expect(cursorUsage(original), 40);
+      expect(original.freshAlertConnections, {cursorId.storageKey});
       expect(await older.isSnapshotCurrent(original), isTrue);
 
       final newer = cursor('newer', () async => 70);
@@ -366,6 +521,10 @@ void main() {
 
           final selected = (await pending).value;
           expect(cursorUsage(selected), replacementAfterRead == null ? 70 : 90);
+          expect(
+            selected.freshAlertConnections,
+            replacementAfterRead == null ? {key} : isEmpty,
+          );
           expect(selected.generatedAt, equalAt);
           expect(await older.isSnapshotCurrent(selected), isTrue);
           expect(selectionReads, replacementAfterRead == 2 ? 3 : 2);
@@ -2987,11 +3146,13 @@ void main() {
         final notifier = _HistoryAlertNotifier();
         final delivery = alerts(notifier);
         Future<DashboardSnapshot> observe(String engine) async {
-          final snapshot = applyUserAlertSettings(
-            await codexHistory(engine, transport).load(),
-            planRules,
+          final loaded = await codexHistory(engine, transport).load();
+          final snapshot = applyUserAlertSettings(loaded, planRules);
+          await delivery.sync(
+            snapshot,
+            freshConnections: loaded.freshAlertConnections,
+            alertThresholds: planRules,
           );
-          await delivery.sync(snapshot, alertThresholds: planRules);
           return snapshot;
         }
 
@@ -3038,11 +3199,11 @@ void main() {
         // A delayed clear cannot rearm the replacement's condition.
         await persisted.write(oldKey, false);
         await bridge.invoke('test', 'restart', {});
+        final restarted =
+            await codexHistory('threshold-restarted', transport).load();
         await alerts(notifier).sync(
-          applyUserAlertSettings(
-            await codexHistory('threshold-restarted', transport).load(),
-            planRules,
-          ),
+          applyUserAlertSettings(restarted, planRules),
+          freshConnections: restarted.freshAlertConnections,
         );
         expect(notifier.posts, hasLength(2));
         expect(await persisted.read(newKey), isTrue);
@@ -3059,11 +3220,13 @@ void main() {
         final notifier = _HistoryAlertNotifier();
         final delivery = alerts(notifier);
         Future<DashboardSnapshot> observe(String engine) async {
-          final snapshot = applyUserAlertSettings(
-            await reportingHistory(engine, transport).load(),
-            reportingRules,
+          final loaded = await reportingHistory(engine, transport).load();
+          final snapshot = applyUserAlertSettings(loaded, reportingRules);
+          await delivery.sync(
+            snapshot,
+            freshConnections: loaded.freshAlertConnections,
+            alertThresholds: reportingRules,
           );
-          await delivery.sync(snapshot, alertThresholds: reportingRules);
           return snapshot;
         }
 
@@ -3252,24 +3415,24 @@ void main() {
         final store = SecureRecoveryWatchlistStore(storage: secure);
         expect(await store.read(), hasLength(1));
         transport.used = 90;
-        final qualified = applyUserAlertSettings(
-          await codexHistory('legacy', transport).load(),
-          planRules,
-        );
+        final loaded = await codexHistory('legacy', transport).load();
+        final freshConnections = loaded.freshAlertConnections;
+        expect(freshConnections, {ProviderConnections.codexPlan.storageKey});
+        final qualified = applyUserAlertSettings(loaded, planRules);
+        final qualifiedKey = qualified.alertConditions.single.key;
         final legacyKey = AlertConditionKey.fromJson({
-          ...qualified.alertConditions.single.key.toJson(),
+          ...qualifiedKey.toJson(),
           'historyOwner': null,
         });
         final conditions = SecureAlertConditionStore(storage: secure);
         await conditions.write(legacyKey, true);
         final alertNotifier = _HistoryAlertNotifier();
-        await alerts(alertNotifier).sync(qualified);
-        expect(alertNotifier.posts, hasLength(1));
+        await alerts(
+          alertNotifier,
+        ).sync(qualified, freshConnections: freshConnections);
+        expect(alertNotifier.posts, [qualifiedKey]);
         expect(await conditions.read(legacyKey), isTrue);
-        expect(
-          await conditions.read(qualified.alertConditions.single.key),
-          isTrue,
-        );
+        expect(await conditions.read(qualifiedKey), isTrue);
         transport.used = 100;
         await recover(await codexHistory('legacy', transport).load(), notifier);
         transport.used = 20;
@@ -4077,6 +4240,7 @@ void main() {
     expect(seed.accounts.single.buckets.single.requests, 4);
     final evaluatedSeed = applyUserAlertSettings(seed, rules);
     expect(evaluatedSeed.alerts, hasLength(3));
+    expect(seed.freshAlertConnections, {id});
     expect((await billedCache.capture()).snapshot?.generatedAt, firstAt);
 
     final result = await live(partialTransport).load();
@@ -4092,6 +4256,7 @@ void main() {
     expect(outcome.source, ReportingOutcomeSource.live);
     expect(outcome.freshness, ReportingOutcomeFreshness.current);
     expect(outcome.credentialVersion?.values, version.values);
+    expect(result.freshAlertConnections, isEmpty);
 
     final evaluated = applyUserAlertSettings(result, rules);
     final account = evaluated.accounts.single;
@@ -5745,6 +5910,7 @@ void main() {
       expect(recovered.generatedAt, nextAt);
       expect(recovered.todayTotal.spent?.minorUnits, 350);
       expect(recovered.connectionVersions.length, 2);
+      expect(recovered.freshAlertConnections, {'openai.platform'});
       expect(
         applyUserAlertSettings(
           recovered,
@@ -6396,8 +6562,9 @@ final class _EmptyReportingTransport with BufferedReportingTestTransport {
 }
 
 final class _CursorUsageTransport implements ProviderHttpTransport {
-  const _CursorUsageTransport(this.usage);
+  const _CursorUsageTransport(this.usage, {this.includeOtherPool = true});
   final Future<int> Function() usage;
+  final bool includeOtherPool;
 
   @override
   Future<ProviderHttpResponse> get(
@@ -6415,7 +6582,7 @@ final class _CursorUsageTransport implements ProviderHttpTransport {
           'plan': {
             'enabled': true,
             'autoPercentUsed': await usage(),
-            'apiPercentUsed': 20,
+            if (includeOtherPool) 'apiPercentUsed': 20,
           },
         },
       }),

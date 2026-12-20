@@ -77,7 +77,7 @@ Android phone, Wear OS, and Watch Face Format.
 | Kotlin Gradle Plugin | 2.3.20 | Flutter Android host activity |
 | Wear Gradle Wrapper | 9.6.1 | Native Wear app build |
 | Wear Android Gradle Plugin | 9.3.0 | Native Wear app build |
-| WFF validator | 1.7.0 | WFF v2 schema validation |
+| WFF validator | 1.7.1 | WFF v2 schema validation |
 | Wear Kotlin Compose plugin | 2.3.21 | Compose compiler; Kotlin compilation is built into AGP |
 | Compose BOM | 2026.06.00 | Wear Compose runtime baseline |
 | Compose for Wear OS | 1.6.2 | Material 3 UI and preview tooling |
@@ -866,12 +866,12 @@ are also canonical inputs to the [bundled Push APK](#watch-face-push-builds). Se
 | Android Gradle Plugin | 9.3.0 | Shared Android build plugin |
 | Gradle | 9.6.1 | Checked-in wrapper version |
 
-The legacy build needs no Push runtime library. `just validate-watchface`
-downloads the official validator 1.7.0 once from GitHub asset `800984124`, checks
-SHA-256 `6ef308dbc306a9187b5b1f4997a662eb57e26ac3650cebbf2ab583cd38bb609e`, and caches it
-under `${XDG_CACHE_HOME:-$HOME/.cache}/wardpulse/`.
-Upstream assets can be removed or replaced; the explicit asset/checksum pair pins content
-without guaranteeing availability. Validate, build, and lint locally with:
+The legacy build needs no Push runtime library. `just validate-watchface` checks the canonical
+WFF XML with Google's validator 1.7.1. `validate.sh` uses a verified cached JAR or fetches it
+from Google's official `release` on GitHub. The gate fails if a download's SHA-256 differs
+from the script's pinned checksum or the WFF file is invalid. See the
+[validator README](../tools/validate-watchface/README.md#watch-face-validation).
+Validate, build, and lint locally with:
 
 ```sh
 just validate-watchface
@@ -989,7 +989,7 @@ bundled face through the ordinary graph:
 ./gradlew :app:assembleDebug
 ```
 
-`wardpulsePushVersionCode` defaults to 6 and accepts a positive Android integer. Keep the
+`wardpulsePushVersionCode` defaults to 7 and accepts a positive Android integer. Keep the
 Push package and certificate identical for N/N+1 development builds. This input belongs to
 the independent Push package; it does not set the Wear host version. The adaptive
 compatibility allocation used phone 3/Wear 4/legacy 2/Push 5, all versionName 0.1.0;
@@ -1004,8 +1004,8 @@ separate settled retention. The later full recipe advanced to actual Push5 befor
 leaving failed preservation and the ordinary UI witness gap. The recorded current host is
 Wear4/asset5. Current operations must retain actual Push5 and freshly verify installed
 identities; the historical 4→5 witness authorizes no code 6, replay, downgrade, reset or
-invented button success. The 0.1.1 source Push default 6 does not by itself authorize
-installing it on the recorded host. Later retained-Push selection/rendering is separate
+invented button success. The source Push default does not by itself authorize installing it
+on the recorded host. Later retained-Push selection/rendering is separate
 HOST work; bundled installation proves no explicit update or activation.
 Follow the [2026-10-30 qualification](product/RELEASE_CHECKLIST.md#guarded-integration-allocation-2026-10-30);
 never rebuild a synthetic old baseline, downgrade, reinstall or reset. Follow the central [release version scheme](product/RELEASE_CHECKLIST.md#release-versions)
@@ -1091,8 +1091,8 @@ These produce separate phone and Wear AABs for `app.wardpulse` and a legacy WFF 
 `app.wardpulse.watchface`. Each requires the existing ignored root `key.properties` through
 `wardpulseRequireReleaseKey`. Phone includes the Android Rust build. Wear additionally
 requires separate Push release configuration; its ordinary graph signs and validates the
-Push APK, then embeds the exact APK/token pair. The independent Push default has been
-6 since the 2026-12-01 local 0.1.1 preparation, which published nothing. Do not bypass
+Push APK, then embeds the exact APK/token pair. The local 0.1.2 preparation advances
+the independent Push default to 7. Do not bypass
 the guards or override build-name/build-number to conceal source versions.
 
 Follow [local signed-RC acceptance](product/RELEASE_CHECKLIST.md#local-signed-rc) for fresh

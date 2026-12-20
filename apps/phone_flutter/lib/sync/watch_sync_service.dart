@@ -381,7 +381,7 @@ class WatchDashboardSummaryPayload {
               // Disambiguate multi-provider Usage rows on Wear (no schema bump).
               'label': '${account.providerLabel} · ${allowance.label}',
               'usedPercent': allowance.usedPercent,
-              'remaining': _quantityToJson(allowance.remaining),
+              'remaining': watchRemaining(allowance.remaining)?.toJson(),
               if (allowance.unlimited) 'unlimited': true,
               'resetsAt': allowance.resetsAt?.toUtc().toIso8601String(),
               'status': allowance.status.wireName,
@@ -403,7 +403,7 @@ class WatchDashboardSummaryPayload {
         for (final ring in rings) ...[
           if (ring.contributor case final contributor?) contributor,
           if (providerFromRingId(ring.id) case final provider?)
-            if (watchRingCreditContributor(snapshot, provider)
+            if (_watchRingCreditContributor(snapshot, provider)
                 case final contributor?)
               contributor,
         ],
@@ -500,10 +500,20 @@ Map<String, Object?>? _moneyToJson(Money? money) {
   return {'minorUnits': money.minorUnits, 'currency': money.currency};
 }
 
-Map<String, Object?>? _quantityToJson(Quantity? quantity) {
-  if (quantity == null) {
-    return null;
+/// Mirrors Wear's first admissible purchased credit balance for a ring.
+SurfaceDataContributor? _watchRingCreditContributor(
+  DashboardSnapshot snapshot,
+  String provider,
+) {
+  for (final account in snapshot.accounts) {
+    if (account.provider != provider) continue;
+    for (final allowance in account.allowances) {
+      if (allowance.source == AllowanceSource.purchased &&
+          !allowance.unlimited &&
+          watchRemaining(allowance.remaining)?.unit == 'credits') {
+        return (account: account, status: allowance.status);
+      }
+    }
   }
-
-  return {'value': quantity.value, 'unit': quantity.unit};
+  return null;
 }

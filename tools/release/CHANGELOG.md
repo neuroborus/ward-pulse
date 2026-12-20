@@ -1,5 +1,12 @@
 # @wardpulse/app
 
+## 0.1.2
+
+### Patch Changes
+
+- Keep watch updates working when Cursor Plan reports a negative remaining balance, including when cached readings are reused. Use fresh reports to trigger or rearm budget and usage notifications, including when a failed refresh leaves earlier readings visible. Keep the existing connection when WardPulse closes normally before a replacement sign-in finishes. Show dates and times on the Dashboard in an easier-to-read local format. Keep Demo readings consistent across refreshes and launches during the same reporting day so you can compare the Dashboard, home widget and watch. Reports can change when a new period starts.
+- Warn when a shorter period’s budget exceeds a longer period’s budget, and limit new or edited budgets to 1,000,000,000.00 in the reporting currency. Evaluate budget alerts at the exact spending threshold. Show the last included date in usage history and show the share left in available-balance bars when the total is known.
+
 ## 0.1.1
 
 ### Patch Changes

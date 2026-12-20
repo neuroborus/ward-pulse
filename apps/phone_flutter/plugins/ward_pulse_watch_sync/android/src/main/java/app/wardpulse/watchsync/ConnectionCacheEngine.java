@@ -38,6 +38,8 @@ public final class ConnectionCacheEngine {
     private final Backend backend;
     private final LongSupplier clock;
     private final Map<String, Lease> leases = new HashMap<>();
+    // The setup lease ends before completion, but the reconnect still has an owner.
+    private final Map<String, PendingReconnect> pendingReconnects = new HashMap<>();
     private final Map<String, ArrayDeque<Pending>> queues = new HashMap<>();
     private final Set<String> fenced = new HashSet<>();
     private final Map<String, Map<String, String>> failedCommitPriorState = new HashMap<>();
@@ -454,6 +456,8 @@ public final class ConnectionCacheEngine {
             }
             throw new IllegalStateException("Credential lifecycle storage failed.");
         }
+        PendingReconnect reconnect = pendingReconnects.get(connection);
+        if (reconnect != null && !reconnect.matches(state)) pendingReconnects.remove(connection);
         ClockOrder order = clockOrders.get(connection);
         if (order != null && !same(state, order.version, false)) clockOrders.remove(connection);
     }
@@ -908,7 +912,10 @@ public final class ConnectionCacheEngine {
                 retire(state, state.get("slot")); retire(state, legacyKey(connection));
                 barrier(state, "pending"); state.remove("slot"); state.remove("identity"); removeBackup(state);
                 lease.slot = "wardpulse.connection." + connection + "." + unique();
-                retire(state, lease.slot); state.put("pendingSlot", lease.slot); persist(connection, state); fenced.remove(connection); failedCommitPriorState.remove(connection);
+                retire(state, lease.slot); state.put("pendingSlot", lease.slot);
+                persist(connection, state);
+                pendingReconnects.put(connection, new PendingReconnect(pending.owner, state));
+                fenced.remove(connection); failedCommitPriorState.remove(connection);
             } else if (pendingAction) {
                 if (!matches) throw new IllegalStateException("Reconnect superseded.");
                 if ("cancel".equals(pending.action)) {
@@ -918,6 +925,9 @@ public final class ConnectionCacheEngine {
                     pending.success.accept(answer); next(connection); return;
                 }
                 lease.slot = state.get("pendingSlot");
+                // A completion can resume a pending slot persisted before process restart.
+                if (lease.slot != null && !pendingReconnects.containsKey(connection))
+                    pendingReconnects.put(connection, new PendingReconnect(pending.owner, state));
             } else if (retireClaudePlan) {
                 boolean alreadyRetired = "true".equals(state.get("claudePlanRetired"));
                 if (!alreadyRetired) {
@@ -949,10 +959,7 @@ public final class ConnectionCacheEngine {
             if (!validBackup(state, connection)) answer.remove("backupKey");
             answer.put("accepted", true); answer.put("lease", lease.ticket);
             List<String> cleanup = retired(state);
-            cleanup.removeIf(slot -> slot.equals(state.get("slot")) || slot.equals(state.get("previousSlot"))
-                || slot.equals(lease.slot) || slot.equals(state.get("previousBackupKey")) || abandonedSlots.contains(slot)
-                || (slot.equals(state.get("backupKey")) && validBackup(state, connection))
-                || (slot.equals(legacyKey(connection)) && ("legacy".equals(state.get("mode")) || "migration".equals(state.get("mode")) || "legacy".equals(state.get("previousMode")))));
+            cleanup.removeIf(slot -> protectedFromCleanup(lease, state, slot));
             answer.put("cleanupSlots", cleanup);
             if (lease.slot != null) answer.put("writeSlot", lease.slot);
             pending.success.accept(answer);
@@ -1040,14 +1047,19 @@ public final class ConnectionCacheEngine {
         state.forEach((key, value) -> all.put(prefix + key, value));
         if (!commit(all)) throw new IllegalStateException("Cleanup storage failed.");
     }
+    private boolean protectedFromCleanup(Lease lease, Map<String, String> state, String slot) {
+        return slot.equals(state.get("slot")) || slot.equals(state.get("previousSlot"))
+            || slot.equals(state.get("pendingSlot")) || slot.equals(lease.slot)
+            || slot.equals(state.get("previousBackupKey")) || abandonedSlots.contains(slot)
+            || (slot.equals(state.get("backupKey")) && validBackup(state, lease.connection))
+            || (slot.equals(legacyKey(lease.connection)) && ("legacy".equals(state.get("mode"))
+                || "migration".equals(state.get("mode")) || "legacy".equals(state.get("previousMode"))));
+    }
     public synchronized boolean acknowledgeCleanup(String owner, String connection, String ticket, List<String> cleaned) {
         Lease lease = lease(owner, connection, ticket);
         Map<String, String> state = state(connection);
         List<String> slots = retired(state);
-        slots.removeIf(slot -> cleaned.contains(slot) && !slot.equals(state.get("slot"))
-            && !slot.equals(state.get("previousSlot")) && !slot.equals(lease.slot) && !slot.equals(state.get("previousBackupKey")) && !abandonedSlots.contains(slot)
-            && !(slot.equals(state.get("backupKey")) && validBackup(state, connection))
-            && !(slot.equals(legacyKey(connection)) && ("legacy".equals(state.get("mode")) || "migration".equals(state.get("mode")) || "legacy".equals(state.get("previousMode")))));
+        slots.removeIf(slot -> cleaned.contains(slot) && !protectedFromCleanup(lease, state, slot));
         state.put("retired", joinSlots(slots));
         Map<String, String> all = new LinkedHashMap<>(readAll());
         all.put(connection + ".retired", state.get("retired"));
@@ -1250,12 +1262,27 @@ public final class ConnectionCacheEngine {
             if (lease.owner.equals(owner)) releaseFetch(owner, connection, lease.ticket);
         }
         for (ArrayDeque<Pending> queue : queues.values()) queue.removeIf(pending -> pending.owner.equals(owner));
-        for (String connection : new ArrayList<>(leases.keySet())) {
+        for (String connection : CONNECTIONS) {
             Lease lease = leases.get(connection);
-            if (!lease.owner.equals(owner)) continue;
-            if (lease.slot != null) abandonedSlots.add(lease.slot);
-            // Deletion is already durable when the lease is granted.
-            if (!Arrays.asList("read", "delete", "rejectDelete", "retireClaudePlan").contains(lease.action)) {
+            PendingReconnect reconnect = pendingReconnects.get(connection);
+            boolean ownsLease = lease != null && lease.owner.equals(owner);
+            boolean reconnectLease = reconnect != null && lease != null && reconnect.slot.equals(lease.slot);
+            boolean abandonReconnect = reconnect != null
+                && (reconnect.owner.equals(owner) || (ownsLease && reconnectLease));
+            if (abandonReconnect) {
+                // The setup lease may be gone, or another owner may still hold the queue.
+                try {
+                    Map<String, String> state = state(connection);
+                    if (reconnect.matches(state)) {
+                        // An older cleanup acknowledgement may have removed this reference.
+                        retire(state, reconnect.slot);
+                        restoreCancelled(state);
+                        persist(connection, state);
+                        fenced.remove(connection);
+                        failedCommitPriorState.remove(connection);
+                    }
+                } catch (Exception ignored) { fenced.add(connection); }
+            } else if (ownsLease && "refresh".equals(lease.action)) {
                 try {
                     Map<String, String> state = state(connection);
                     retire(state, state.get("slot")); barrier(state, "pending");
@@ -1263,7 +1290,10 @@ public final class ConnectionCacheEngine {
                     state.remove("previousSlot"); state.remove("previousIdentity"); state.remove("previousMode"); state.remove("pendingSlot"); persist(connection, state);
                 } catch (Exception ignored) { fenced.add(connection); }
             }
-            releaseCredentialLease(lease);
+            if (ownsLease || (abandonReconnect && reconnectLease)) {
+                if (lease.slot != null) abandonedSlots.add(lease.slot);
+                releaseCredentialLease(lease);
+            }
         }
     }
     public synchronized boolean valid(String connection, Map<String, String> expected) {
@@ -1425,7 +1455,9 @@ public final class ConnectionCacheEngine {
         // Payload persistence is best effort and must not fence valid credentials.
         if (!commitSnapshot(connection, state, era != null)) return writeResult("storageFailure", minimumEra);
         if (era == null) observeLegacyTimestamp(connection, state, generatedAt);
-        return writeResult("stored", minimumEra);
+        Map<String, Object> result = writeResult("stored", minimumEra);
+        result.put("rowId", snapshotRowId(state));
+        return result;
     }
     private static Map<String, Object> writeResult(String status, Long minimumEra) {
         Map<String, Object> result = new LinkedHashMap<>();
@@ -1644,6 +1676,17 @@ public final class ConnectionCacheEngine {
         final WidgetTicket authority;
         long sequence;
         WidgetDelivery(WidgetTicket authority, long sequence) { this.authority = authority; this.sequence = sequence; }
+    }
+    private static final class PendingReconnect {
+        final String owner, slot, generation, revision;
+        PendingReconnect(String owner, Map<String, String> state) {
+            this.owner = owner; slot = state.get("pendingSlot");
+            generation = state.get("generation"); revision = state.get("revision");
+        }
+        boolean matches(Map<String, String> state) {
+            return "pending".equals(state.get("mode")) && slot.equals(state.get("pendingSlot"))
+                && generation.equals(state.get("generation")) && revision.equals(state.get("revision"));
+        }
     }
     private static final class Lease {
         final String owner, connection, ticket, action, fetchTicket;

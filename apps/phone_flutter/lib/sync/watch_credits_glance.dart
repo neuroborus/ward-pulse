@@ -44,12 +44,12 @@ WatchCreditsGlance? resolveWatchCreditsGlance(DashboardSnapshot snapshot) {
           contributors: [(account: account, status: allowance.status)],
         );
       }
-      final remaining = allowance.remaining;
+      final remaining = watchRemaining(allowance.remaining);
       if (remaining == null) {
         continue;
       }
       final value = double.tryParse(remaining.value);
-      if (value == null || !value.isFinite || value < 0) {
+      if (value == null || !value.isFinite) {
         continue;
       }
       if (unit != null && unit != remaining.unit) {
@@ -76,23 +76,17 @@ WatchCreditsGlance? resolveWatchCreditsGlance(DashboardSnapshot snapshot) {
   );
 }
 
-/// Mirrors Wear's first eligible purchased allowance for a rendered ring.
-/// Unlike the widget sum, this channel also displays zero and unparsed values.
-SurfaceDataContributor? watchRingCreditContributor(
-  DashboardSnapshot snapshot,
-  String provider,
-) {
-  for (final account in snapshot.accounts) {
-    if (account.provider != provider) continue;
-    for (final allowance in account.allowances) {
-      if (allowance.source == AllowanceSource.purchased &&
-          !allowance.unlimited &&
-          allowance.remaining?.unit == 'credits') {
-        return (account: account, status: allowance.status);
-      }
-    }
+final _watchQuantityValue = RegExp(r'^[0-9]+(?:\.[0-9]+)?$');
+
+/// Retained snapshots can predate provider normalization. The watch wire
+/// contract allows null for an unavailable balance.
+Quantity? watchRemaining(Quantity? quantity) {
+  if (quantity == null ||
+      (quantity.unit != 'tokens' && quantity.unit != 'credits') ||
+      !_watchQuantityValue.hasMatch(quantity.value)) {
+    return null;
   }
-  return null;
+  return quantity;
 }
 
 /// Schema `creditsGlance.text` maxLength is 12.

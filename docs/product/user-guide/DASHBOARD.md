@@ -41,8 +41,10 @@ Remaining percentages do not set the Dashboard order. The
 - **Cursor Models** uses a blue plan fill; **Other Models** uses teal. These colors identify
   the plan pools. The provider header identifies the family; status marks show each pool's
   state.
-- **Purchased** allowance bars track the amount **used**. Their headline can show a remaining
-  balance, **Unlimited**, a percent used, or **Balance unavailable**, depending on the report.
+- **Purchased** allowance cards can show an **Available balance**, **Unlimited**, a percent
+  used, or **Balance unavailable**, depending on the report. The available-balance bar shows
+  the share left when it is known. A balance with an unknown share appears as a number.
+  Bars for percentage used and monthly extra usage show the share used.
 - Read the units beside credits or purchased balances. A credit count is not a dollar amount.
 - A plan window can include a reset time. **Reset time unavailable** means WardPulse does not
   have that time; it does not mean the window never resets.
@@ -111,9 +113,13 @@ reporting rows have the same saved **Label**. Check that title before editing.
 1. On a supported reporting row, such as **OpenAI → Platform reporting**, tap the
    **piggy-bank icon** to open **Budget limits**.
 2. Enter limits for the listed periods, such as **Today**, **Week** or **Month**, in the
-   connection's reporting currency, for example **25.00**. Amounts must be at least
-   **0.01**, with up to two decimal places.
+   connection's reporting currency, for example **25.00**. New or changed amounts must be
+   from **0.01** to **1,000,000,000.00**, with up to two decimal places.
 3. Leave a period empty for no limit, then tap **Save**.
+
+If a shorter period's limit exceeds a longer period's limit, WardPulse shows a warning.
+You can still save the limits. An existing limit above the maximum stays saved until you
+edit or clear that amount.
 
 **Cancel** discards an unsaved budget draft.
 

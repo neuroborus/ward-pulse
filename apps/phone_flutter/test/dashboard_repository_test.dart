@@ -436,6 +436,77 @@ void main() {
     expect(meters.where((id) => id.startsWith('claude-')), isEmpty);
   });
 
+  test(
+    'the production Demo keeps readings across repositories and refreshes',
+    () async {
+      final firstAnchor = DateTime.utc(2026, 12, 19, 0, 30);
+      final secondAnchor = DateTime.utc(2026, 12, 19, 2, 30);
+      var now = firstAnchor;
+      final firstRepository = DemoDashboardRepository.product(clock: () => now);
+      final first = await firstRepository.load();
+      final second =
+          await DemoDashboardRepository.product(
+            clock: () => secondAnchor,
+          ).load();
+
+      ProviderSnapshot cursorTeam(DashboardSnapshot sample) =>
+          sample.accounts.singleWhere(
+            (account) =>
+                account.connection ==
+                ProviderConnections.cursorPlatform.storageKey,
+          );
+
+      for (final (sample, anchor) in [
+        (first, firstAnchor),
+        (second, secondAnchor),
+      ]) {
+        final cursor = cursorTeam(sample);
+        expect(sample.generatedAt, anchor);
+        expect(cursor.lastSuccessfulSyncAt, anchor);
+        expect(cursor.today.spent?.label, 'USD 0.20');
+        expect(cursor.today.limit?.minorUnits, greaterThan(0));
+        expect(cursor.today.usedPercent, greaterThan(0));
+        expect(sample.overallStatus, ProviderStatus.warning);
+        expect(
+          sample.accounts.map((account) => account.status),
+          isNot(contains(ProviderStatus.stale)),
+        );
+      }
+
+      List<Object> readings(DashboardSnapshot sample) => [
+        for (final account in sample.accounts)
+          [
+            account.connection,
+            for (final budget in [account.today, account.week, account.month])
+              budget.toJson(),
+            for (final allowance in account.allowances)
+              allowance.toJson()..remove('resetsAt'),
+          ],
+      ];
+      expect(readings(second), readings(first));
+
+      now = secondAnchor;
+      expect(await firstRepository.load(), same(first));
+      firstRepository.invalidate();
+      expect((await firstRepository.load()).toJson(), second.toJson());
+
+      final midnight =
+          await DemoDashboardRepository.product(
+            clock: () => DateTime.utc(2026, 12, 19),
+          ).load();
+      final newDay = cursorTeam(midnight).today;
+      expect(newDay.spent, isNull);
+      expect(newDay.limit, isNull);
+      expect(newDay.usedPercent, isNull);
+
+      now = DateTime.utc(2027, 1, 1, 0, 30);
+      firstRepository.invalidate();
+      final nextMonth = await firstRepository.load();
+      expect(nextMonth.generatedAt, now);
+      expect(cursorTeam(nextMonth).month.spent?.label, 'USD 0.20');
+    },
+  );
+
   test('does not double-count cached input tokens', () {
     final bucket = UsageBucket(
       startAt: DateTime.utc(2026, 7, 19),

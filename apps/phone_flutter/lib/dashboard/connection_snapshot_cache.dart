@@ -74,7 +74,8 @@ final class ConnectionCacheRecord {
 
 enum SnapshotWriteStatus { stored, older, storageFailure, superseded }
 
-typedef SnapshotWriteResult = ({SnapshotWriteStatus status, int? minimumEra});
+typedef SnapshotWriteResult =
+    ({SnapshotWriteStatus status, int? minimumEra, String? rowId});
 
 /// The native state [snapshot]'s selection depends on, as `validAll`
 /// arguments: each connection's credential version and cache ordering. A
@@ -430,6 +431,7 @@ final class ConnectionSnapshotCache {
         return (
           status: SnapshotWriteStatus.values.byName(reply['status'] as String),
           minimumEra: reply['minimumEra'] as int?,
+          rowId: reply['rowId'] as String?,
         );
       }
       return (
@@ -438,10 +440,15 @@ final class ConnectionSnapshotCache {
                 ? SnapshotWriteStatus.stored
                 : SnapshotWriteStatus.older,
         minimumEra: null,
+        rowId: null,
       );
     } catch (_) {
       /* A live response remains usable when payload persistence fails. */
-      return (status: SnapshotWriteStatus.storageFailure, minimumEra: null);
+      return (
+        status: SnapshotWriteStatus.storageFailure,
+        minimumEra: null,
+        rowId: null,
+      );
     }
   }
 

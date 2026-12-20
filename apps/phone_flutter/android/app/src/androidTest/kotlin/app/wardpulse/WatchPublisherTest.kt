@@ -21,6 +21,7 @@ import junit.framework.Assert.assertFalse
 import junit.framework.Assert.assertNotNull
 import junit.framework.Assert.assertNull
 import junit.framework.Assert.assertTrue
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -95,6 +96,82 @@ class WatchPublisherTest : InstrumentationTestCase() {
         onMain { transport.complete(0) }
         assertTrue(restarted.watchSummaryAcknowledged(second.sequence))
         assertEquals(second.sequence + 1, restarted.reserveWatchSummary(store.lastSequence()))
+    }
+
+    fun testStartupRepairsRetainedAllowancesForReplayAndHeldComparison() {
+        val modes = MapBackend()
+        val engine = process(modes)
+        val install = engine.initializeMode(false)["installId"] as String
+        val sequence = claimed(engine)
+        val quantities = listOf(
+            """{"value":"-2.50","unit":"credits"}""",
+            """{"value":"-0.00","unit":"credits"}""",
+            """{"value":"1","unit":"unknown"}""",
+            """{"value":"12.50","unit":"tokens"}""",
+            """{"value":"0","unit":"credits"}""",
+            "null",
+        )
+        val retained = WatchPublication(
+            sequence = sequence,
+            installId = install,
+            generation = 0L,
+            payload = allowanceBody(9, quantities).toString(),
+            summary = allowanceBody(10, quantities)
+                .put("installId", install).put("generation", 0L).put("sequence", sequence).toString(),
+            selection = """{"versions":{}}""",
+        )
+        assertTrue(store.write(retained))
+
+        val restarted = restart(modes)
+        onMain { publisher.reconcile(context) }
+        instrumentation.waitForIdleSync()
+        val effective = transport.items().single()
+        assertEquals(retained, effective.copy(payload = retained.payload, summary = retained.summary))
+        val projections = listOf(
+            retained.payload to effective.payload,
+            retained.summary!! to effective.summary!!,
+        )
+        for ((original, sent) in projections) {
+            val expected = JSONObject(original)
+            val allowances = expected.getJSONArray("allowances")
+            for (index in 0..2) allowances.getJSONObject(index).put("remaining", JSONObject.NULL)
+            assertEquals(expected.toString(), sent)
+        }
+        assertEquals(retained, store.read())
+        assertFalse(restarted.watchSummaryAcknowledged(sequence))
+        onMain { transport.complete(0) }
+        assertTrue(restarted.watchSummaryAcknowledged(sequence))
+
+        // The repaired item is current. An orphaned put of the original bytes still needs repair.
+        assertEquals(sequence, ownerReply(effective)!!.getLong("sequence"))
+        instrumentation.waitForIdleSync()
+        assertEquals(1, transport.reads())
+        assertEquals(listOf(effective), transport.items())
+        transport.overwriteHeld(WatchHeldItem(retained.payload, retained.summary))
+        assertEquals(sequence, ownerReply()!!.getLong("sequence"))
+        instrumentation.waitForIdleSync()
+        assertEquals(listOf(effective, effective), transport.items())
+        onMain { transport.complete(1) }
+        assertTrue(restarted.watchSummaryAcknowledged(sequence))
+    }
+
+    fun testStartupKeepsValidLegacyOnlyPublicationBytes() {
+        val modes = MapBackend()
+        val retained = WatchPublication(
+            sequence = 7L,
+            installId = null,
+            generation = null,
+            payload = allowanceBody(9, listOf("""{"value":"0","unit":"credits"}""")).toString(2),
+            summary = null,
+        )
+        assertTrue(store.write(retained))
+
+        val restarted = restart(modes)
+        onMain { publisher.reconcile(context) }
+        instrumentation.waitForIdleSync()
+        assertEquals(listOf(retained), transport.items())
+        onMain { transport.complete(0) }
+        assertTrue(restarted.watchSummaryAcknowledged(retained.sequence))
     }
 
     fun testStartupAfterAModeCommitReconstructsTheCurrentGenerationEmptyItem() {
@@ -765,6 +842,41 @@ class WatchPublisherTest : InstrumentationTestCase() {
             summary = """{"label":"$label","sequence":$sequence}""",
         )
 
+    private fun allowanceBody(version: Int, quantities: List<String>): JSONObject {
+        fun budget(period: String) = JSONObject(
+            """{
+                "period":"$period", "spent":null, "limit":null, "remaining":null,
+                "usedPercent":null, "projectedTotal":null, "status":"unknown"
+            }""",
+        )
+        val allowances = JSONArray()
+        quantities.forEachIndexed { index, quantity ->
+            allowances.put(
+                JSONObject(
+                    """{
+                        "source":"purchased", "label":"Balance $index", "usedPercent":40,
+                        "remaining":$quantity, "resetsAt":null, "status":"ok"
+                    }""",
+                ),
+            )
+        }
+        return JSONObject()
+            .put("schemaVersion", version)
+            .put("dataMode", "live")
+            .put("generatedAt", "2026-07-25T12:00:00Z")
+            .put("overallStatus", "ok")
+            .put("manualRefreshAllowed", true)
+            .put("manualRefreshAvailableAt", JSONObject.NULL)
+            .put("rings", JSONArray())
+            .put("creditsGlance", JSONObject.NULL)
+            .put("today", budget("today"))
+            .put("week", budget("week"))
+            .put("allowances", allowances)
+            .put("providers", JSONArray())
+            .put("alerts", JSONArray())
+            .put("isStale", false)
+    }
+
     private fun <T> onMain(action: () -> T): T {
         val value = AtomicReference<Any?>()
         val failure = AtomicReference<Throwable?>()
@@ -800,6 +912,7 @@ class WatchPublisherTest : InstrumentationTestCase() {
 
         fun items(): List<WatchPublication> = synchronized(puts) { puts.map { it.first } }
         fun reads(): Int = synchronized(puts) { reads }
+        fun overwriteHeld(item: WatchHeldItem) = synchronized(puts) { held = item }
 
         fun complete(index: Int, error: Exception? = null) {
             val done = synchronized(puts) {

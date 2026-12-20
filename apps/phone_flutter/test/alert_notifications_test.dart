@@ -15,16 +15,18 @@ import 'package:ward_pulse_phone/providers/connection_lifecycle.dart';
 
 import 'connection_cache_test_support.dart';
 
+const _planConnection = 'anthropic.plan';
+const _freshPlan = {_planConnection};
 const _key = AlertConditionKey(
   provider: 'claude',
   accountId: 'private-account-a',
-  connection: 'anthropic.plan',
+  connection: _planConnection,
   target: AllowanceAlertTarget(source: AllowanceSource.plan, id: 'window-a'),
 );
 const _other = AlertConditionKey(
   provider: 'claude',
   accountId: 'private-account-a',
-  connection: 'anthropic.plan',
+  connection: _planConnection,
   target: BudgetAlertTarget(period: AlertBudgetPeriod.today),
 );
 const _crossed = AlertCondition.crossed(
@@ -66,10 +68,18 @@ void main() {
         CredentialVersion({}),
         DateTime.utc(2026, 11, 6),
       );
-      await delivery.sync(_snapshot([_clear]), poll: poll);
+      await delivery.sync(
+        _snapshot([_clear]),
+        freshConnections: _freshPlan,
+        poll: poll,
+      );
       expect(conditions.values[_key], isTrue);
       conditions.values.clear();
-      await delivery.sync(_snapshot([_crossed]), poll: poll);
+      await delivery.sync(
+        _snapshot([_crossed]),
+        freshConnections: _freshPlan,
+        poll: poll,
+      );
       expect(conditions.writes, 0);
       expect(notifier.posts, isEmpty);
       const fresh = AlertConditionKey(
@@ -89,11 +99,12 @@ void main() {
             ),
           ),
         ]),
+        freshConnections: {fresh.connection},
         poll: poll,
       );
       expect(notifier.posts, [fresh]);
       expect(conditions.values.containsKey(_key), isFalse);
-      await delivery.sync(_snapshot([_crossed]));
+      await delivery.sync(_snapshot([_crossed]), freshConnections: _freshPlan);
       expect(conditions.values[_key], isTrue);
       expect(notifier.posts, [fresh, _key]);
     },
@@ -313,11 +324,18 @@ void main() {
         conditions: store,
         notifier: notifier,
       );
-      await delivery().sync(_snapshot([_clear]));
-      await delivery().sync(_snapshot([_crossed]));
-      await delivery().sync(_snapshot([_crossed, _unknown]));
+      await delivery().sync(_snapshot([_clear]), freshConnections: _freshPlan);
+      await delivery().sync(
+        _snapshot([_crossed]),
+        freshConnections: _freshPlan,
+      );
+      await delivery().sync(
+        _snapshot([_crossed, _unknown]),
+        freshConnections: _freshPlan,
+      );
       await delivery().sync(
         _snapshot([]),
+        freshConnections: _freshPlan,
       ); // Disabled/missing observations retain history.
       await delivery().sync(
         _snapshot([
@@ -326,10 +344,16 @@ void main() {
             alert: AlertSummary(severity: 'warning', message: 'Renamed window'),
           ),
         ]),
+        freshConnections: _freshPlan,
       ); // Rule/label edits retain the same structural identity.
       expect(notifier.posts, [_key]);
-      await delivery().sync(_snapshot([_clear]));
-      await delivery().sync(_snapshot([_crossed]));
+      await delivery().sync(_snapshot([_clear]), freshConnections: const {});
+      expect(store.values[_key], isTrue);
+      await delivery().sync(_snapshot([_clear]), freshConnections: _freshPlan);
+      await delivery().sync(
+        _snapshot([_crossed]),
+        freshConnections: _freshPlan,
+      );
       expect(notifier.posts, [_key, _key]);
       expect(notifier.titles, everyElement('Claude · Plan window'));
       expect(notifier.bodies, everyElement(alertNotificationBody));
@@ -365,6 +389,7 @@ void main() {
             {'severity': 'error', 'message': 'Provider unavailable'},
           ],
         }),
+        freshConnections: _freshPlan,
       );
       expect(store.reads, 0);
       expect(store.writes, 0);
@@ -462,7 +487,11 @@ void main() {
       preferences: preferences,
       conditions: _Conditions(),
       notifier: notifier,
-    ).sync(_snapshot([_crossed]), alertThresholds: rules);
+    ).sync(
+      _snapshot([_crossed]),
+      freshConnections: _freshPlan,
+      alertThresholds: rules,
+    );
     expect(rules.connections[_key.connection]!.plan.at, 90);
     expect(notifier.bodies, ['Reached your alert threshold: 20% left.']);
   });
@@ -582,7 +611,11 @@ void main() {
       preferences: _Preferences(),
       conditions: _Conditions(),
       notifier: notifier,
-    ).sync(applied, alertThresholds: rules);
+    ).sync(
+      applied,
+      freshConnections: const {'anthropic.platform'},
+      alertThresholds: rules,
+    );
     expect(notifier.titles, ['Anthropic · Monthly budget']);
 
     // A legacy sibling is no explicit owner of a platform budget.
@@ -617,16 +650,16 @@ void main() {
         conditions: _Conditions(),
         notifier: notifier,
       );
-      await delivery.sync(_snapshot([_crossed]));
+      await delivery.sync(_snapshot([_crossed]), freshConnections: _freshPlan);
       expect(notifier.posts, isEmpty);
       preferences
         ..enabled = true
         ..failRead = false;
       notifier.allowed = true;
-      await delivery.sync(_snapshot([_crossed]));
+      await delivery.sync(_snapshot([_crossed]), freshConnections: _freshPlan);
       expect(notifier.posts, isEmpty);
-      await delivery.sync(_snapshot([_clear]));
-      await delivery.sync(_snapshot([_crossed]));
+      await delivery.sync(_snapshot([_clear]), freshConnections: _freshPlan);
+      await delivery.sync(_snapshot([_crossed]), freshConnections: _freshPlan);
       expect(notifier.posts, [_key]);
       expect(notifier.asked, 0);
     });
@@ -648,11 +681,17 @@ void main() {
           key: _other,
           alert: AlertSummary(severity: 'warning', message: 'Same copy'),
         );
-        await delivery.sync(_snapshot([_crossed, second]));
+        await delivery.sync(
+          _snapshot([_crossed, second]),
+          freshConnections: _freshPlan,
+        );
         expect(notifier.posts, [_other]);
         store.failReads.clear();
         store.failWrites.clear();
-        await delivery.sync(_snapshot([_crossed, second]));
+        await delivery.sync(
+          _snapshot([_crossed, second]),
+          freshConnections: _freshPlan,
+        );
         expect(notifier.posts, [_other, _key]);
       },
     );
@@ -665,12 +704,12 @@ void main() {
       conditions: _Conditions(),
       notifier: notifier,
     );
-    await delivery.sync(_snapshot([_crossed]));
+    await delivery.sync(_snapshot([_crossed]), freshConnections: _freshPlan);
     notifier.failPost = false;
-    await delivery.sync(_snapshot([_crossed]));
+    await delivery.sync(_snapshot([_crossed]), freshConnections: _freshPlan);
     expect(notifier.posts, isEmpty);
-    await delivery.sync(_snapshot([_clear]));
-    await delivery.sync(_snapshot([_crossed]));
+    await delivery.sync(_snapshot([_clear]), freshConnections: _freshPlan);
+    await delivery.sync(_snapshot([_crossed]), freshConnections: _freshPlan);
     expect(notifier.posts, [_key]);
   });
 
@@ -684,8 +723,8 @@ void main() {
     );
     final mock = await MemoryDataModeAuthority(mode: DataMode.mock).begin();
     await mock.run(() async {
-      await delivery.sync(_snapshot([_clear]));
-      await delivery.sync(_snapshot([_crossed]));
+      await delivery.sync(_snapshot([_clear]), freshConnections: _freshPlan);
+      await delivery.sync(_snapshot([_crossed]), freshConnections: _freshPlan);
     });
     expect(store.reads, 0);
     expect(store.writes, 0);
@@ -703,7 +742,11 @@ void main() {
         preferences: _Preferences(),
         conditions: store,
         notifier: notifier,
-      ).sync(_snapshot([_crossed]), isCurrent: () async => current);
+      ).sync(
+        _snapshot([_crossed]),
+        freshConnections: _freshPlan,
+        isCurrent: () async => current,
+      );
       expect(store.values, isEmpty);
       expect(notifier.posts, isEmpty);
     },
@@ -729,7 +772,11 @@ void main() {
           preferences: preferences,
           conditions: store,
           notifier: notifier,
-        ).sync(_snapshot([_crossed]), isCurrent: () async => current);
+        ).sync(
+          _snapshot([_crossed]),
+          freshConnections: _freshPlan,
+          isCurrent: () async => current,
+        );
         expect(store.values[_key], isTrue);
         expect(notifier.posts, isEmpty);
       }
@@ -758,7 +805,11 @@ void main() {
           preferences: preferences,
           conditions: store,
           notifier: notifier,
-        ).sync(_snapshot([_crossed]), isCurrent: () async => ownsReport),
+        ).sync(
+          _snapshot([_crossed]),
+          freshConnections: _freshPlan,
+          isCurrent: () async => ownsReport,
+        ),
       );
       try {
         await entered.future;
@@ -794,6 +845,7 @@ void main() {
         final syncing = gate.operation().run(
           () => delivery.sync(
             _snapshot([effect == 'clear' ? _clear : _crossed]),
+            freshConnections: _freshPlan,
             isCurrent: () async => ownsReport,
           ),
         );
@@ -829,9 +881,15 @@ void main() {
       conditions: store,
       notifier: notifier,
     );
-    final first = delivery().sync(_snapshot([_crossed]));
+    final first = delivery().sync(
+      _snapshot([_crossed]),
+      freshConnections: _freshPlan,
+    );
     await entered.future;
-    final second = delivery().sync(_snapshot([_crossed]));
+    final second = delivery().sync(
+      _snapshot([_crossed]),
+      freshConnections: _freshPlan,
+    );
     release.complete();
     await Future.wait([first, second]);
     expect(notifier.posts, [_key]);
@@ -859,18 +917,25 @@ void main() {
       conditions: store,
       notifier: notifier,
     );
-    final first = delivery().sync(_snapshot([_crossed]));
+    final first = delivery().sync(
+      _snapshot([_crossed]),
+      freshConnections: _freshPlan,
+    );
     Future<void>? second;
     Future<void>? third;
     var thirdStarted = false;
     try {
       await crossingEntered.future;
-      second = delivery().sync(_snapshot([_clear]));
+      second = delivery().sync(
+        _snapshot([_clear]),
+        freshConnections: _freshPlan,
+      );
       releaseCrossing.complete();
       await first;
       await clearEntered.future;
       third = delivery().sync(
         _snapshot([_crossed]),
+        freshConnections: _freshPlan,
         isAccepted: () {
           thirdStarted = true;
           return true;
@@ -905,7 +970,11 @@ void main() {
         preferences: preferences,
         conditions: _Conditions(),
         notifier: notifier,
-      ).sync(_snapshot([_crossed]), isAccepted: () => accepted);
+      ).sync(
+        _snapshot([_crossed]),
+        freshConnections: _freshPlan,
+        isAccepted: () => accepted,
+      );
       expect(notifier.posts, isEmpty);
     },
   );

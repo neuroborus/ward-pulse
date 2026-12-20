@@ -77,18 +77,18 @@ tests, and the same Rust bytes passed 192 Rust tests. The synthetic Android API 
 on a large real Cursor Team ledger remains pending. GitHub inspection found no `v0.1.1` tag
 or release. Play upload history requires a separate check before publication.
 
-The current 0.1.1 source versions are:
+The locally prepared `0.1.2` source uses these versions.
 
 | Artifact | Package | versionName | versionCode | Source |
 | --- | --- | --- | --- | --- |
-| Phone AAB | `app.wardpulse` | `0.1.1` | `5` | `version` in [pubspec.yaml](../../apps/phone_flutter/pubspec.yaml) (`0.1.1+5`) |
-| Wear host AAB | `app.wardpulse` | `0.1.1` | `6` | `defaultConfig` in [Wear build.gradle.kts](../../apps/wear_android/app/build.gradle.kts) |
-| Legacy WFF AAB | `app.wardpulse.watchface` | `0.1.1` | `3` | `defaultConfig` in [WFF build.gradle.kts](../../apps/watchface_wff/build.gradle.kts) |
-| Bundled Push APK | `app.wardpulse.watchfacepush.main` | `0.1.1` | `6` | `pushVersionCode` / `defaultConfig` in [Push build.gradle.kts](../../apps/wear_android/watchface_push/build.gradle.kts) |
+| Phone AAB | `app.wardpulse` | `0.1.2` | `7` | `version` in [pubspec.yaml](../../apps/phone_flutter/pubspec.yaml) (`0.1.2+7`) |
+| Wear host AAB | `app.wardpulse` | `0.1.2` | `8` | `defaultConfig` in [Wear build.gradle.kts](../../apps/wear_android/app/build.gradle.kts) |
+| Legacy WFF AAB | `app.wardpulse.watchface` | `0.1.2` | `4` | `defaultConfig` in [WFF build.gradle.kts](../../apps/watchface_wff/build.gradle.kts) |
+| Bundled Push APK | `app.wardpulse.watchfacepush.main` | `0.1.2` | `7` | `pushVersionCode` / `defaultConfig` in [Push build.gradle.kts](../../apps/wear_android/watchface_push/build.gradle.kts) |
 
 Phone and Wear share a package and delivered app-signing identity, but need distinct
 versionCodes. WardPulse allocates coordinated pairs as **odd phone / next even Wear**:
-1/2, then 3/4, 5/6. The paired Wear code is higher by this project convention; Google
+1/2, then 3/4, 5/6 and 7/8. The paired Wear code is higher by this project convention; Google
 requires [unique Wear/form-factor codes](https://developer.android.com/training/wearables/packaging#unique_version_code),
 not this odd/even scheme or a universal ordering across independently managed dedicated
 tracks. A build for only one form factor may leave the other reserved code unused.
@@ -101,7 +101,7 @@ internal positive `versionCode`; see Android's
 [version settings](https://developer.android.com/studio/publish/versioning#version-settings).
 
 Both face packages have independent version histories. Push's positive
-`wardpulsePushVersionCode` input currently defaults to 6. Historical candidate 4 flags and
+`wardpulsePushVersionCode` input currently defaults to 7. Historical candidate 4 flags and
 instrumentation remain unchanged; legacy 1→2 remains independent of the phone 3/Wear 4 pair.
 Preserve the original unobserved Push 1→2 and 2→3 steps and real 3→4 journal; the
 [guarded integration qualification](#guarded-integration-allocation-2026-10-30) owns that

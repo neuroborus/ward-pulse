@@ -3,8 +3,8 @@
 //! The Debug variant backs the phone Settings "Mock data" toggle so debug builds can
 //! exercise Codex / Claude / Cursor / OpenAI UI without live credentials. The product
 //! variant backs the public Demo mode with the sources available in the Play build.
-//! A seed reshuffles utilization so refresh cycles cover healthy, warning, and
-//! rate-limited cases.
+//! Debug refreshes use different seeds to exercise healthy, warning, and rate-limited cases.
+//! The phone uses a fixed seed for the product sample.
 
 use std::error::Error as StdError;
 use std::fmt;
@@ -162,7 +162,10 @@ fn multi_provider_dashboard(
     ];
     // The dated Debug preset omits Cursor Team; the product sample keeps it.
     if anchor.is_none() || matches!(variant, DemoVariant::Product) {
-        accounts.push((cursor_platform_account(anchor)?, ScrambleMode::Budgets));
+        accounts.push((
+            cursor_platform_account(anchor, variant)?,
+            ScrambleMode::Budgets,
+        ));
     }
     let mut accounts: Vec<_> = accounts
         .into_iter()
@@ -545,13 +548,17 @@ const CURSOR_TEAM_CAPTURE: &str = "2026-07-19T12:00:00Z";
 
 fn cursor_platform_account(
     anchor: Option<DemoTime>,
+    variant: DemoVariant,
 ) -> Result<ProviderSnapshot, DebugDemoDashboardError> {
-    cursor_platform_snapshot_from_report_json(&cursor_platform_report(anchor)?)
+    cursor_platform_snapshot_from_report_json(&cursor_platform_report(anchor, variant)?)
         .map(|report| report.provider_snapshot)
         .map_err(|error| DebugDemoDashboardError::Build(error.to_string()))
 }
 
-fn cursor_platform_report(anchor: Option<DemoTime>) -> Result<String, DebugDemoDashboardError> {
+fn cursor_platform_report(
+    anchor: Option<DemoTime>,
+    variant: DemoVariant,
+) -> Result<String, DebugDemoDashboardError> {
     let report = json!({
         "accountId": "cursor-team-demo",
         "generatedAt": CURSOR_TEAM_CAPTURE,
@@ -566,14 +573,18 @@ fn cursor_platform_report(anchor: Option<DemoTime>) -> Result<String, DebugDemoD
     .to_string();
     let report = dated_report(&report, anchor)?;
     match anchor {
-        Some(anchor) => rebase_billing_items(&report, anchor),
+        Some(anchor) => rebase_billing_items(&report, anchor, variant),
         None => Ok(report),
     }
 }
 
-/// Moves the synthetic billing items with the capture time and keeps those inside the
-/// rebased request range, as a live terminal page would; a zero-length range has no pages.
-fn rebase_billing_items(report: &str, anchor: DemoTime) -> Result<String, DebugDemoDashboardError> {
+/// Places Product billing items at UTC day starts so spend is stable within a day.
+/// Debug items keep their offsets from capture. Both use the rebased request range.
+fn rebase_billing_items(
+    report: &str,
+    anchor: DemoTime,
+    variant: DemoVariant,
+) -> Result<String, DebugDemoDashboardError> {
     use DebugDemoDashboardError::InvalidAnchor;
     let build = |error: serde_json::Error| DebugDemoDashboardError::Build(error.to_string());
     let mut report: Value = serde_json::from_str(report).map_err(build)?;
@@ -581,16 +592,22 @@ fn rebase_billing_items(report: &str, anchor: DemoTime) -> Result<String, DebugD
     let original = DemoTime::parse(CURSOR_TEAM_CAPTURE)?;
     let start = report["requestStartMs"].as_i64().ok_or(InvalidAnchor)?;
     let end = report["endExclusiveMs"].as_i64().ok_or(InvalidAnchor)?;
-    let delta = (anchor.0 - original.0) * 1000;
+    let delta = match variant {
+        DemoVariant::Debug => anchor.0 - original.0,
+        DemoVariant::Product => anchor.day_start().0 - original.day_start().0,
+    } * 1000;
     let mut kept = Vec::new();
     for mut item in page["data"].as_array_mut().ok_or(InvalidAnchor)?.drain(..) {
         let (seconds, millis) = item["eventTime"]
             .as_str()
             .and_then(|stamp| stamp.strip_suffix('Z')?.split_once('.'))
             .ok_or(InvalidAnchor)?;
-        let millis = DemoTime::parse(&format!("{seconds}Z"))?.0 * 1000
-            + millis.parse::<i64>().map_err(|_| InvalidAnchor)?
-            + delta;
+        let event = DemoTime::parse(&format!("{seconds}Z"))?;
+        let fraction = millis.parse::<i64>().map_err(|_| InvalidAnchor)?;
+        let millis = match variant {
+            DemoVariant::Debug => event.0 * 1000 + fraction,
+            DemoVariant::Product => event.day_start().0 * 1000,
+        } + delta;
         if (start..end).contains(&millis) {
             let stamp = DemoTime::new(millis.div_euclid(1000))?.stamp();
             item["eventTime"] = json!(format!("{}.{:03}Z", &stamp[..19], millis.rem_euclid(1000)));
@@ -1043,8 +1060,10 @@ mod tests {
             ("2026-06-01T00:00:00Z", vec![], [None; 3]),
         ] {
             let time = DemoTime::parse(anchor).unwrap();
-            let report: Value =
-                serde_json::from_str(&cursor_platform_report(Some(time)).unwrap()).unwrap();
+            let report: Value = serde_json::from_str(
+                &cursor_platform_report(Some(time), DemoVariant::Debug).unwrap(),
+            )
+            .unwrap();
             let mut emitted = Vec::new();
             for page in report["billingItemPages"].as_array().unwrap() {
                 let page: Value = serde_json::from_str(page.as_str().unwrap()).unwrap();
@@ -1059,7 +1078,7 @@ mod tests {
                 );
             }
             assert_eq!(emitted, pages, "{anchor}");
-            let cursor = cursor_platform_account(Some(time)).unwrap();
+            let cursor = cursor_platform_account(Some(time), DemoVariant::Debug).unwrap();
             assert_eq!(
                 cursor.last_successful_sync_at.as_ref().unwrap().as_str(),
                 anchor
@@ -1079,6 +1098,32 @@ mod tests {
                 vec![Some(45), Some(64)]
             );
             assert!(cursor.model_breakdown.is_empty());
+        }
+    }
+
+    #[test]
+    fn product_cursor_billing_uses_utc_day_starts_inside_the_report_window() {
+        for (anchor, expected) in [
+            (
+                "2026-12-19T00:00:00Z",
+                vec!["2026-12-13T00:00:00.000Z", "2026-12-01T00:00:00.000Z"],
+            ),
+            ("2027-01-01T00:30:00Z", vec!["2027-01-01T00:00:00.000Z"; 4]),
+        ] {
+            let time = DemoTime::parse(anchor).unwrap();
+            let report: Value = serde_json::from_str(
+                &cursor_platform_report(Some(time), DemoVariant::Product).unwrap(),
+            )
+            .unwrap();
+            let page: Value =
+                serde_json::from_str(report["billingItemPages"][0].as_str().unwrap()).unwrap();
+            let events: Vec<_> = page["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| item["eventTime"].as_str().unwrap())
+                .collect();
+            assert_eq!(events, expected, "{anchor}");
         }
     }
 

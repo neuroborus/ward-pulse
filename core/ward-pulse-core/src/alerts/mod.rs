@@ -2,11 +2,11 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::budget::calculate_budget_state;
+use crate::budget::{budget_threshold_reached, calculate_budget_state};
 use crate::dashboard::build_dashboard_snapshot;
 use crate::model::{
     Alert, AlertCondition, AlertConditionKey, AlertConditionState, AlertConditionTarget,
-    AlertSeverity, AllowanceSource, AllowanceState, BudgetPeriod, ConnectionKind,
+    AlertSeverity, AllowanceSource, AllowanceState, BudgetPeriod, BudgetState, ConnectionKind,
     DashboardSnapshot, Money, ProviderSnapshot, ProviderStatus, SourceOrigin,
 };
 
@@ -231,7 +231,11 @@ fn raise_crossed_thresholds(
             }
         }
         let threshold = connection.for_allowance(allowance);
-        if crossed(allowance.used_percent, threshold.at) {
+        if threshold
+            .at
+            .and_then(|at| percent_crossed(allowance.used_percent, at))
+            == Some(true)
+        {
             allowance.status = ProviderStatus::worst([allowance.status, ProviderStatus::Warning]);
             window_crossed = true;
         }
@@ -248,7 +252,7 @@ fn raise_crossed_thresholds(
         (&mut account.week, &connection.week),
         (&mut account.month, &connection.month),
     ] {
-        if crossed(state.used_percent, threshold.at) {
+        if threshold.at.and_then(|at| budget_crossed(state, at)) == Some(true) {
             state.status = ProviderStatus::worst([state.status, ProviderStatus::Warning]);
         }
     }
@@ -306,8 +310,8 @@ fn conditions_for_account(
         conditions.extend(condition_for_target(
             account,
             AlertConditionTarget::Budget { period },
-            state.used_percent,
             threshold,
+            |at| budget_crossed(state, at),
             || Alert {
                 severity: AlertSeverity::Warning,
                 message: format!("{budget_label} budget for {label} reached the alert threshold."),
@@ -322,8 +326,8 @@ fn conditions_for_account(
                 source: allowance.source,
                 id: allowance.id.clone(),
             },
-            allowance.used_percent,
             threshold,
+            |at| percent_crossed(allowance.used_percent, at),
             || Alert {
                 severity: AlertSeverity::Warning,
                 message: format!(
@@ -339,16 +343,16 @@ fn conditions_for_account(
 fn condition_for_target(
     account: &ProviderSnapshot,
     target: AlertConditionTarget,
-    used_percent: Option<f64>,
     threshold: &PercentThreshold,
+    evaluate: impl FnOnce(u8) -> Option<bool>,
     emit_alert: impl FnOnce() -> Alert,
 ) -> Option<AlertCondition> {
     let at = threshold.at?;
-    let state = match used_percent {
-        Some(_) if crossed(used_percent, Some(at)) => AlertConditionState::Crossed {
+    let state = match evaluate(at) {
+        Some(true) => AlertConditionState::Crossed {
             alert: emit_alert(),
         },
-        Some(_) => AlertConditionState::Clear,
+        Some(false) => AlertConditionState::Clear,
         None => AlertConditionState::Unknown,
     };
     Some(AlertCondition {
@@ -374,20 +378,24 @@ fn qualified_label(provider_label: &str, label: &str) -> String {
     format!("{provider_label} {label}")
 }
 
-fn crossed(used_percent: Option<f64>, at: Option<u8>) -> bool {
-    match (used_percent, at) {
-        (Some(used), Some(threshold)) => used >= f64::from(threshold),
-        _ => false,
-    }
+fn percent_crossed(used_percent: Option<f64>, at: u8) -> Option<bool> {
+    used_percent.map(|used| used >= f64::from(at))
+}
+
+fn budget_crossed(state: &BudgetState, at: u8) -> Option<bool> {
+    let used = state.used_percent?;
+    Some(
+        budget_threshold_reached(state.spent.as_ref(), state.limit.as_ref(), at)
+            .unwrap_or(used >= f64::from(at)),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::{
-        connection, BudgetPeriod, BudgetState, HistoryOwner, Money, ProviderConnectionId,
-        ProviderKind, ProviderSnapshot, ProviderSource, ProviderStatus, Quantity, QuantityUnit,
-        WatchSummary,
+        connection, BudgetPeriod, HistoryOwner, Money, ProviderConnectionId, ProviderKind,
+        ProviderSnapshot, ProviderSource, ProviderStatus, Quantity, QuantityUnit, WatchSummary,
     };
     use crate::time::DateTimeUtc;
 
@@ -838,6 +846,95 @@ mod tests {
         assert!(applied.alerts[0]
             .message
             .contains("Claude budget for today"));
+    }
+
+    #[test]
+    fn local_budget_thresholds_agree_in_observations_alerts_and_status() {
+        const LARGE_CAP: i64 = 99_999_999_999_999_900;
+        for (limit, at, spent, crossed, status) in [
+            (10_000, 0, 0, true, ProviderStatus::Warning),
+            (10_000, 57, 5_699, false, ProviderStatus::Ok),
+            (10_000, 57, 5_700, true, ProviderStatus::Warning),
+            (10_000, 57, 5_701, true, ProviderStatus::Warning),
+            (
+                LARGE_CAP,
+                100,
+                LARGE_CAP - 1,
+                false,
+                ProviderStatus::Warning,
+            ),
+            (LARGE_CAP, 100, LARGE_CAP, true, ProviderStatus::Error),
+            (LARGE_CAP, 100, LARGE_CAP + 1, true, ProviderStatus::Error),
+        ] {
+            let mut account = claude_account(purchased(0.0));
+            account.today = calculate_budget_state(
+                BudgetPeriod::Today,
+                Some(Money::minor_units(spent, "USD")),
+                None,
+                None,
+            );
+            let settings = AlertSettings {
+                connections: HashMap::from([(
+                    connection::CLAUDE_PLAN.to_string(),
+                    ConnectionAlertThresholds {
+                        today: PercentThreshold { at: Some(at) },
+                        budget: ConnectionBudget {
+                            today: Some(limit),
+                            ..ConnectionBudget::default()
+                        },
+                        ..ConnectionAlertThresholds::default()
+                    },
+                )]),
+            };
+
+            let applied = apply_alert_settings(snapshot_with(account, budget(0.0)), &settings);
+            let scenario = format!("spent {spent} against limit {limit} at {at}%");
+            assert_eq!(applied.accounts[0].today.status, status, "{scenario}");
+            assert_eq!(applied.alert_conditions.len(), 1, "{scenario}");
+            match &applied.alert_conditions[0].state {
+                AlertConditionState::Crossed { alert } if crossed => {
+                    assert_eq!(applied.alerts.as_slice(), std::slice::from_ref(alert));
+                }
+                AlertConditionState::Clear if !crossed => assert!(applied.alerts.is_empty()),
+                state => panic!("unexpected observation {state:?} for {scenario}"),
+            }
+        }
+    }
+
+    #[test]
+    fn supplied_budget_keeps_unknown_usage_and_supports_percentage_fallback() {
+        let mut account = claude_account(purchased(0.0));
+        account.today = BudgetState {
+            used_percent: None,
+            ..budget(80.0)
+        };
+        let mut snapshot = snapshot_with(account, budget(0.0));
+        let settings = AlertSettings {
+            connections: HashMap::from([(
+                connection::CLAUDE_PLAN.to_string(),
+                ConnectionAlertThresholds {
+                    today: PercentThreshold { at: Some(80) },
+                    ..ConnectionAlertThresholds::default()
+                },
+            )]),
+        };
+
+        let conditions = calculate_alert_conditions(&snapshot, &settings);
+        assert_eq!(conditions.len(), 1);
+        assert_eq!(conditions[0].state, AlertConditionState::Unknown);
+        assert!(calculate_alerts(&snapshot, &settings).is_empty());
+
+        snapshot.accounts[0].today = BudgetState {
+            spent: Some(Money::minor_units(10, "EUR")),
+            ..budget(80.0)
+        };
+        let applied = apply_alert_settings(snapshot, &settings);
+        assert_eq!(applied.accounts[0].today.status, ProviderStatus::Warning);
+        assert!(matches!(
+            applied.alert_conditions[0].state,
+            AlertConditionState::Crossed { .. }
+        ));
+        assert_eq!(applied.alerts.len(), 1);
     }
 
     #[test]

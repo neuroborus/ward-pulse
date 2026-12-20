@@ -81,26 +81,10 @@
                                     <Fill color="#eb0b0e0c" />
                                 </Ellipse>
                             </PartDraw>
-                            <PartDraw x="0" y="0" width="52" height="52" alpha="255">
+                            <PartImage x="0" y="0" width="52" height="52" alpha="255">
                                 <Variant mode="AMBIENT" target="alpha" value="140" />
-                                <Arc
-                                    centerX="26"
-                                    centerY="26"
-                                    width="50.5"
-                                    height="50.5"
-                                    startAngle="0"
-                                    endAngle="359.9">
-                                    <Stroke thickness="1.5" color="#fff4fbf8" cap="BUTT">
-                                        <LinearGradient
-                                            startX="26"
-                                            startY="51.25"
-                                            endX="26"
-                                            endY="0.75"
-                                            colors="#aaf4fbf8 #aaf4fbf8 #91f4fbf8 #5af4fbf8 #23f4fbf8 #0af4fbf8"
-                                            positions="0 0.5 0.625 0.75 0.875 1" />
-                                    </Stroke>
-                                </Arc>
-                            </PartDraw>
+                                <Image resource="cell_rim_cell2" />
+                            </PartImage>
                             <Condition>
                                 <Expressions>
                                     <Expression name="convertToCelsius"><![CDATA[[CONFIGURATION.temperatureUnit] == "celsius" && [WEATHER.TEMPERATURE_UNIT] == 2]]></Expression>
@@ -362,41 +346,10 @@
                                     <Fill color="#eb0b0e0c" />
                                 </Ellipse>
                             </PartDraw>
-                            <Group x="0" y="0" width="52" height="52" name="cell3ReadingBorder" alpha="255">
+                            <PartImage x="0" y="0" width="52" height="52" alpha="255">
                                 <Variant mode="AMBIENT" target="alpha" value="140" />
-                                <PartDraw x="0" y="0" width="52" height="52" alpha="255">
-                                    <Arc
-                                        centerX="26"
-                                        centerY="26"
-                                        width="50.5"
-                                        height="50.5"
-                                        startAngle="0"
-                                        endAngle="359.9">
-                                        <Stroke thickness="1.5" color="#fff4fbf8" cap="BUTT">
-                                            <LinearGradient
-                                                startX="13.367991"
-                                                startY="47.863093"
-                                                endX="38.632009"
-                                                endY="4.136907"
-                                                colors="#aaf4fbf8 #aaf4fbf8 #91f4fbf8 #5af4fbf8 #23f4fbf8 #0af4fbf8"
-                                                positions="0 0.5 0.625 0.75 0.875 1" />
-                                        </Stroke>
-                                    </Arc>
-                                </PartDraw>
-                                <PartDraw x="0" y="0" width="52" height="52" renderMode="MASK">
-                                    <Rectangle x="0" y="0" width="52" height="52">
-                                        <Fill color="#ffffffff">
-                                            <LinearGradient
-                                                startX="26"
-                                                startY="0.75"
-                                                endX="26"
-                                                endY="51.25"
-                                                colors="#ffffffff #ffffffff #daffffff #87ffffff #35ffffff #0fffffff"
-                                                positions="0 0.5 0.625 0.75 0.875 1" />
-                                        </Fill>
-                                    </Rectangle>
-                                </PartDraw>
-                            </Group>
+                                <Image resource="cell_rim_cell3" />
+                            </PartImage>
                             <Condition>
                                 <Expressions>
                                     <Expression name="smallText"><![CDATA[false]]></Expression>
@@ -5921,41 +5874,10 @@
                             <Fill color="#ff0b0e0c" />
                         </Ellipse>
                     </PartDraw>
-                    <Group x="0" y="0" width="52" height="52" name="cell1TextBorder" alpha="255">
+                    <PartImage x="0" y="0" width="52" height="52" alpha="255">
                         <Variant mode="AMBIENT" target="alpha" value="140" />
-                        <PartDraw x="0" y="0" width="52" height="52" alpha="255">
-                            <Arc
-                                centerX="26"
-                                centerY="26"
-                                width="50.5"
-                                height="50.5"
-                                startAngle="0"
-                                endAngle="359.9">
-                                <Stroke thickness="1.5" color="#fff4fbf8" cap="BUTT">
-                                    <LinearGradient
-                                        startX="38.632009"
-                                        startY="47.863093"
-                                        endX="13.367991"
-                                        endY="4.136907"
-                                        colors="#aaf4fbf8 #aaf4fbf8 #91f4fbf8 #5af4fbf8 #23f4fbf8 #0af4fbf8"
-                                        positions="0 0.5 0.625 0.75 0.875 1" />
-                                </Stroke>
-                            </Arc>
-                        </PartDraw>
-                        <PartDraw x="0" y="0" width="52" height="52" renderMode="MASK">
-                            <Rectangle x="0" y="0" width="52" height="52">
-                                <Fill color="#ffffffff">
-                                    <LinearGradient
-                                        startX="26"
-                                        startY="0.75"
-                                        endX="26"
-                                        endY="51.25"
-                                        colors="#ffffffff #ffffffff #daffffff #87ffffff #35ffffff #0fffffff"
-                                        positions="0 0.5 0.625 0.75 0.875 1" />
-                                </Fill>
-                            </Rectangle>
-                        </PartDraw>
-                    </Group>
+                        <Image resource="cell_rim_cell1" />
+                    </PartImage>
                     <Condition>
                         <Expressions>
                             <Expression name="smallText"><![CDATA[textLength([COMPLICATION.TEXT]) >= 7]]></Expression>
@@ -6007,41 +5929,10 @@
                             <Fill color="#ff0b0e0c" />
                         </Ellipse>
                     </PartDraw>
-                    <Group x="0" y="0" width="52" height="52" name="cell1RangedBorder" alpha="255">
+                    <PartImage x="0" y="0" width="52" height="52" alpha="255">
                         <Variant mode="AMBIENT" target="alpha" value="140" />
-                        <PartDraw x="0" y="0" width="52" height="52" alpha="255">
-                            <Arc
-                                centerX="26"
-                                centerY="26"
-                                width="50.5"
-                                height="50.5"
-                                startAngle="0"
-                                endAngle="359.9">
-                                <Stroke thickness="1.5" color="#fff4fbf8" cap="BUTT">
-                                    <LinearGradient
-                                        startX="38.632009"
-                                        startY="47.863093"
-                                        endX="13.367991"
-                                        endY="4.136907"
-                                        colors="#aaf4fbf8 #aaf4fbf8 #91f4fbf8 #5af4fbf8 #23f4fbf8 #0af4fbf8"
-                                        positions="0 0.5 0.625 0.75 0.875 1" />
-                                </Stroke>
-                            </Arc>
-                        </PartDraw>
-                        <PartDraw x="0" y="0" width="52" height="52" renderMode="MASK">
-                            <Rectangle x="0" y="0" width="52" height="52">
-                                <Fill color="#ffffffff">
-                                    <LinearGradient
-                                        startX="26"
-                                        startY="0.75"
-                                        endX="26"
-                                        endY="51.25"
-                                        colors="#ffffffff #ffffffff #daffffff #87ffffff #35ffffff #0fffffff"
-                                        positions="0 0.5 0.625 0.75 0.875 1" />
-                                </Fill>
-                            </Rectangle>
-                        </PartDraw>
-                    </Group>
+                        <Image resource="cell_rim_cell1" />
+                    </PartImage>
                     <Condition>
                         <Expressions>
                             <Expression name="hasText"><![CDATA[textLength([COMPLICATION.TEXT]) > 0]]></Expression>
@@ -6112,41 +6003,10 @@
                             <Fill color="#ff0b0e0c" />
                         </Ellipse>
                     </PartDraw>
-                    <Group x="0" y="0" width="52" height="52" name="cell1IconBorder" alpha="255">
+                    <PartImage x="0" y="0" width="52" height="52" alpha="255">
                         <Variant mode="AMBIENT" target="alpha" value="140" />
-                        <PartDraw x="0" y="0" width="52" height="52" alpha="255">
-                            <Arc
-                                centerX="26"
-                                centerY="26"
-                                width="50.5"
-                                height="50.5"
-                                startAngle="0"
-                                endAngle="359.9">
-                                <Stroke thickness="1.5" color="#fff4fbf8" cap="BUTT">
-                                    <LinearGradient
-                                        startX="38.632009"
-                                        startY="47.863093"
-                                        endX="13.367991"
-                                        endY="4.136907"
-                                        colors="#aaf4fbf8 #aaf4fbf8 #91f4fbf8 #5af4fbf8 #23f4fbf8 #0af4fbf8"
-                                        positions="0 0.5 0.625 0.75 0.875 1" />
-                                </Stroke>
-                            </Arc>
-                        </PartDraw>
-                        <PartDraw x="0" y="0" width="52" height="52" renderMode="MASK">
-                            <Rectangle x="0" y="0" width="52" height="52">
-                                <Fill color="#ffffffff">
-                                    <LinearGradient
-                                        startX="26"
-                                        startY="0.75"
-                                        endX="26"
-                                        endY="51.25"
-                                        colors="#ffffffff #ffffffff #daffffff #87ffffff #35ffffff #0fffffff"
-                                        positions="0 0.5 0.625 0.75 0.875 1" />
-                                </Fill>
-                            </Rectangle>
-                        </PartDraw>
-                    </Group>
+                        <Image resource="cell_rim_cell1" />
+                    </PartImage>
                 <Group x="14" y="14" width="24" height="24" name="cell1Tint" alpha="255">
                     <Variant mode="AMBIENT" target="alpha" value="140" />
                     <PartDraw x="0" y="0" width="24" height="24" alpha="255" renderMode="SOURCE">
@@ -6184,26 +6044,10 @@
                             <Fill color="#ff0b0e0c" />
                         </Ellipse>
                     </PartDraw>
-                    <PartDraw x="0" y="0" width="52" height="52" alpha="255">
+                    <PartImage x="0" y="0" width="52" height="52" alpha="255">
                         <Variant mode="AMBIENT" target="alpha" value="140" />
-                        <Arc
-                            centerX="26"
-                            centerY="26"
-                            width="50.5"
-                            height="50.5"
-                            startAngle="0"
-                            endAngle="359.9">
-                            <Stroke thickness="1.5" color="#fff4fbf8" cap="BUTT">
-                                <LinearGradient
-                                    startX="26"
-                                    startY="51.25"
-                                    endX="26"
-                                    endY="0.75"
-                                    colors="#aaf4fbf8 #aaf4fbf8 #91f4fbf8 #5af4fbf8 #23f4fbf8 #0af4fbf8"
-                                    positions="0 0.5 0.625 0.75 0.875 1" />
-                            </Stroke>
-                        </Arc>
-                    </PartDraw>
+                        <Image resource="cell_rim_cell2" />
+                    </PartImage>
                     <Condition>
                         <Expressions>
                             <Expression name="smallText"><![CDATA[textLength([COMPLICATION.TEXT]) >= 7]]></Expression>
@@ -6255,26 +6099,10 @@
                             <Fill color="#ff0b0e0c" />
                         </Ellipse>
                     </PartDraw>
-                    <PartDraw x="0" y="0" width="52" height="52" alpha="255">
+                    <PartImage x="0" y="0" width="52" height="52" alpha="255">
                         <Variant mode="AMBIENT" target="alpha" value="140" />
-                        <Arc
-                            centerX="26"
-                            centerY="26"
-                            width="50.5"
-                            height="50.5"
-                            startAngle="0"
-                            endAngle="359.9">
-                            <Stroke thickness="1.5" color="#fff4fbf8" cap="BUTT">
-                                <LinearGradient
-                                    startX="26"
-                                    startY="51.25"
-                                    endX="26"
-                                    endY="0.75"
-                                    colors="#aaf4fbf8 #aaf4fbf8 #91f4fbf8 #5af4fbf8 #23f4fbf8 #0af4fbf8"
-                                    positions="0 0.5 0.625 0.75 0.875 1" />
-                            </Stroke>
-                        </Arc>
-                    </PartDraw>
+                        <Image resource="cell_rim_cell2" />
+                    </PartImage>
                     <Condition>
                         <Expressions>
                             <Expression name="hasText"><![CDATA[textLength([COMPLICATION.TEXT]) > 0]]></Expression>
@@ -6345,26 +6173,10 @@
                             <Fill color="#ff0b0e0c" />
                         </Ellipse>
                     </PartDraw>
-                    <PartDraw x="0" y="0" width="52" height="52" alpha="255">
+                    <PartImage x="0" y="0" width="52" height="52" alpha="255">
                         <Variant mode="AMBIENT" target="alpha" value="140" />
-                        <Arc
-                            centerX="26"
-                            centerY="26"
-                            width="50.5"
-                            height="50.5"
-                            startAngle="0"
-                            endAngle="359.9">
-                            <Stroke thickness="1.5" color="#fff4fbf8" cap="BUTT">
-                                <LinearGradient
-                                    startX="26"
-                                    startY="51.25"
-                                    endX="26"
-                                    endY="0.75"
-                                    colors="#aaf4fbf8 #aaf4fbf8 #91f4fbf8 #5af4fbf8 #23f4fbf8 #0af4fbf8"
-                                    positions="0 0.5 0.625 0.75 0.875 1" />
-                            </Stroke>
-                        </Arc>
-                    </PartDraw>
+                        <Image resource="cell_rim_cell2" />
+                    </PartImage>
                 <Group x="14" y="14" width="24" height="24" name="cell2Tint" alpha="255">
                     <Variant mode="AMBIENT" target="alpha" value="140" />
                     <PartDraw x="0" y="0" width="24" height="24" alpha="255" renderMode="SOURCE">
@@ -6402,41 +6214,10 @@
                             <Fill color="#ff0b0e0c" />
                         </Ellipse>
                     </PartDraw>
-                    <Group x="0" y="0" width="52" height="52" name="cell3TextBorder" alpha="255">
+                    <PartImage x="0" y="0" width="52" height="52" alpha="255">
                         <Variant mode="AMBIENT" target="alpha" value="140" />
-                        <PartDraw x="0" y="0" width="52" height="52" alpha="255">
-                            <Arc
-                                centerX="26"
-                                centerY="26"
-                                width="50.5"
-                                height="50.5"
-                                startAngle="0"
-                                endAngle="359.9">
-                                <Stroke thickness="1.5" color="#fff4fbf8" cap="BUTT">
-                                    <LinearGradient
-                                        startX="13.367991"
-                                        startY="47.863093"
-                                        endX="38.632009"
-                                        endY="4.136907"
-                                        colors="#aaf4fbf8 #aaf4fbf8 #91f4fbf8 #5af4fbf8 #23f4fbf8 #0af4fbf8"
-                                        positions="0 0.5 0.625 0.75 0.875 1" />
-                                </Stroke>
-                            </Arc>
-                        </PartDraw>
-                        <PartDraw x="0" y="0" width="52" height="52" renderMode="MASK">
-                            <Rectangle x="0" y="0" width="52" height="52">
-                                <Fill color="#ffffffff">
-                                    <LinearGradient
-                                        startX="26"
-                                        startY="0.75"
-                                        endX="26"
-                                        endY="51.25"
-                                        colors="#ffffffff #ffffffff #daffffff #87ffffff #35ffffff #0fffffff"
-                                        positions="0 0.5 0.625 0.75 0.875 1" />
-                                </Fill>
-                            </Rectangle>
-                        </PartDraw>
-                    </Group>
+                        <Image resource="cell_rim_cell3" />
+                    </PartImage>
                     <Condition>
                         <Expressions>
                             <Expression name="smallText"><![CDATA[textLength([COMPLICATION.TEXT]) >= 7]]></Expression>
@@ -6488,41 +6269,10 @@
                             <Fill color="#ff0b0e0c" />
                         </Ellipse>
                     </PartDraw>
-                    <Group x="0" y="0" width="52" height="52" name="cell3RangedBorder" alpha="255">
+                    <PartImage x="0" y="0" width="52" height="52" alpha="255">
                         <Variant mode="AMBIENT" target="alpha" value="140" />
-                        <PartDraw x="0" y="0" width="52" height="52" alpha="255">
-                            <Arc
-                                centerX="26"
-                                centerY="26"
-                                width="50.5"
-                                height="50.5"
-                                startAngle="0"
-                                endAngle="359.9">
-                                <Stroke thickness="1.5" color="#fff4fbf8" cap="BUTT">
-                                    <LinearGradient
-                                        startX="13.367991"
-                                        startY="47.863093"
-                                        endX="38.632009"
-                                        endY="4.136907"
-                                        colors="#aaf4fbf8 #aaf4fbf8 #91f4fbf8 #5af4fbf8 #23f4fbf8 #0af4fbf8"
-                                        positions="0 0.5 0.625 0.75 0.875 1" />
-                                </Stroke>
-                            </Arc>
-                        </PartDraw>
-                        <PartDraw x="0" y="0" width="52" height="52" renderMode="MASK">
-                            <Rectangle x="0" y="0" width="52" height="52">
-                                <Fill color="#ffffffff">
-                                    <LinearGradient
-                                        startX="26"
-                                        startY="0.75"
-                                        endX="26"
-                                        endY="51.25"
-                                        colors="#ffffffff #ffffffff #daffffff #87ffffff #35ffffff #0fffffff"
-                                        positions="0 0.5 0.625 0.75 0.875 1" />
-                                </Fill>
-                            </Rectangle>
-                        </PartDraw>
-                    </Group>
+                        <Image resource="cell_rim_cell3" />
+                    </PartImage>
                     <Condition>
                         <Expressions>
                             <Expression name="hasText"><![CDATA[textLength([COMPLICATION.TEXT]) > 0]]></Expression>
@@ -6593,41 +6343,10 @@
                             <Fill color="#ff0b0e0c" />
                         </Ellipse>
                     </PartDraw>
-                    <Group x="0" y="0" width="52" height="52" name="cell3IconBorder" alpha="255">
+                    <PartImage x="0" y="0" width="52" height="52" alpha="255">
                         <Variant mode="AMBIENT" target="alpha" value="140" />
-                        <PartDraw x="0" y="0" width="52" height="52" alpha="255">
-                            <Arc
-                                centerX="26"
-                                centerY="26"
-                                width="50.5"
-                                height="50.5"
-                                startAngle="0"
-                                endAngle="359.9">
-                                <Stroke thickness="1.5" color="#fff4fbf8" cap="BUTT">
-                                    <LinearGradient
-                                        startX="13.367991"
-                                        startY="47.863093"
-                                        endX="38.632009"
-                                        endY="4.136907"
-                                        colors="#aaf4fbf8 #aaf4fbf8 #91f4fbf8 #5af4fbf8 #23f4fbf8 #0af4fbf8"
-                                        positions="0 0.5 0.625 0.75 0.875 1" />
-                                </Stroke>
-                            </Arc>
-                        </PartDraw>
-                        <PartDraw x="0" y="0" width="52" height="52" renderMode="MASK">
-                            <Rectangle x="0" y="0" width="52" height="52">
-                                <Fill color="#ffffffff">
-                                    <LinearGradient
-                                        startX="26"
-                                        startY="0.75"
-                                        endX="26"
-                                        endY="51.25"
-                                        colors="#ffffffff #ffffffff #daffffff #87ffffff #35ffffff #0fffffff"
-                                        positions="0 0.5 0.625 0.75 0.875 1" />
-                                </Fill>
-                            </Rectangle>
-                        </PartDraw>
-                    </Group>
+                        <Image resource="cell_rim_cell3" />
+                    </PartImage>
                 <Group x="14" y="14" width="24" height="24" name="cell3Tint" alpha="255">
                     <Variant mode="AMBIENT" target="alpha" value="140" />
                     <PartDraw x="0" y="0" width="24" height="24" alpha="255" renderMode="SOURCE">

@@ -429,6 +429,78 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('warns about Week and Month for a two-period source', (
+    tester,
+  ) async {
+    final outcome = await _openBudget(
+      tester,
+      budget: const ConnectionBudget(today: 20000),
+      budgetPeriods: const ['week', 'month'],
+    );
+    await tester.enterText(_field(0), '100');
+    await tester.enterText(_field(1), '50');
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Warning: Week limit exceeds Month limit.'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('Today'), findsNothing);
+
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(outcome.budget?.today, 20000);
+    expect(outcome.budget?.week, 10000);
+    expect(outcome.budget?.month, 5000);
+  });
+
+  testWidgets('updates the Today and Month warning with Week empty', (
+    tester,
+  ) async {
+    await _openBudget(tester);
+    await tester.enterText(_field(1), '');
+    await tester.enterText(_field(0), '35');
+    await tester.pumpAndSettle();
+    final warning = find.text('Warning: Today limit exceeds Month limit.');
+    expect(warning, findsOneWidget);
+    expect(
+      find.textContaining('Warning: Today limit exceeds Week'),
+      findsNothing,
+    );
+
+    await tester.enterText(_field(2), '35');
+    await tester.pumpAndSettle();
+    expect(warning, findsNothing);
+  });
+
+  testWidgets('rejects amounts above the maximum and accepts the maximum', (
+    tester,
+  ) async {
+    final outcome = await _openBudget(tester);
+    await tester.enterText(_field(1), '5');
+    await tester.enterText(_field(2), '1.50');
+    final error = find.descendant(
+      of: _field(0),
+      matching: find.text('Enter at most 1,000,000,000.00'),
+    );
+    for (final amount in ['999999999999999', '1000000000.01']) {
+      await tester.enterText(_field(0), amount);
+      await tester.pumpAndSettle();
+      expect(error, findsOneWidget);
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect(outcome.completed, isFalse);
+    }
+
+    await tester.enterText(_field(0), '1000000000.00');
+    await tester.pumpAndSettle();
+    expect(error, findsNothing);
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(outcome.budget?.today, 100000000000);
+    expect(outcome.budget?.week, 500);
+    expect(outcome.budget?.month, 150);
+  });
+
   for (final entry
       in {
         '25': 2500,
@@ -474,11 +546,65 @@ void main() {
       tester.widget<TextFormField>(_field(1)).controller!.text,
       '90071992547409.93',
     );
+    expect(
+      find.text('Warning: Today limit exceeds Week limit.'),
+      findsOneWidget,
+    );
+    await tester.enterText(_field(2), '25');
+    await tester.pumpAndSettle();
+    for (final warning in [
+      'Warning: Today limit exceeds Week limit.',
+      'Warning: Today limit exceeds Month limit.',
+      'Warning: Week limit exceeds Month limit.',
+    ]) {
+      expect(find.text(warning), findsOneWidget);
+    }
     await tester.tap(find.text('Save'));
     await tester.pumpAndSettle();
     expect(outcome.budget?.today, 9223372036854775807);
     expect(outcome.budget?.week, 9007199254740993);
-    expect(outcome.budget?.month, isNull);
+    expect(outcome.budget?.month, 2500);
+  });
+
+  testWidgets('can replace an existing amount above the maximum', (
+    tester,
+  ) async {
+    final outcome = await _openBudget(
+      tester,
+      budget: const ConnectionBudget(today: 100000000001),
+    );
+    await tester.enterText(_field(0), '1,50');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(outcome.budget?.today, 150);
+  });
+
+  testWidgets('preserves signed legacy limits until replaced', (tester) async {
+    const minAmount = -9223372036854775808;
+    final kept = await _openBudget(
+      tester,
+      budget: const ConnectionBudget(today: minAmount, week: -1),
+    );
+    expect(
+      tester.widget<TextFormField>(_field(0)).controller!.text,
+      '-92233720368547758.08',
+    );
+    expect(tester.widget<TextFormField>(_field(1)).controller!.text, '-0.01');
+
+    await tester.enterText(_field(2), '25');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(kept.budget?.today, minAmount);
+    expect(kept.budget?.week, -1);
+    expect(kept.budget?.month, 2500);
+
+    final replaced = await _openBudget(tester, budget: kept.budget!);
+    await tester.enterText(_field(1), '0.99');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(replaced.budget?.today, minAmount);
+    expect(replaced.budget?.week, 99);
+    expect(replaced.budget?.month, 2500);
   });
 
   testWidgets('empty or whitespace clears only its chosen period', (
@@ -659,6 +785,7 @@ final class _AlertOutcome {
 Future<_BudgetOutcome> _openBudget(
   WidgetTester tester, {
   ConnectionBudget budget = _original,
+  List<String> budgetPeriods = _allPeriods,
 }) async {
   final outcome = _BudgetOutcome();
   await tester.pumpWidget(
@@ -674,7 +801,7 @@ Future<_BudgetOutcome> _openBudget(
                         (_) => ConnectionBudgetDialog(
                           connectionTitle: 'Platform reporting',
                           budget: budget,
-                          budgetPeriods: _allPeriods,
+                          budgetPeriods: budgetPeriods,
                         ),
                   );
                   outcome.completed = true;

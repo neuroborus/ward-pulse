@@ -20,6 +20,7 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.UUID
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 
 /**
@@ -417,8 +418,9 @@ class WatchPublisher(
             val desired = storeFor(context).read() ?: return
             val engine = engineFor(context)
             if (!engine.watchSummaryAcknowledged(desired.sequence)) return
+            val effective = desired.withAdmissibleAllowances()
             transport.readHeld(context) { held ->
-                if (held == WatchHeldItem(desired.payload, desired.summary)) return@readHeld
+                if (held == WatchHeldItem(effective.payload, effective.summary)) return@readHeld
                 engine.reassertWatchSummary(desired.sequence)
                 restartRetries()
                 pump(context)
@@ -478,7 +480,7 @@ class WatchPublisher(
             settle(context, desired.sequence, error)
         }
         try {
-            transport.put(context, desired, sent)
+            transport.put(context, desired.withAdmissibleAllowances(), sent)
         } catch (error: RuntimeException) {
             sent(error)
         }
@@ -558,6 +560,39 @@ class WatchPublisher(
                 }
         }
     }
+}
+
+/** Projects the owned body for replay without rewriting the confirmed record. */
+private fun WatchPublication.withAdmissibleAllowances(): WatchPublication = copy(
+    payload = admissibleAllowanceBody(payload, LEGACY_SCHEMA_VERSION),
+    summary = summary?.let { admissibleAllowanceBody(it, SCHEMA_VERSION) },
+)
+
+/** Older publishers could retain signed quantities that Wear rejects in an ordered summary. */
+private fun admissibleAllowanceBody(encoded: String, schemaVersion: Int): String {
+    val body = try {
+        JSONObject(encoded)
+    } catch (_: JSONException) {
+        return encoded
+    }
+    if (body.opt("schemaVersion") != schemaVersion) return encoded
+    val allowances = body.optJSONArray("allowances") ?: return encoded
+    var changed = false
+    for (index in 0 until allowances.length()) {
+        val allowance = allowances.optJSONObject(index) ?: continue
+        val remaining = allowance.opt("remaining") ?: continue
+        if (remaining === JSONObject.NULL) continue
+        val quantity = remaining as? JSONObject
+        val value = quantity?.opt("value")
+        val unit = quantity?.opt("unit")
+        if (quantity?.length() != 2 || value !is String || !QUANTITY_VALUE.matches(value) ||
+            (unit != "tokens" && unit != "credits")
+        ) {
+            allowance.put("remaining", JSONObject.NULL)
+            changed = true
+        }
+    }
+    return if (changed) body.toString() else encoded
 }
 
 private fun JSONObject.toMap(): Map<String, Any?> =
@@ -711,6 +746,7 @@ private const val MAX_NONCE_LENGTH = 64
 private val INSTALL_ID = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 private val GENERATION = Regex("^(0|[1-9][0-9]*)$")
 private val SEQUENCE = Regex("^[1-9][0-9]*$")
+private val QUANTITY_VALUE = Regex("[0-9]+(?:\\.[0-9]+)?")
 private val REFRESH_MEMBERS = mapOf("installId" to JsonToken.STRING, "generation" to JsonToken.NUMBER)
 private val OWNER_REQUEST_MEMBERS = mapOf(
     "nonce" to JsonToken.STRING,

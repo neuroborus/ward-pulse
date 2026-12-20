@@ -259,8 +259,8 @@ android {
         applicationId = "app.wardpulse"
         minSdk = 33
         targetSdk = 36
-        versionCode = 6
-        versionName = "0.1.1"
+        versionCode = 8
+        versionName = "0.1.2"
 
         testInstrumentationRunner = "app.wardpulse.wear.IsolatedWearRunner"
     }

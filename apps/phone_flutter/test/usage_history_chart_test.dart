@@ -19,17 +19,57 @@ void main() {
 
     expect(find.text('USD 3.50'), findsOneWidget);
     expect(find.text('2026-07-12'), findsOneWidget);
-    expect(find.text('2026-07-14'), findsOneWidget);
+    expect(find.text('2026-07-13'), findsOneWidget);
     final totalTop = tester.getTopLeft(find.text('USD 3.50')).dy;
     expect(tester.getTopLeft(find.text('2026-07-12')).dy, totalTop);
-    expect(tester.getTopLeft(find.text('2026-07-14')).dy, totalTop);
+    expect(tester.getTopLeft(find.text('2026-07-13')).dy, totalTop);
+  });
+
+  testWidgets('labels the December 16 Demo bucket with its included day', (
+    tester,
+  ) async {
+    await _pumpChart(tester, [_bucket(DateTime.utc(2026, 12, 16), 120)]);
+
+    expect(find.text('2026-12-16'), findsNWidgets(2));
+    expect(find.text('2026-12-17'), findsNothing);
+    expect(find.text('USD 1.20'), findsOneWidget);
+  });
+
+  testWidgets('uses the actual midnight endpoint for intraday history', (
+    tester,
+  ) async {
+    await _pumpChart(tester, [
+      _bucket(
+        DateTime.utc(2026, 12, 16, 23),
+        120,
+        end: DateTime.utc(2026, 12, 17),
+      ),
+    ]);
+
+    expect(find.text('23:00'), findsOneWidget);
+    expect(find.text('00:00'), findsOneWidget);
+  });
+
+  testWidgets('uses dates when the range includes time on both UTC days', (
+    tester,
+  ) async {
+    await _pumpChart(tester, [
+      _bucket(
+        DateTime.utc(2026, 12, 16, 23),
+        120,
+        end: DateTime.utc(2026, 12, 17, 0, 0, 0, 0, 1),
+      ),
+    ]);
+
+    expect(find.text('2026-12-16'), findsOneWidget);
+    expect(find.text('2026-12-17'), findsOneWidget);
   });
 
   testWidgets('keeps dates and a long total readable at large bold text', (
     tester,
   ) async {
     const start = '2026-07-12';
-    const end = '2026-07-14';
+    const end = '2026-07-13';
     const total = '19,213,690,951 tokens';
     final buckets = [
       _tokenBucket(DateTime.utc(2026, 7, 12), 19_000_000_000),
@@ -196,7 +236,7 @@ void main() {
     expect(find.text('187 requests'), findsOneWidget);
     expect(find.text('No totals'), findsNothing);
     expect(find.text('2026-07-18'), findsOneWidget);
-    expect(find.text('2026-07-20'), findsOneWidget);
+    expect(find.text('2026-07-19'), findsOneWidget);
     expect(
       await tester.runAsync(() => _primaryPixelCount(painter)),
       greaterThan(0),
@@ -235,7 +275,7 @@ void main() {
 
       expect(find.text('2 buckets'), findsOneWidget);
       expect(find.text('2026-07-18'), findsOneWidget);
-      expect(find.text('2026-07-20'), findsOneWidget);
+      expect(find.text('2026-07-19'), findsOneWidget);
       final values = _painterValues(painter);
       expect(values, hasLength(2));
       expect(values.first, 150);
@@ -495,10 +535,10 @@ Future<List<int>> _primaryPixelCounts(
   }
 }
 
-UsageBucket _bucket(DateTime start, int minorUnits) {
+UsageBucket _bucket(DateTime start, int minorUnits, {DateTime? end}) {
   return UsageBucket(
     startAt: start,
-    endAt: start.add(const Duration(days: 1)),
+    endAt: end ?? start.add(const Duration(days: 1)),
     cost: Money(minorUnits: minorUnits, currency: 'USD'),
     inputTokens: null,
     outputTokens: null,

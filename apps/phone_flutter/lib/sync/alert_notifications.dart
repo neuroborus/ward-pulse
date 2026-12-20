@@ -234,11 +234,20 @@ final class AlertNotificationDelivery {
   final AlertNotifier notifier;
   static Future<void>? _pending;
 
+  /// Waits for alert work already queued in this isolate.
+  static Future<void> waitForPending() async {
+    final pending = _pending;
+    if (pending != null) await pending;
+  }
+
   /// [isDeliveryEnabled] gates posting only; accepted observations still update
   /// consumed markers while delivery is off.
+  /// [freshConnections] comes from the selected source reports before applying
+  /// alert settings or deriving display status.
   /// [alertThresholds] supplies captured settings for copy only.
   Future<void> sync(
     DashboardSnapshot snapshot, {
+    required Set<String> freshConnections,
     AlertThresholdPreferences? alertThresholds,
     Future<bool> Function() isCurrent = _alwaysCurrent,
     bool Function() isAccepted = _alwaysAccepted,
@@ -246,7 +255,7 @@ final class AlertNotificationDelivery {
     AutomaticPollContext? poll,
   }) async {
     if (DataModeOperation.current?.allowsLiveWork == false) return;
-    if (poll?.whollySkipped == true) return;
+    if (freshConnections.isEmpty || poll?.whollySkipped == true) return;
     Future<bool> ownsObservation() async =>
         isAccepted() && await isCurrent() && isAccepted();
 
@@ -256,25 +265,18 @@ final class AlertNotificationDelivery {
     try {
       if (previous != null) await previous;
       for (final condition in snapshot.alertConditions) {
+        if (!freshConnections.contains(condition.key.connection)) continue;
         if (poll?.observes(condition.key.connection) == false) continue;
         if (condition.state == AlertConditionState.unknown) continue;
         try {
           if (!await ownsObservation()) return;
-          if (condition.state == AlertConditionState.clear) {
-            if (!await DataModeOperation.guardCurrent(
-              () => conditions.write(condition.key, false),
-              isCurrent: ownsObservation,
-            ))
-              return;
-            continue;
-          }
-          if (await conditions.read(condition.key)) continue;
-          if (!await ownsObservation()) return;
-          if (!await DataModeOperation.guardCurrent(
-            () => conditions.write(condition.key, true),
-            isCurrent: ownsObservation,
-          ))
+          final crossed = condition.state == AlertConditionState.crossed;
+          if (crossed && await conditions.read(condition.key)) continue;
+          if (!await DataModeOperation.guardCurrent(() async {
+            if (isAccepted()) await conditions.write(condition.key, crossed);
+          }, isCurrent: ownsObservation))
             return;
+          if (!crossed) continue;
           // Muted/denied crossings are consumed too: enabling delivery later
           // never replays a backlog. A preference read failure cannot post.
           if (!await notifier.canPost()) continue;
@@ -283,11 +285,14 @@ final class AlertNotificationDelivery {
               !isDeliveryEnabled())
             continue;
           await DataModeOperation.guardCurrent(
-            () => notifier.notify(
-              condition.key,
-              title: alertNotificationTitle(snapshot, condition.key),
-              body: alertNotificationBodyFor(condition.key, alertThresholds),
-            ),
+            () async {
+              if (!isAccepted() || !isDeliveryEnabled()) return;
+              await notifier.notify(
+                condition.key,
+                title: alertNotificationTitle(snapshot, condition.key),
+                body: alertNotificationBodyFor(condition.key, alertThresholds),
+              );
+            },
             isCurrent:
                 () async =>
                     (DataModeOperation.current == null ||

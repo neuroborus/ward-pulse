@@ -259,11 +259,45 @@ class _ConnectionBudgetDialogState extends State<ConnectionBudgetDialog> {
                 isDense: true,
                 errorMaxLines: 2,
               ),
-              validator: (text) => _parseBudgetAmount(text ?? '').error,
+              validator: (text) => _resolveLimit(period, text ?? '').error,
+              onChanged: (_) => setState(() {}),
             ),
+          for (final warning in _orderingWarnings())
+            Text(warning, style: Theme.of(context).textTheme.bodySmall),
         ],
       ),
     );
+  }
+
+  ({int? minorUnits, String? error}) _resolveLimit(
+    _BudgetPeriod period,
+    String text,
+  ) {
+    final stored = period.limitOf(widget.budget);
+    if (text == _amountText(stored)) {
+      return (minorUnits: stored, error: null);
+    }
+    return _parseBudgetAmount(text);
+  }
+
+  Iterable<String> _orderingWarnings() sync* {
+    final amounts = {
+      for (final entry in _limits.entries)
+        entry.key: _resolveLimit(entry.key, entry.value.text).minorUnits,
+    };
+    for (final entry in amounts.entries) {
+      final shorter = entry.key;
+      final amount = entry.value;
+      if (amount == null) {
+        continue;
+      }
+      for (final longer in _BudgetPeriod.values.skip(shorter.index + 1)) {
+        final other = amounts[longer];
+        if (other != null && other > 0 && amount > other) {
+          yield 'Warning: ${shorter.label} limit exceeds ${longer.label} limit.';
+        }
+      }
+    }
   }
 
   void _save() {
@@ -274,7 +308,7 @@ class _ConnectionBudgetDialogState extends State<ConnectionBudgetDialog> {
     for (final period in _limits.keys) {
       budget = period.withLimit(
         budget,
-        _parseBudgetAmount(_limits[period]!.text).minorUnits,
+        _resolveLimit(period, _limits[period]!.text).minorUnits,
       );
     }
     Navigator.of(context).pop(budget);
@@ -369,14 +403,22 @@ enum _BudgetPeriod {
 }
 
 /// Minor units are the storage unit; the field takes major units.
-String _amountText(int? minorUnits) =>
-    minorUnits == null
-        ? ''
-        : '${minorUnits ~/ 100}.${(minorUnits % 100).toString().padLeft(2, '0')}';
+String _amountText(int? minorUnits) {
+  if (minorUnits == null) {
+    return '';
+  }
+
+  final sign = minorUnits < 0 ? '-' : '';
+  // Split first so the smallest signed amount can be formatted exactly.
+  final major = (minorUnits ~/ 100).abs();
+  final minor = minorUnits.remainder(100).abs().toString().padLeft(2, '0');
+  return '$sign$major.$minor';
+}
 
 final _decimalAmount = RegExp(r'^(?:[0-9]+(?:\.[0-9]{0,2})?|\.[0-9]{1,2})$');
-// Money crosses the Rust boundary as signed 64-bit minor units.
-final _maximumBudgetMinorUnits = BigInt.parse('9223372036854775807');
+// One billion major units accommodates high nominal budgets in any currency
+// while keeping entered minor units exact.
+final _maximumBudgetMinorUnits = BigInt.from(100000000000);
 
 ({int? minorUnits, String? error}) _parseBudgetAmount(String text) {
   final amount = text.trim().replaceAll(',', '.');
@@ -397,7 +439,7 @@ final _maximumBudgetMinorUnits = BigInt.parse('9223372036854775807');
     return (minorUnits: null, error: 'Enter at least 0.01');
   }
   if (minorUnits > _maximumBudgetMinorUnits) {
-    return (minorUnits: null, error: 'Amount is too large');
+    return (minorUnits: null, error: 'Enter at most 1,000,000,000.00');
   }
   return (minorUnits: minorUnits.toInt(), error: null);
 }

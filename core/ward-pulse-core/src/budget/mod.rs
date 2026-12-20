@@ -37,16 +37,17 @@ pub fn calculate_budget_state_with_warn_at(
 
     let remaining = comparable.map(|(spent, limit)| {
         Money::minor_units(
-            (limit.minor_units - spent.minor_units).max(0),
+            limit.minor_units.saturating_sub(spent.minor_units).max(0),
             limit.currency.clone(),
         )
     });
 
+    let reached = |at| budget_threshold_reached(spent.as_ref(), limit.as_ref(), at);
     let warn_at_percent = warn_at_percent.clamp(1, 100);
-    let status = match used_percent {
-        Some(percent) if percent >= 100.0 => ProviderStatus::Error,
-        Some(percent) if percent >= f64::from(warn_at_percent) => ProviderStatus::Warning,
-        Some(_) => ProviderStatus::Ok,
+    let status = match reached(100) {
+        Some(true) => ProviderStatus::Error,
+        Some(false) if reached(warn_at_percent) == Some(true) => ProviderStatus::Warning,
+        Some(false) => ProviderStatus::Ok,
         None => ProviderStatus::Unknown,
     };
 
@@ -59,6 +60,22 @@ pub fn calculate_budget_state_with_warn_at(
         projected_total,
         status,
     }
+}
+
+/// Compares an integer used-percent threshold without rounding minor units.
+/// Returns `None` when the amounts cannot define a usage ratio.
+pub(crate) fn budget_threshold_reached(
+    spent: Option<&Money>,
+    limit: Option<&Money>,
+    threshold: u8,
+) -> Option<bool> {
+    let (spent, limit) = (spent?, limit?);
+    if spent.currency != limit.currency || limit.minor_units <= 0 {
+        return None;
+    }
+    let scaled_spend = i128::from(spent.minor_units) * 100;
+    let scaled_limit = i128::from(limit.minor_units) * i128::from(threshold);
+    Some(scaled_spend >= scaled_limit)
 }
 
 #[cfg(test)]
@@ -81,6 +98,18 @@ mod tests {
         assert_eq!(state.used_percent, Some(25.0));
         assert_eq!(state.remaining, Some(usd(3_750)));
         assert_eq!(state.status, ProviderStatus::Ok);
+    }
+
+    #[test]
+    fn saturates_remaining_when_a_credit_exceeds_the_money_range() {
+        let state = calculate_budget_state(
+            BudgetPeriod::Today,
+            Some(usd(i64::MIN)),
+            Some(usd(i64::MAX)),
+            None,
+        );
+
+        assert_eq!(state.remaining, Some(usd(i64::MAX)));
     }
 
     #[test]

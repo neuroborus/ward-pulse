@@ -2251,6 +2251,7 @@ class _DashboardHostState extends State<DashboardHost>
     final snapshot = acceptance.snapshot;
     bool accepted() =>
         _hasCurrentRules(acceptance) &&
+        acceptance.observationRevision == _loadRevision &&
         !operation.mode.synthetic &&
         !operation.cacheOnly;
     if (!accepted()) return;
@@ -2261,6 +2262,7 @@ class _DashboardHostState extends State<DashboardHost>
         notifier: widget.alertNotifier,
       ).sync(
         snapshot,
+        freshConnections: acceptance.input.freshAlertConnections,
         poll: acceptance.poll,
         isAccepted: accepted,
         alertThresholds: acceptance.rules,
@@ -2905,7 +2907,8 @@ class _DashboardHostState extends State<DashboardHost>
     DataModeOperation? operation,
   }) {
     if (!forCredentialChange && _reportingCheckActive) return;
-    // Samples are cached across auto-sync; refresh should draw a new seed.
+    // Auto-sync reuses the cached sample. Refresh uses the current report time
+    // with Demo's fixed seed or draws a new seed for Debug Mock.
     // Live repos must not clear connection recovery caches on every refresh.
     if (_mode.synthetic) _sampleSource(_mode)?.invalidate();
     setState(() {
