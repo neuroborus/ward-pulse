@@ -77,7 +77,7 @@ Android phone, Wear OS, and Watch Face Format.
 | Kotlin Gradle Plugin | 2.3.20 | Flutter Android host activity |
 | Wear Gradle Wrapper | 9.6.1 | Native Wear app build |
 | Wear Android Gradle Plugin | 9.3.0 | Native Wear app build |
-| WFF validator | 1.7.0 | WFF v2 schema validation |
+| WFF validator | 1.7.1 | WFF v2 schema validation |
 | Wear Kotlin Compose plugin | 2.3.21 | Compose compiler; Kotlin compilation is built into AGP |
 | Compose BOM | 2026.06.00 | Wear Compose runtime baseline |
 | Compose for Wear OS | 1.6.2 | Material 3 UI and preview tooling |
@@ -866,12 +866,12 @@ are also canonical inputs to the [bundled Push APK](#watch-face-push-builds). Se
 | Android Gradle Plugin | 9.3.0 | Shared Android build plugin |
 | Gradle | 9.6.1 | Checked-in wrapper version |
 
-The legacy build needs no Push runtime library. `just validate-watchface`
-downloads the official validator 1.7.0 once from GitHub asset `800984124`, checks
-SHA-256 `6ef308dbc306a9187b5b1f4997a662eb57e26ac3650cebbf2ab583cd38bb609e`, and caches it
-under `${XDG_CACHE_HOME:-$HOME/.cache}/wardpulse/`.
-Upstream assets can be removed or replaced; the explicit asset/checksum pair pins content
-without guaranteeing availability. Validate, build, and lint locally with:
+The legacy build needs no Push runtime library. `just validate-watchface` checks the canonical
+WFF XML with Google's validator 1.7.1. `validate.sh` uses a verified cached JAR or fetches it
+from Google's official `release` on GitHub. The gate fails if a download's SHA-256 differs
+from the script's pinned checksum or the WFF file is invalid. See the
+[validator README](../tools/validate-watchface/README.md#watch-face-validation).
+Validate, build, and lint locally with:
 
 ```sh
 just validate-watchface
