@@ -28,6 +28,6 @@ if ! validator_is_valid; then
 fi
 
 java -jar "${validator_jar}" \
-  --stop-on-fail \
   2 \
+  --stop-on-fail \
   "${repo_root}/apps/watchface_wff/src/main/res/raw/watchface.xml"
